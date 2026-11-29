@@ -1,0 +1,25 @@
+# /etc/systemd/system/sbox-health.service, installed by sbox-pack's base app.
+# Started by sbox-health.timer. Writes /run/sbox-pack/health.json for the
+# dashboard and keeps the health alerts in /var/lib/sbox-pack/alerts.json in
+# step (see /opt/sbox-pack/scripts/sbox-health).
+[Unit]
+Description=sbox-pack health snapshot (RAID, SMART, disks, failed units)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sbox-pack/scripts/sbox-health
+# /run/sbox-pack is shared with the other status writers; it stays after
+# this oneshot exits, readable by the dashboard user.
+RuntimeDirectory=sbox-pack
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+StateDirectory=sbox-pack
+# Root is needed for smartctl. Everything else is read-only; /home stays
+# readable so statvfs reports the real filesystem behind it.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+Nice=10
+IOSchedulingClass=idle

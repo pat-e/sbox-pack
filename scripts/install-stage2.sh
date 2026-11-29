@@ -137,7 +137,12 @@ summary() {
   local app skipped_base=0
   log "Master user: ${user}"
   log "Log file: ${SBOX_LOG}"
-  log "SSH was not changed. Log in as ${user} with the provider image's sshd; sudo asks for the password."
+  case "$(sbox_ssh_result)" in
+    kept) log "SSH: only ${user} may log in now, on port $(sbox_conf_get SBOX_SSH_PORT || true); root login is off. sudo asks for the password." ;;
+    staged) log "SSH was not changed yet; the new settings are staged in ${SBOX_PENDING}. Log in as ${user}; sudo asks for the password." ;;
+    reverted) log "SSH is back to its previous settings (the change was undone). Log in as ${user}; sudo asks for the password." ;;
+    *) log "SSH was not changed. Log in as ${user} with the provider image's sshd; sudo asks for the password." ;;
+  esac
   for app in "${skipped[@]+"${skipped[@]}"}"; do
     if [[ "${app}" == base ]]; then
       skipped_base=1
@@ -256,6 +261,7 @@ main() {
   export SBOX_SKIP_MISSING=1
   sbox_install_apps "${selected[@]+"${selected[@]}"}"
   unset SBOX_SKIP_MISSING
+  sbox_finish
   summary "${user}" "${skipped[@]+"${skipped[@]}"}"
   bash "${SBOX_ROOT}/scripts/sbox" list
 }

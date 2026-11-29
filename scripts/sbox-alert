@@ -1,0 +1,273 @@
+#!/usr/bin/python3
+"""sbox-alert: record an alert for the sbox-pack dashboard.
+
+Who calls it (installed as /usr/local/sbin/sbox-alert by the base app):
+  mdadm --monitor  PROGRAM in /etc/mdadm/mdadm.conf.d/sbox.conf:
+                     sbox-alert EVENT MD_DEVICE [MEMBER_DEVICE]
+  smartd           -M exec in /etc/smartd.conf: no arguments, the details
+                   arrive in SMARTD_* environment variables
+  sbox-health      sbox-alert sync health  (current conditions as JSON on stdin)
+  an admin         sbox-alert list | sbox-alert ack ID
+
+The store is /var/lib/sbox-pack/alerts.json (root, 0644), a JSON object
+{"version": 1, "alerts": [...]}. Writers hold an exclusive lock on
+alerts.json.lock and replace the file atomically, so mdadm, smartd and the
+health timer cannot lose each other's entries. An alert is identified by its
+id: seeing it again bumps count and last_seen instead of adding a duplicate.
+Nothing is mailed or pushed; the dashboard shows the store.
+
+Exit codes: 0 ok, 1 error, 2 usage.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import sys
+import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+STORE_DEFAULT = "/var/lib/sbox-pack/alerts.json"
+MAX_ALERTS = 200
+SEVERITIES = ("critical", "warning", "info")
+
+# mdadm(8) "MONITOR MODE" event names. RebuildNN (Rebuild20, ...) is progress.
+MDADM_SEVERITY = {
+    "Fail": "critical",
+    "FailSpare": "critical",
+    "DegradedArray": "critical",
+    "DeviceDisappeared": "critical",
+    "SparesMissing": "warning",
+    "MoveSpare": "warning",
+    "RebuildStarted": "info",
+    "RebuildFinished": "info",
+    "SpareActive": "info",
+    "NewArray": "info",
+    "TestMessage": "info",
+}
+
+# smartd.conf(5) SMARTD_FAILTYPE values that mean a disk is failing.
+SMARTD_CRITICAL = {
+    "Health",
+    "FailedHealthCheck",
+    "SelfTest",
+    "CurrentPendingSector",
+    "OfflineUncorrectableSector",
+    "FailedReadSmartData",
+    "FailedReadSmartErrorLog",
+    "FailedReadSmartSelfTestLog",
+}
+
+USAGE = """\
+Usage:
+  sbox-alert EVENT MD_DEVICE [MEMBER_DEVICE]   (mdadm PROGRAM)
+  sbox-alert                                   (smartd -M exec, SMARTD_* set)
+  sbox-alert sync SOURCE < conditions.json     (sbox-health)
+  sbox-alert list
+  sbox-alert ack ID
+"""
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat()
+
+
+def empty_store() -> dict[str, Any]:
+    return {"version": 1, "alerts": []}
+
+
+def load(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return empty_store()
+    except (OSError, ValueError) as exc:
+        # A damaged store must not stop new alerts. Keep it for inspection.
+        aside = path.with_name(f"{path.name}.corrupt-{datetime.datetime.now():%Y%m%d%H%M%S}")
+        with contextlib.suppress(OSError):
+            path.replace(aside)
+        print(f"sbox-alert: {path} was unreadable ({exc}); moved aside to {aside}", file=sys.stderr)
+        return empty_store()
+    if not isinstance(data, dict) or not isinstance(data.get("alerts"), list):
+        return empty_store()
+    return data
+
+
+def save(path: Path, data: Mapping[str, Any]) -> None:
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".alerts.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(data, handle, indent=1, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def locked_store(path: Path) -> Iterator[dict[str, Any]]:
+    """Load the store under an exclusive lock and save it on a clean exit."""
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = load(path)
+        yield data
+        save(path, data)
+
+
+def raise_alert(data: dict[str, Any], alert_id: str, source: str, severity: str, message: str) -> dict[str, Any]:
+    if severity not in SEVERITIES:
+        severity = "warning"
+    stamp = now()
+    for alert in data["alerts"]:
+        if alert.get("id") == alert_id:
+            alert["last_seen"] = stamp
+            alert["count"] = int(alert.get("count", 1)) + 1
+            alert["severity"] = severity
+            alert["message"] = message
+            if alert.get("resolved"):
+                # The condition came back: show it again, even if it was acked.
+                alert["resolved"] = False
+                alert["resolved_at"] = None
+                alert["acked"] = False
+            return alert
+    alert = {
+        "id": alert_id,
+        "source": source,
+        "severity": severity,
+        "message": message,
+        "first_seen": stamp,
+        "last_seen": stamp,
+        "count": 1,
+        "acked": False,
+        "resolved": False,
+        "resolved_at": None,
+    }
+    data["alerts"].append(alert)
+    prune(data)
+    return alert
+
+
+def resolve(data: dict[str, Any], alert_id: str) -> bool:
+    for alert in data["alerts"]:
+        if alert.get("id") == alert_id and not alert.get("resolved"):
+            alert["resolved"] = True
+            alert["resolved_at"] = now()
+            return True
+    return False
+
+
+def prune(data: dict[str, Any]) -> None:
+    """Keep at most MAX_ALERTS: drop the oldest resolved, then acked ones."""
+    alerts: list[dict[str, Any]] = data["alerts"]
+    for keep_if in (lambda a: not a.get("resolved"), lambda a: not a.get("acked")):
+        while len(alerts) > MAX_ALERTS:
+            victims = [a for a in alerts if not keep_if(a)]
+            if not victims:
+                break
+            oldest = min(victims, key=lambda a: a.get("last_seen", ""))
+            alerts.remove(oldest)
+
+
+def sync(data: dict[str, Any], source: str, conditions: list[Mapping[str, Any]]) -> tuple[int, int]:
+    """Raise every current condition; resolve this source's alerts that are gone."""
+    current: set[str] = set()
+    raised = 0
+    for cond in conditions:
+        alert_id = str(cond["id"])
+        current.add(alert_id)
+        raise_alert(data, alert_id, source, str(cond.get("severity", "warning")), str(cond.get("message", alert_id)))
+        raised += 1
+    cleared = 0
+    for alert in data["alerts"]:
+        if alert.get("source") == source and alert.get("id") not in current and not alert.get("resolved"):
+            resolve(data, alert["id"])
+            cleared += 1
+    return raised, cleared
+
+
+def mdadm_alert(event: str, md_device: str, member: str | None) -> tuple[str, str, str]:
+    severity = MDADM_SEVERITY.get(event, "info" if event.startswith("Rebuild") else "warning")
+    message = f"mdadm: {event} on {md_device}" + (f" (member {member})" if member else "")
+    # One id per event and array, so a repeated DegradedArray bumps the count.
+    return f"mdadm:{event}:{md_device}", severity, message
+
+
+def smartd_alert(env: Mapping[str, str]) -> tuple[str, str, str]:
+    device = env.get("SMARTD_DEVICE", "unknown")
+    failtype = env.get("SMARTD_FAILTYPE", "unknown")
+    if failtype == "EmailTest":
+        severity = "info"
+    elif failtype in SMARTD_CRITICAL:
+        severity = "critical"
+    else:
+        severity = "warning"
+    message = env.get("SMARTD_MESSAGE") or f"smartd: {failtype} on {device}"
+    return f"smartd:{failtype}:{device}", severity, f"{device}: {message}"
+
+
+def main(argv: list[str], env: Mapping[str, str]) -> int:
+    store = Path(env.get("SBOX_ALERTS_FILE", STORE_DEFAULT))
+    args = argv[1:]
+    if args and args[0] in ("-h", "--help"):
+        print(USAGE, end="")
+        return 0
+    if not args and env.get("SMARTD_DEVICE"):
+        alert_id, severity, message = smartd_alert(env)
+        with locked_store(store) as data:
+            raise_alert(data, alert_id, "smartd", severity, message)
+        print(f"sbox-alert: {severity}: {message}", file=sys.stderr)
+        return 0
+    if args and args[0] == "list":
+        for alert in load(store)["alerts"]:
+            state = "resolved" if alert.get("resolved") else ("acked" if alert.get("acked") else "open")
+            print(f"{alert['last_seen']}  {state:8}  {alert['severity']:8}  x{alert['count']:<4} "
+                  f"{alert['id']}  {alert['message']}")
+        return 0
+    if len(args) == 2 and args[0] == "ack":
+        with locked_store(store) as data:
+            for alert in data["alerts"]:
+                if alert.get("id") == args[1]:
+                    alert["acked"] = True
+                    return 0
+        print(f"sbox-alert: no alert with id {args[1]}", file=sys.stderr)
+        return 1
+    if len(args) == 2 and args[0] == "sync":
+        try:
+            conditions = json.load(sys.stdin)
+        except ValueError as exc:
+            print(f"sbox-alert: sync expects a JSON list on stdin: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(conditions, list):
+            print("sbox-alert: sync expects a JSON list on stdin", file=sys.stderr)
+            return 2
+        with locked_store(store) as data:
+            sync(data, args[1], conditions)
+        return 0
+    if len(args) in (2, 3) and args[0] not in ("list", "ack", "sync"):
+        alert_id, severity, message = mdadm_alert(args[0], args[1], args[2] if len(args) == 3 else None)
+        with locked_store(store) as data:
+            raise_alert(data, alert_id, "mdadm", severity, message)
+        print(f"sbox-alert: {severity}: {message}", file=sys.stderr)
+        return 0
+    print(USAGE, end="", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv, os.environ))
+    except OSError as exc:
+        print(f"sbox-alert: {exc}", file=sys.stderr)
+        sys.exit(1)

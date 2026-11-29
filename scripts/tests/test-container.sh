@@ -139,7 +139,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=' 'SBOX_SSH_PORT=2222' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -171,6 +171,34 @@ apt-cache policy powershell | grep -q 'packages.microsoft.com' || fail "apt does
 dpkg -s unattended-upgrades >/dev/null 2>&1 || fail "unattended-upgrades is not installed"
 grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades || fail "20auto-upgrades not installed"
 ok "bootstrap: base tools, eza and PowerShell sources trusted, unattended-upgrades"
+
+# base app: no systemd here, so the SSH change must stay staged; Debian 13's
+# own sshd then checks the rendered drop-in as it would be used.
+[ -f /var/lib/sbox-pack/installed/base ] || fail "base is not marked installed"
+[ -x /usr/local/sbin/sbox-alert ] || fail "sbox-alert is not installed"
+[ -f /etc/systemd/system/sbox-health.timer ] && [ -f /etc/systemd/system/sbox-health.service ] || fail "health units missing"
+grep -q -- '-M exec /usr/local/sbin/sbox-alert' /etc/smartd.conf || fail "smartd.conf not installed"
+ls /etc/smartd.conf.bak-* >/dev/null 2>&1 || fail "Debian's smartd.conf was not backed up"
+[ ! -e /etc/mdadm/mdadm.conf.d/sbox.conf ] || fail "mdadm config written without RAID arrays"
+staged=/etc/sbox-pack/pending/sshd-10-sbox.conf
+[ -f "$staged" ] || fail "the sshd drop-in was not staged"
+[ ! -e /etc/ssh/sshd_config.d/10-sbox.conf ] || fail "the sshd drop-in was applied without systemd"
+grep -q 'stays staged' /tmp/err || fail "no message about the staged SSH change"
+cp "$staged" /etc/ssh/sshd_config.d/10-sbox.conf
+printf '%s\n' 'PasswordAuthentication yes' 'PermitRootLogin yes' 'Port 22' >/etc/ssh/sshd_config.d/50-cloud-init.conf
+sshd -t || fail "sshd rejects the rendered drop-in"
+eff=$(sshd -T -C user=seed,host=localhost,addr=127.0.0.1)
+for want in 'port 2222' 'allowusers seed' 'denygroups ftponly' 'permitrootlogin no' 'x11forwarding no'; do
+  printf '%s\n' "$eff" | grep -qx "$want" || fail "sshd -T lacks '$want' (a 50-cloud-init.conf must not win)"
+done
+rm -f /etc/ssh/sshd_config.d/10-sbox.conf /etc/ssh/sshd_config.d/50-cloud-init.conf
+ok "base: alerts, smartd.conf, health units; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
+
+/opt/sbox-pack/scripts/sbox-health || fail "sbox-health failed"
+python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); assert d["version"] == 1 and d["disks"], d' || fail "health.json is not a snapshot"
+[ "$(stat -c %a /run/sbox-pack/health.json)" = 644 ] || fail "health.json is not 0644"
+/usr/local/sbin/sbox-alert list >/dev/null || fail "sbox-alert list"
+ok "sbox-health writes health.json and syncs alerts"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
