@@ -1634,6 +1634,7 @@ sbox_finish() {
   case "${SBOX_SSH_RESULT}" in
     kept | reverted) sbox_firewall_refresh ;;
   esac
+  sbox_fail2ban_refresh
 }
 
 # ---------------------------------------------------------------------------
@@ -1899,5 +1900,49 @@ Choose Keep only if that worked. Undo, or no answer within ${SBOX_FW_REVERT_SECO
     systemctl start "${SBOX_FW_REVERT_UNIT}.service" || true
     warn "Undone: the previous firewall state is back."
     SBOX_FW_RESULT=reverted
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# fail2ban (fail2ban app). jail.d/sbox.local enables a jail only for an
+# installed app, because fail2ban refuses to start on a missing log file.
+# sbox_finish re-renders it after every install run.
+# ---------------------------------------------------------------------------
+
+SBOX_F2B_JAIL="${SBOX_F2B_JAIL:-/etc/fail2ban/jail.d/sbox.local}"
+
+# The SSH port(s) fail2ban should watch, comma-separated.
+sbox_ssh_ports_csv() {
+  sbox_firewall_ports | awk '$1 == "tcp"' | while read -r _ port; do
+    case "${port}" in
+      80 | 443 | 21 | 40000-40100 | *-*) ;;
+      *) printf '%s\n' "${port}" ;;
+    esac
+  done | sort -un | paste -sd, -
+}
+
+sbox_fail2ban_refresh() {
+  sbox_marker_installed fail2ban || [[ "${SBOX_F2B_INSTALLING:-0}" == 1 ]] || return 0
+  local nginx=false vsftpd=false err
+  if sbox_marker_installed nginx; then
+    nginx=true
+  fi
+  if sbox_marker_installed vsftpd; then
+    vsftpd=true
+  fi
+  local before=""
+  [[ -f "${SBOX_F2B_JAIL}" ]] && before=$(<"${SBOX_F2B_JAIL}")
+  sbox_render_template "${SBOX_ROOT}/fail2ban/jail.d/sbox.local" "${SBOX_F2B_JAIL}" 0644 \
+    "SSH_PORTS=$(sbox_ssh_ports_csv)" "NGINX=${nginx}" "VSFTPD=${vsftpd}"
+  if sbox_dry_run; then
+    return 0
+  fi
+  if [[ -f "${SBOX_F2B_JAIL}" && "$(<"${SBOX_F2B_JAIL}")" == "${before}" ]] && [[ -n "${before}" ]]; then
+    return 0
+  fi
+  err=$(fail2ban-client -t 2>&1) || die "fail2ban-client -t rejects the jails: ${err}"
+  if sbox_systemd_running && systemctl is-active --quiet fail2ban.service; then
+    systemctl reload fail2ban.service
+    log "fail2ban reloaded (jails for: sshd$([[ "${nginx}" == true ]] && printf ', nginx')$([[ "${vsftpd}" == true ]] && printf ', vsftpd'), recidive)."
   fi
 }

@@ -1,0 +1,6 @@
+192.0.2.10 - seed [29/Nov/2026:12:01:01 +0000] "GET /rutorrent/php/getsettings.php HTTP/2.0" 200 512 "-" "Mozilla/5.0"
+192.0.2.10 - seed [29/Nov/2026:12:01:02 +0000] "POST /rutorrent/plugins/httprpc/action.php HTTP/2.0" 200 2048 "-" "Mozilla/5.0"
+192.0.2.10 - - [29/Nov/2026:12:01:03 +0000] "GET /sonarr/ HTTP/2.0" 401 179 "-" "Mozilla/5.0"
+192.0.2.10 - seed [29/Nov/2026:12:01:04 +0000] "GET /panel/ HTTP/2.0" 200 4096 "-" "Mozilla/5.0"
+192.0.2.10 - - [29/Nov/2026:12:01:05 +0000] "GET /.well-known/acme-challenge/abc HTTP/1.1" 200 64 "-" "Let's Encrypt validation server"
+192.0.2.11 - - [29/Nov/2026:12:01:06 +0000] "GET /speedtest/ HTTP/2.0" 200 3000 "-" "Mozilla/5.0"
