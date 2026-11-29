@@ -30,7 +30,7 @@ SBOX_APT_LOCK_TIMEOUT="${SBOX_APT_LOCK_TIMEOUT:-300}"
 # Keys an answers file may set. install.sh carries the same list as
 # ANSWERS_KEYS, because it parses the file before this library is on disk;
 # a test keeps the two equal.
-SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_SSH_PORT SBOX_SSH_CONFIRM SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN"
+SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_SSH_PORT SBOX_SSH_CONFIRM SBOX_FW_CONFIRM SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN"
 
 # ---------------------------------------------------------------------------
 # Messages. Human text goes to stderr so stdout stays available for data
@@ -1620,10 +1620,20 @@ sbox_ssh_result() {
   printf '%s\n' "${SBOX_SSH_RESULT}"
 }
 
+sbox_firewall_result() {
+  printf '%s\n' "${SBOX_FW_RESULT}"
+}
+
 # Steps that must come last in an install run. install-stage2.sh, `sbox
 # install` and the `sbox` checklist call this after every app script ran.
 sbox_finish() {
+  # The firewall first: it opens both the current and the staged SSH port.
+  sbox_firewall_refresh
   sbox_ssh_apply_pending
+  # After a kept or undone SSH change only one SSH port is still needed.
+  case "${SBOX_SSH_RESULT}" in
+    kept | reverted) sbox_firewall_refresh ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -1708,5 +1718,186 @@ sbox_nginx_reload() {
     nginx -s reload
   else
     log "systemd is not running here and nginx is not started; skipped the reload."
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Firewall (nftables app). /etc/nftables.conf holds only "table inet sbox".
+# sbox_firewall_refresh renders it from the installed apps and the SSH
+# port(s) and applies it with a transient revert timer
+# (sbox-nft-revert.timer). The first activation needs a confirmed new login,
+# like the SSH change; later refreshes are checked automatically, because
+# they never drop the port sshd listens on.
+# ---------------------------------------------------------------------------
+
+SBOX_NFT_CONF="${SBOX_NFT_CONF:-/etc/nftables.conf}"
+SBOX_NFT_DROPIN="${SBOX_NFT_DROPIN:-/etc/systemd/system/nftables.service.d/10-sbox.conf}"
+SBOX_NFT_FRAGMENTS="${SBOX_NFT_FRAGMENTS:-/etc/sbox-pack/nftables.d}"
+SBOX_FW_REVERT_SECONDS="${SBOX_FW_REVERT_SECONDS:-120}"
+SBOX_FW_REVERT_UNIT=sbox-nft-revert
+SBOX_FW_RESULT=none
+
+# "proto port" lines (port may be a range) for the host sockets to open.
+sbox_firewall_ports() {
+  local p staged="${SBOX_PENDING}/sshd-10-sbox.conf"
+  {
+    for p in "$(sbox_ssh_current_port)" "$(sbox_conf_get SBOX_SSH_PORT 2>/dev/null || true)"; do
+      [[ -z "${p}" ]] || printf 'tcp %s\n' "${p}"
+    done
+    if [[ -f "${staged}" ]]; then
+      awk '$1 == "Port" { print "tcp " $2 }' "${staged}"
+    fi
+    if sbox_marker_installed nginx; then
+      printf '%s\n' "tcp 80" "tcp 443"
+    fi
+    if sbox_marker_installed vsftpd; then
+      printf '%s\n' "tcp 21" "tcp 40000-40100"
+    fi
+    if sbox_marker_installed rtorrent; then
+      p=$(sbox_conf_get SBOX_RTORRENT_PORTS 2>/dev/null || true)
+      printf 'tcp %s\nudp %s\n' "${p:-4196-5696}" "${p:-4196-5696}"
+    fi
+    if sbox_marker_installed wireguard; then
+      p=$(sbox_conf_get SBOX_WG_PORT 2>/dev/null || true)
+      printf 'udp %s\n' "${p:-51000}"
+    fi
+  } | sort -u -t ' ' -k1,1 -k2,2n
+}
+
+# One nft rule per protocol, or a comment when nothing is open.
+_sbox_fw_rule() {
+  local proto=$1 list
+  list=$(awk -v p="${proto}" '$1 == p { print $2 }' | paste -sd, - | sed 's/,/, /g')
+  if [[ -n "${list}" ]]; then
+    printf '%s dport { %s } accept\n' "${proto}" "${list}"
+  else
+    printf '# no %s ports\n' "${proto}"
+  fi
+}
+
+sbox_firewall_render() {
+  local dest=$1 ports tcp udp
+  ports=$(sbox_firewall_ports)
+  tcp=$(_sbox_fw_rule tcp <<<"${ports}")
+  udp=$(_sbox_fw_rule udp <<<"${ports}")
+  sbox_render_template "${SBOX_ROOT}/nftables/nftables.conf" "${dest}" 0644 "TCP_RULE=${tcp}" "UDP_RULE=${udp}"
+}
+
+_sbox_fw_loaded() {
+  nft list table inet sbox >/dev/null 2>&1
+}
+
+# Render, check and apply. Called by the nftables app and by sbox_finish.
+sbox_firewall_refresh() {
+  sbox_marker_installed nftables || [[ "${SBOX_FW_INSTALLING:-0}" == 1 ]] || return 0
+  local staged="${SBOX_PENDING}/nftables.conf" err
+  if ! sbox_dry_run; then
+    [[ -d "${SBOX_NFT_FRAGMENTS}" ]] || install -d -m 0755 "${SBOX_NFT_FRAGMENTS}"
+  fi
+  sbox_firewall_render "${staged}"
+  if sbox_dry_run; then
+    log "Would check and load the firewall rules (open: $(sbox_firewall_ports | paste -sd' ' -))."
+    return 0
+  fi
+  err=$(nft -c -f "${staged}" 2>&1) || die "the rendered firewall rules do not load: ${err}"
+  if [[ -f "${SBOX_NFT_CONF}" ]] && cmp -s "${staged}" "${SBOX_NFT_CONF}" && _sbox_fw_loaded; then
+    rm -f -- "${staged}"
+    SBOX_FW_RESULT=unchanged
+    return 0
+  fi
+  if ! sbox_systemd_running; then
+    warn "systemd is not running here, so the firewall rules stay staged in ${staged}."
+    SBOX_FW_RESULT=staged
+    return 0
+  fi
+  local first=1
+  if _sbox_fw_loaded && grep -q '^table inet sbox' "${SBOX_NFT_CONF}" 2>/dev/null; then
+    first=0
+  fi
+  if ((first)) && sbox_noninteractive && [[ "${SBOX_FW_CONFIRM:-}" != yes ]]; then
+    warn "The firewall is not switched on unattended. Its rules stay staged in ${staged}. Set SBOX_FW_CONFIRM=yes, or run sudo sbox install nftables --reinstall in a terminal."
+    SBOX_FW_RESULT=staged
+    return 0
+  fi
+
+  # Keep the current file for the revert. Loading it again is only safe
+  # when it is ours: Debian's default starts with "flush ruleset".
+  local prev="${SBOX_PENDING}/nftables.conf.previous" reload_prev restore was_enabled=1
+  backup_file "${SBOX_NFT_CONF}"
+  if [[ -f "${SBOX_NFT_CONF}" ]]; then
+    cp -p -- "${SBOX_NFT_CONF}" "${prev}"
+    restore="install -m 0644 -o root -g root '${prev}' '${SBOX_NFT_CONF}'"
+  else
+    rm -f -- "${prev}"
+    restore="rm -f '${SBOX_NFT_CONF}'"
+  fi
+  if [[ -f "${prev}" ]] && grep -q '^table inet sbox' "${prev}" && ! grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset' "${prev}"; then
+    reload_prev="nft -f '${SBOX_NFT_CONF}'"
+  else
+    reload_prev="nft delete table inet sbox"
+  fi
+  systemctl is-enabled --quiet nftables.service || was_enabled=0
+  if ((was_enabled == 0)); then
+    restore="${restore}; systemctl disable --quiet nftables.service"
+  fi
+
+  sbox_install_file "${SBOX_ROOT}/nftables/nftables.service.d-sbox.conf" "${SBOX_NFT_DROPIN}" 0644
+  systemctl daemon-reload
+  systemctl enable --quiet nftables.service
+  install -m 0644 -o root -g root "${staged}" "${SBOX_NFT_CONF}"
+
+  systemctl stop "${SBOX_FW_REVERT_UNIT}.timer" "${SBOX_FW_REVERT_UNIT}.service" >/dev/null 2>&1 || true
+  systemctl reset-failed "${SBOX_FW_REVERT_UNIT}.timer" "${SBOX_FW_REVERT_UNIT}.service" >/dev/null 2>&1 || true
+  if ! systemd-run --quiet --unit="${SBOX_FW_REVERT_UNIT}" \
+    --description="sbox-pack: undo the firewall change unless it was confirmed" \
+    --on-active="${SBOX_FW_REVERT_SECONDS}s" --timer-property=AccuracySec=1s \
+    /bin/sh -c "${restore}; ${reload_prev}; rm -f '${staged}'"; then
+    /bin/sh -c "${restore}" || true
+    die "could not arm the automatic revert (systemd-run failed), so the firewall was not changed."
+  fi
+  if ! err=$(nft -f "${SBOX_NFT_CONF}" 2>&1); then
+    systemctl stop "${SBOX_FW_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
+    systemctl start "${SBOX_FW_REVERT_UNIT}.service" || true
+    die "loading the firewall rules failed, the previous state is back: ${err}"
+  fi
+  local ssh_port
+  ssh_port=$(sbox_ssh_current_port)
+  if ! nft list chain inet sbox input 2>/dev/null | grep -Eq "tcp dport (\\{[^}]*\\b${ssh_port}\\b[^}]*\\}|${ssh_port}) accept"; then
+    systemctl stop "${SBOX_FW_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
+    systemctl start "${SBOX_FW_REVERT_UNIT}.service" || true
+    die "the loaded firewall does not open the SSH port ${ssh_port}; the previous state is back."
+  fi
+
+  local keep=1
+  if ((first)) && ! sbox_noninteractive; then
+    local master ip
+    master=$(master_user)
+    ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }') || true
+    if ! whiptail --title "sbox-pack: confirm firewall" --yes-button "Keep" --no-button "Undo" --yesno \
+      "The firewall is on: everything is dropped except $(sbox_firewall_ports | paste -sd' ' - | sed 's/tcp /tcp:/g; s/udp /udp:/g').
+
+Keep this session open. In a NEW terminal, log in:
+
+  ssh -p ${ssh_port} ${master}@${ip:-<this server>}
+
+Choose Keep only if that worked. Undo, or no answer within ${SBOX_FW_REVERT_SECONDS} seconds, switches the firewall off again." 18 76; then
+      keep=0
+    fi
+  fi
+  if ((keep)); then
+    if ! systemctl is-active --quiet "${SBOX_FW_REVERT_UNIT}.timer"; then
+      warn "The automatic revert already ran, so the previous firewall state is back. Run sudo sbox install nftables --reinstall to try again."
+      SBOX_FW_RESULT=reverted
+      return 0
+    fi
+    systemctl stop "${SBOX_FW_REVERT_UNIT}.timer"
+    rm -f -- "${staged}" "${prev}"
+    log "Firewall rules loaded: open $(sbox_firewall_ports | paste -sd' ' -)."
+    SBOX_FW_RESULT=kept
+  else
+    systemctl stop "${SBOX_FW_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
+    systemctl start "${SBOX_FW_REVERT_UNIT}.service" || true
+    warn "Undone: the previous firewall state is back."
+    SBOX_FW_RESULT=reverted
   fi
 }
