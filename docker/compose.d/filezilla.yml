@@ -1,0 +1,23 @@
+# FileZilla (jlesage/filezilla, the maintainer's choice). The GUI runs in a
+# browser (noVNC). SECURE_CONNECTION=1 serves it over HTTPS inside the
+# container, so nginx proxies to https://127.0.0.1:5800/. There is no login
+# of its own: only nginx's basic auth guards /ftp/.
+services:
+  filezilla:
+    image: jlesage/filezilla:latest
+    container_name: filezilla
+    profiles: ["filezilla"]
+    restart: unless-stopped
+    environment:
+      - USER_ID=${PUID}
+      - GROUP_ID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+      - SECURE_CONNECTION=1
+      - WEB_FILE_MANAGER=1
+      - KEEP_APP_RUNNING=1
+    volumes:
+      - ./filezilla:/config
+      - ${SBOX_HOME}:/storage
+    ports:
+      - "127.0.0.1:5800:5800"

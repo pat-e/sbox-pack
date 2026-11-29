@@ -92,7 +92,7 @@ order() { awk '/^Install order:$/ { f = 1; next } f && /^  / { print $1; next } 
 run bash /src/install.sh --local --dry-run </dev/null
 [ "$st" -eq 0 ] || { cat /tmp/err; fail "interactive dry run: status $st"; }
 grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry run did not plan the master prompt"
-[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools sonarr prowlarr sabnzbd qbittorrent syncthing flaresolverr filebrowser filezilla jdownloader" ] || fail "default install order: $(order)"
+[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr filebrowser filezilla jdownloader" ] || fail "default install order: $(order)"
 grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
 ok "interactive dry run (jellyfin off by default)"
 
@@ -231,8 +231,43 @@ got=$(curl -sk -w ' %{http_code}' https://127.0.0.1/t/)
 [ "$(curl -sk --netrc-file /root/netrc https://127.0.0.1/t/)" = ok ] || fail "the master login is refused"
 ( umask 077; printf 'machine 127.0.0.1 login seed password wrong-password\n' >/root/netrc.bad )
 [ "$(curl -sk --netrc-file /root/netrc.bad -o /dev/null -w '%{http_code}' https://127.0.0.1/t/)" = 401 ] || fail "a wrong password is accepted"
-rm -f /etc/nginx/apps/zz-test.conf /root/netrc /root/netrc.bad; nginx -s reload
+rm -f /etc/nginx/apps/zz-test.conf /root/netrc.bad; nginx -s reload
 ok "basic auth: 0640 root:www-data bcrypt file, login password works, a wrong one does not"
+
+# Every app location in the repo, loaded together (as with every app
+# installed): nginx -t, then each one's auth as its comment states it.
+# Nothing listens behind them, so a location without basic auth answers 502
+# (or its redirect), one with basic auth 401.
+cp /src/nginx/apps/*.conf /etc/nginx/apps/
+nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t rejects the app locations"; }
+nginx -s reload && sleep 1
+for f in /src/nginx/apps/*.conf; do
+  path=$(awk '$1 == "location" { print ($2 == "=" ? $3 : $2); exit }' "$f")
+  case "$path" in */) req="${path}x" ;; *) req="$path" ;; esac
+  code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1${req}")
+  if grep -Eqi '^#.*authenticated: yes' "$f"; then
+    [ "$code" = 401 ] || fail "$(basename "$f"): $req answers $code without a login, want 401"
+  else
+    [ "$code" != 401 ] || fail "$(basename "$f"): $req asks for basic auth, but its comment says it has none"
+  fi
+done
+# A backend that echoes the Authorization header it gets: auth.conf must
+# drop it, so no app sees the master's password.
+python3 -c '
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("auth=" + self.headers.get("Authorization", "")).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 8989), H).serve_forever()' &
+echo_pid=$!
+sleep 1
+got=$(curl -sk --netrc-file /root/netrc https://127.0.0.1/sonarr/)
+kill "$echo_pid"
+[ "$got" = "auth=" ] || fail "the backend got the Authorization header: $got"
+rm -f /etc/nginx/apps/*.conf /root/netrc; nginx -s reload
+ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 80 -subj /CN=host.example.com \

@@ -1,0 +1,18 @@
+# Prowlarr (linuxserver.io). Reaches Sonarr as sonarr:8989 and FlareSolverr
+# as flaresolverr:8191 on the project's network.
+services:
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    profiles: ["prowlarr"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+      - PROWLARR__SERVER__URLBASE=/prowlarr
+    volumes:
+      - ./prowlarr:/config
+    ports:
+      - "127.0.0.1:9696:9696"

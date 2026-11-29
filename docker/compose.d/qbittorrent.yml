@@ -1,0 +1,25 @@
+# qBittorrent (linuxserver.io). Pinned: it keeps state for every torrent.
+# The web UI listens on 10767 inside and outside the container, so the
+# port in its config and the published port agree. The peer port is the
+# one public port of this app (docs/apps/ports.md); Docker publishes it,
+# not the firewall's input chain.
+services:
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:5.3.1_v2.1.3-ls491
+    container_name: qbittorrent
+    profiles: ["qbittorrent"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+      - WEBUI_PORT=10767
+      - TORRENTING_PORT=42181
+    volumes:
+      - ./qbittorrent:/config
+      - ${SBOX_HOME}/torrents/qbittorrent:${SBOX_HOME}/torrents/qbittorrent
+    ports:
+      - "127.0.0.1:10767:10767"
+      - "42181:42181" # public: qBittorrent peers (docs/apps/ports.md)
+      - "42181:42181/udp" # public: qBittorrent peers, DHT and uTP

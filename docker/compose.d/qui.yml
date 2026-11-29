@@ -1,0 +1,24 @@
+# qui (ghcr.io/autobrr/qui; no linuxserver.io image). A web UI for
+# qBittorrent: add the instance in qui as http://qbittorrent:10767. Pinned:
+# it keeps its own database. QUI__BASE_URL makes it answer under /qui/; the
+# torrent directory is mounted at qBittorrent's path for cross-seed and
+# orphan scans.
+services:
+  qui:
+    image: ghcr.io/autobrr/qui:v1.37.0
+    container_name: qui
+    profiles: ["qui"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+      - QUI__BASE_URL=/qui/
+      - QUI__SESSION_COOKIE_SECURE=true
+      - QUI__LOG_LEVEL=INFO
+    volumes:
+      - ./qui:/config
+      - ${SBOX_HOME}/torrents/qbittorrent:${SBOX_HOME}/torrents/qbittorrent
+    ports:
+      - "127.0.0.1:10334:7476"

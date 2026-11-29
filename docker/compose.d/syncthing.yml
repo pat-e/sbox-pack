@@ -1,0 +1,22 @@
+# Syncthing (linuxserver.io). The master's home is mounted at the same
+# path, so folders such as ~/rwatch or ~/sync have the same path in the
+# GUI as on the host. 22000 tcp/udp is the sync protocol and the one public
+# port (docs/apps/ports.md); 21027/udp (LAN discovery) is not published.
+services:
+  syncthing:
+    image: lscr.io/linuxserver/syncthing:latest
+    container_name: syncthing
+    profiles: ["syncthing"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+    volumes:
+      - ./syncthing:/config
+      - ${SBOX_HOME}:${SBOX_HOME}
+    ports:
+      - "127.0.0.1:8384:8384"
+      - "22000:22000" # public: Syncthing sync protocol (docs/apps/ports.md)
+      - "22000:22000/udp" # public: Syncthing sync protocol over QUIC
