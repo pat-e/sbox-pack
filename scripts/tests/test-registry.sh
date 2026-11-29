@@ -193,6 +193,148 @@ fi
 unset SBOX_MASTER SBOX_APPS
 ok "answers"
 
+# The brief's own example quotes values; a Windows editor adds a CR.
+printf '%s\n' 'SBOX_MASTER="seed"' "SBOX_APPS='nginx sonarr'" $'SBOX_HOSTNAME=host.example.com\r' >"${answers}"
+sbox_load_answers "${answers}"
+[[ "${SBOX_MASTER}" == seed ]] || fail "double quotes were not removed: ${SBOX_MASTER}"
+[[ "${SBOX_APPS}" == "nginx sonarr" ]] || fail "single quotes were not removed: ${SBOX_APPS}"
+[[ "${SBOX_HOSTNAME}" == host.example.com ]] || fail "a trailing CR was kept"
+[[ "$(sbox_split_apps "${SBOX_APPS}")" == $'nginx\nsonarr' ]] || fail "quoted SBOX_APPS did not split"
+unset SBOX_MASTER SBOX_APPS SBOX_HOSTNAME
+inline=$(bash -c 'source "$1/install.sh"; parse_answers_inline "$2"; printf "%s|%s|%s" "${SBOX_MASTER}" "${SBOX_APPS}" "${SBOX_HOSTNAME}"' _ "${ROOT}" "${answers}")
+[[ "${inline}" == "seed|nginx sonarr|host.example.com" ]] || fail "install.sh parses answers differently: ${inline}"
+inline_keys=$(bash -c 'source "$1/install.sh"; printf "%s" "${ANSWERS_KEYS}"' _ "${ROOT}")
+[[ "${inline_keys}" == "${SBOX_ANSWER_KEYS}" ]] || fail "install.sh ANSWERS_KEYS and common.sh SBOX_ANSWER_KEYS differ"
+ok "answers quoting"
+
+# A file rewritten by root keeps its mode; its directory is left alone; a
+# symlink is refused.
+printf '%s\n' 'A=1' >"${work}/mode.env"
+chmod 0600 "${work}/mode.env"
+sbox_conf_set B 2 "${work}/mode.env"
+[[ "$(stat -c %a "${work}/mode.env")" == 600 ]] || fail "sbox_conf_set changed the file mode to $(stat -c %a "${work}/mode.env")"
+mkdir -m 0700 "${work}/dir700"
+printf '%s\n' 'A=1' >"${work}/dir700/f"
+sbox_conf_set B 2 "${work}/dir700/f"
+[[ "$(stat -c %a "${work}/dir700")" == 700 ]] || fail "sbox_conf_set changed the directory mode"
+ln -s "${work}/mode.env" "${work}/link.env"
+if ( sbox_conf_set C 3 "${work}/link.env" >/dev/null 2>&1 ); then
+  fail "sbox_conf_set rewrote a symlink"
+fi
+ok "config file modes"
+
+mkdir -p "${work}/apt/sources.list.d"
+cat >"${work}/apt/sources.list.d/debian.sources" <<'EOF'
+Types: deb
+URIs: http://security.debian.org/debian-security
+Suites: trixie-security
+Components: main
+
+Types: deb
+URIs: http://mirror.example.com/debian/
+Suites: trixie trixie-updates
+Components: main
+EOF
+[[ "$(sbox_debian_mirror_uri "${work}/apt")" == http://mirror.example.com/debian ]] || fail "deb822 mirror: $(sbox_debian_mirror_uri "${work}/apt")"
+rm -f "${work}/apt/sources.list.d/debian.sources"
+printf '%s\n' 'deb http://security.debian.org/ trixie-security main' 'deb [arch=amd64] http://deb.example.org/debian trixie main' >"${work}/apt/sources.list"
+[[ "$(sbox_debian_mirror_uri "${work}/apt")" == http://deb.example.org/debian ]] || fail "one-line mirror: $(sbox_debian_mirror_uri "${work}/apt")"
+rm -f "${work}/apt/sources.list"
+[[ "$(sbox_debian_mirror_uri "${work}/apt")" == https://deb.debian.org/debian ]] || fail "default mirror"
+ok "mirror"
+
+# Password hand-off: read once (stdin without a final newline), park it,
+# and a child script asking again gets the parked copy without a prompt.
+export SBOX_RUN_DIR="${work}/run"
+mkdir -p "${SBOX_RUN_DIR}"
+(
+  unset SBOX_NONINTERACTIVE SBOX_MASTER_PASSWORD_FILE
+  export SBOX_PASSWORD_STDIN=1
+  pw=""
+  ask_password pw < <(printf '%s' 'stdin-no-newline')
+  [[ "${pw}" == stdin-no-newline ]] || exit 11
+  sbox_hold_password pw
+  pw=""
+  [[ "${SBOX_PASSWORD_HELD:-}" == 1 && -z "${SBOX_PASSWORD_STDIN:-}" ]] || exit 12
+  held=${SBOX_MASTER_PASSWORD_FILE}
+  [[ "$(stat -c %a "${held}")" == 600 ]] || exit 13
+  [[ "$(stat -c %a "$(dirname "${held}")")" == 700 ]] || exit 14
+  got=$(bash -c 'source "$1"; p=""; ask_password p; printf "%s" "${p}"' _ "${ROOT}/scripts/lib/common.sh" </dev/null)
+  [[ "${got}" == stdin-no-newline ]] || exit 15
+  sbox_shred_password_file
+  [[ ! -e "${held}" && ! -e "$(dirname "${held}")" ]] || exit 16
+) || fail "password hand-off (step $?)"
+unset SBOX_RUN_DIR
+ok "password hand-off"
+
+tags='[{"name": "v1.10.0"}, {"name":"v1.9.3"}, {"name": "v2.0.0-rc.1"}, {"name": "v1.2.0+test"}, {"name": "main"}]'
+[[ "$(sbox_latest_release_tag <<<"${tags}")" == v1.10.0 ]] || fail "latest tag: $(sbox_latest_release_tag <<<"${tags}")"
+if sbox_latest_release_tag <<<'[]' >/dev/null; then
+  fail "no tags should be an error"
+fi
+ok "latest release tag"
+
+# install.sh stage 1. Run in a fresh bash with set -e, the way install.sh
+# runs: a function whose last command is a failed test would stop it.
+handoff=$(bash -c 'set -Eeuo pipefail; source "$1/install.sh"; LOCAL=0 DRY=0 PASSWORD_STDIN=0 ANSWERS="" IMPORT_FLAG=""; export_handoff; printf "%s" "${SBOX_STAGE1}${SBOX_LOCAL}${SBOX_DRY_RUN}${SBOX_PASSWORD_STDIN}"' _ "${ROOT}")
+[[ "${handoff}" == 1000 ]] || fail "export_handoff with no flags: '${handoff}'"
+
+mapfile -t core < <(bash -c 'source "$1/install.sh"; printf "%s\n" "${CORE_FILES[@]}"' _ "${ROOT}")
+for rel in "${core[@]}"; do
+  [[ "${rel}" != install.sh ]] || fail "install.sh must not be in CORE_FILES (SHA256SUMS cannot list it)"
+  [[ "${rel}" == VERSION ]] && continue
+  [[ -f "${ROOT}/${rel}" ]] || fail "CORE_FILES entry missing from the repo: ${rel}"
+done
+
+gitignore_out=$(bash -c '
+  source "$1/install.sh"
+  load_gitignore "$1"
+  shift
+  for rel in "$@"; do
+    if skip_rel "${rel}"; then printf "skip %s\n" "${rel}"; else printf "keep %s\n" "${rel}"; fi
+  done' _ "${ROOT}" \
+  readme_bot.md private/inventory.md docs/inventory.md .env docker/.env docker/.env.example \
+  fail2ban/jail.d/00-ignoreip.local fail2ban/jail.d/00-ignoreip.local.example \
+  scripts/x.bak-2026-01-01 dashboard/__pycache__/m.pyc dashboard/.venv/bin/python \
+  scripts/sbox install.sh docker/compose.d/sonarr.yml SHA256SUMS VERSION)
+expected_gitignore="skip readme_bot.md
+skip private/inventory.md
+skip docs/inventory.md
+skip .env
+skip docker/.env
+keep docker/.env.example
+skip fail2ban/jail.d/00-ignoreip.local
+keep fail2ban/jail.d/00-ignoreip.local.example
+skip scripts/x.bak-2026-01-01
+skip dashboard/__pycache__/m.pyc
+skip dashboard/.venv/bin/python
+keep scripts/sbox
+keep install.sh
+keep docker/compose.d/sonarr.yml
+skip SHA256SUMS
+skip VERSION"
+[[ "${gitignore_out}" == "${expected_gitignore}" ]] || fail "--local copy filter:"$'\n'"${gitignore_out}"
+ok "install.sh stage 1"
+
+# Every app's files ship with it: the install script is in its own list, and
+# once the script exists, every file it lists must exist too.
+for id in "${SBOX_APP_ORDER[@]}"; do
+  # Captured first: grep -q in a pipe would SIGPIPE the writer under pipefail.
+  app_files=$(sbox_app_files "${id}")
+  grep -qx "scripts/install/${id}.sh" <<<"${app_files}" || fail "apps.conf: ${id} does not list scripts/install/${id}.sh"
+  [[ -f "${ROOT}/scripts/install/${id}.sh" ]] || continue
+  while IFS= read -r rel; do
+    [[ -f "${ROOT}/${rel}" ]] || fail "apps.conf: ${id} lists ${rel}, which is not in the repo"
+  done <<<"${app_files}"
+done
+shopt -s nullglob
+for script in "${ROOT}"/scripts/install/*.sh; do
+  id=$(basename "${script}" .sh)
+  sbox_app_known "${id}" || fail "scripts/install/${id}.sh has no line in apps.conf"
+done
+shopt -u nullglob
+ok "registry files"
+
 if ( export SBOX_NONINTERACTIVE=1 SBOX_MASTER_PASSWORD=secret; pw=""; ask_password pw ); then
   fail "a password in the environment was accepted"
 fi
@@ -250,6 +392,17 @@ if grep -q 'sudo:' "${work}/unpin.err"; then
   fail "unpinned install.sh tried to use sudo"
 fi
 ok "unpinned install"
+
+set +e
+bash "${ROOT}/install.sh" --local --password-stdin </dev/null >/dev/null 2>"${work}/pwstdin.err"
+pwstdin_status=$?
+bash "${ROOT}/scripts/install-stage2.sh" >/dev/null 2>"${work}/stage2.err"
+stage2_status=$?
+set -e
+[[ "${pwstdin_status}" -eq 2 ]] || fail "--password-stdin without --answers: status ${pwstdin_status}"
+[[ "${stage2_status}" -eq 2 ]] || fail "install-stage2.sh run directly: status ${stage2_status}"
+grep -q 'run install.sh' "${work}/stage2.err" || fail "install-stage2.sh should point at install.sh"
+ok "install.sh refusals"
 
 rm -f "${SBOX_CONF}"
 list_out=$(bash "${ROOT}/scripts/sbox" list)
