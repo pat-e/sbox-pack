@@ -69,7 +69,7 @@ usage_update() {
   cat <<'EOF'
 Usage: sbox update [--check]
 
---check compares this tree's VERSION with the newest GitHub release and
+--check compares this tree's VERSION with the newest release tag on GitHub and
 changes nothing.
 
 Without --check, a release install will update sbox-pack, run its migrations,
@@ -217,15 +217,14 @@ cmd_update() {
       printf 'Refresh the scripts with: sudo ./install.sh --local\n'
       exit 0
     fi
+    # Releases are annotated git tags; a GitHub "Release" page is optional,
+    # so read the tags, not /releases/latest (a 404 without such a page).
     local json latest
-    if ! json=$(curl -fsSL --connect-timeout 15 --max-time 30 "https://api.github.com/repos/${SBOX_REPO}/releases/latest"); then
-      die "could not read the latest GitHub release."
+    if ! json=$(curl -fsSL --connect-timeout 15 --max-time 30 "https://api.github.com/repos/${SBOX_REPO}/tags?per_page=100"); then
+      die "could not read the tags of ${SBOX_REPO} from GitHub."
     fi
-    if [[ "${json}" =~ \"tag_name\":[[:space:]]*\"([^\"]+)\" ]]; then
-      latest=${BASH_REMATCH[1]}
-    else
-      die "the GitHub release response had no tag_name."
-    fi
+    latest=$(sbox_latest_release_tag <<<"${json}") || latest=""
+    [[ -n "${latest}" ]] || die "${SBOX_REPO} has no release tag (vX.Y.Z) yet."
     printf 'installed: %s\nlatest: %s\n' "${tag}" "${latest}"
     exit 0
   fi
