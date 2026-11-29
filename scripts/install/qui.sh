@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# install/qui.sh — the qui app: qui (ghcr.io/autobrr/qui, pinned), a web UI for qBittorrent.
+# A Docker app: one service in the master user's ~/docker project
+# (docker/compose.d/qui.yml), started with profile "qui".
+#
+# What it sets up:
+#   - ~/docker/qui (config, database)
+#   - the container, on 127.0.0.1:10334, with ~/torrents/qbittorrent at the same path
+#   - nginx: /qui/ (basic auth, plus qui's own login) and the /qui -> /qui/ redirect
+#
+# Usage: qui.sh [--dry-run]
+# Exit codes: 0 ok, 1 error, 2 usage.
+
+set -Eeuo pipefail
+
+SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
+export SBOX_ROOT
+# shellcheck source=scripts/lib/common.sh
+source "${SBOX_ROOT}/scripts/lib/common.sh"
+
+case "${1:-}" in
+  "") ;;
+  --dry-run) export SBOX_DRY_RUN=1 ;;
+  -h | --help)
+    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  *) usage_error "unknown argument: $1" ;;
+esac
+
+sbox_require_root "the qui app"
+log "qui app: qui in ~/docker."
+sbox_docker_app_install qui
+log "qui app done: https://$(sbox_web_host)/qui/"
+log "Create the qui account on the first visit, then add qBittorrent as http://qbittorrent:10767 with its WebUI login."

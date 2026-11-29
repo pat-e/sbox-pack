@@ -41,6 +41,7 @@ takes the user out of the group again.
 | `docker-compose.override.yml` | you (optional) | Compose merges it on top; no re-render touches it |
 | `.env` | the docker app, once (from `.env.example`) | `PUID`, `PGID`, `UMASK`, `TZ`, `SBOX_HOME`, `COMPOSE_PROFILES`. No secrets |
 | `<app>/` | the app's install script | the app's config (`/config` in the container) |
+| `<app>/<file>` from `seed/<app>/` | the app's install script, only while missing | settings an app must have at its first start: SABnzbd's `url_base`, FileBrowser's `baseURL`. The app owns the file afterwards |
 
 - Every service has `profiles: ["<app>"]`. `sbox install <app>` adds the app
   to `COMPOSE_PROFILES` and runs `docker compose up -d <app>`; `sbox remove
@@ -81,7 +82,7 @@ official image. FileZilla is the maintainer's exception (jlesage).
 | qui | `ghcr.io/autobrr/qui` | 127.0.0.1:10334 → `/qui/` |
 | syncthing | `lscr.io/linuxserver/syncthing` | 127.0.0.1:8384 → `/syncthing/`; 22000 tcp/udp public |
 | flaresolverr | `ghcr.io/flaresolverr/flaresolverr` | 127.0.0.1:8191 (no web UI) |
-| filebrowser | `filebrowser/filebrowser` | 127.0.0.1:19754 → `/filebrowser/` |
+| filebrowser | `filebrowser/filebrowser:v2` | 127.0.0.1:19754 → `/filebrowser/` |
 | filezilla | `jlesage/filezilla` | 127.0.0.1:5800 → `/ftp/` |
 | jdownloader | `jlesage/jdownloader-2` | 127.0.0.1:5801 → `/jdown/` |
-| jellyfin (optional) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |
+| jellyfin (optional, not written yet) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |

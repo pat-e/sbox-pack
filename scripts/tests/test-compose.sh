@@ -143,6 +143,26 @@ if ((${#real[@]})); then
 fi
 ok "lint (public ports, host network, privileged, socket, restart)"
 
+# --- the real fragments ---------------------------------------------------
+# Every fragment in docker/compose.d, rendered together, with all profiles
+# on: the file `sbox install` would write with every Docker app selected.
+real_out=$(SBOX_ROOT="${ROOT}" bash "${ROOT}/scripts/sbox-compose" render) || fail "render of docker/compose.d failed"
+for f in "${real[@]}"; do
+  app=$(basename "${f}" .yml)
+  grep -q "^  ${app}:$" <<<"${real_out}" || fail "real render lacks ${app}"
+  grep -q "^    container_name: ${app}$" "${f}" || fail "${f}: container_name must be ${app} (the dashboard and the hints use it)"
+done
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  rd="${work}/real"
+  mkdir -p "${rd}"
+  printf '%s\n' "${real_out}" >"${rd}/docker-compose.yml"
+  profiles=$(for f in "${real[@]}"; do basename "${f}" .yml; done | paste -sd, -)
+  printf '%s\n' PUID=1000 PGID=1000 UMASK=002 TZ=Etc/UTC SBOX_HOME=/home/example "COMPOSE_PROFILES=${profiles}" >"${rd}/.env"
+  cfg=$(cd "${rd}" && docker compose config 2>&1) || fail "docker compose config rejects docker/compose.d: ${cfg}"
+  [[ "$(cd "${rd}" && docker compose config --services | wc -l)" == "${#real[@]}" ]] || fail "not every service is enabled by its profile"
+  ok "docker/compose.d: ${#real[@]} services render and pass docker compose config with all profiles"
+fi
+
 # --- sbox_docker_app_install / remove against stubs -----------------------
 bin="${work}/bin"
 mkdir -p "${bin}"

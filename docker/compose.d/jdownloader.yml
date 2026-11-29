@@ -1,0 +1,23 @@
+# JDownloader 2 (jlesage/jdownloader-2; no linuxserver.io image, Saltbox's
+# pick). Same GUI-in-a-browser setup as FileZilla: HTTPS inside the
+# container, no login of its own, only nginx's basic auth guards /jdown/.
+# Downloads land in ~/jdownloads.
+services:
+  jdownloader:
+    image: jlesage/jdownloader-2:latest
+    container_name: jdownloader
+    profiles: ["jdownloader"]
+    restart: unless-stopped
+    environment:
+      - USER_ID=${PUID}
+      - GROUP_ID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+      - SECURE_CONNECTION=1
+      - WEB_FILE_MANAGER=1
+      - KEEP_APP_RUNNING=1
+    volumes:
+      - ./jdownloader:/config
+      - ${SBOX_HOME}/jdownloads:/output
+    ports:
+      - "127.0.0.1:5801:5800"

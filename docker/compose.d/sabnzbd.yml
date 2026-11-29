@@ -1,0 +1,19 @@
+# SABnzbd (linuxserver.io). It serves under /sabnzbd by default (url_base).
+# The master's home is mounted at the same path, so Sonarr finds the
+# finished downloads where SABnzbd reports them.
+services:
+  sabnzbd:
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    profiles: ["sabnzbd"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+    volumes:
+      - ./sabnzbd:/config
+      - ${SBOX_HOME}:${SBOX_HOME}
+    ports:
+      - "127.0.0.1:65080:8080"

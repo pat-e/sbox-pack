@@ -105,10 +105,10 @@ fi
 ok "reserved names"
 
 sbox_apps_load
-[[ "${#SBOX_APP_ORDER[@]}" -eq 21 ]] || fail "expected 21 apps, got ${#SBOX_APP_ORDER[@]}"
+[[ "${#SBOX_APP_ORDER[@]}" -eq 22 ]] || fail "expected 22 apps, got ${#SBOX_APP_ORDER[@]}"
 expected_ids=(
   base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard
-  openspeedtest cli-tools sonarr prowlarr sabnzbd qbittorrent syncthing
+  openspeedtest cli-tools sonarr prowlarr sabnzbd qbittorrent qui syncthing
   flaresolverr filebrowser filezilla jdownloader jellyfin
 )
 [[ "${SBOX_APP_ORDER[*]}" == "${expected_ids[*]}" ]] || fail "app order: ${SBOX_APP_ORDER[*]}"
@@ -120,6 +120,8 @@ ok "registry"
 
 sonarr=$(sbox_apps_resolve sonarr)
 [[ "${sonarr}" == $'base\nnginx\ndocker\nsonarr' ]] || fail "sonarr resolve: ${sonarr}"
+qui=$(sbox_apps_resolve qui)
+[[ "${qui}" == $'base\nnginx\ndocker\nqbittorrent\nqui' ]] || fail "qui resolve: ${qui}"
 wg=$(sbox_apps_resolve wireguard)
 [[ "${wg}" == $'base\nnftables\nwireguard' ]] || fail "wireguard resolve: ${wg}"
 base_only=$(sbox_apps_resolve)

@@ -29,9 +29,27 @@ maintainer's explicit OK.
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt must fetch the token without a login |
 | `/filebrowser` | FileBrowser has its own login |
 | `/jellyfin` | Jellyfin has its own login (apps and TVs cannot do basic auth) |
-| `/sonarr/api`, `/sonarr/feed/calendar` | API key / calendar clients |
-| `/prowlarr/api` | API key |
+| `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | API key / calendar clients; Sonarr answers 401 without the key |
+| `/prowlarr/api/` | API key; Prowlarr answers 401 without it |
+| `= /qui` | only a redirect to `/qui/`, which is authenticated |
 | `/speedtest/` | public speed test, rate-limited |
+
+`auth.conf` also drops the `Authorization` header before proxying, so no app
+behind basic auth sees the master's password.
+
+## App locations
+
+| Path | App | Backend | Login |
+|---|---|---|---|
+| `/sonarr` | sonarr | `http://127.0.0.1:8989` (URL base `/sonarr`) | basic auth + Sonarr (Forms) |
+| `/prowlarr` | prowlarr | `http://127.0.0.1:9696` (URL base `/prowlarr`) | basic auth + Prowlarr (Forms) |
+| `/sabnzbd` | sabnzbd | `http://127.0.0.1:65080` (`url_base /sabnzbd`; Host sent as 127.0.0.1:65080 for its host check) | basic auth |
+| `/qbittorrent/` | qbittorrent | `http://127.0.0.1:10767/` (prefix stripped, cookie path `/qbittorrent/; Secure`) | basic auth + qBittorrent |
+| `/qui/` | qui | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | basic auth + qui |
+| `/syncthing/` | syncthing | `http://127.0.0.1:8384/` (prefix stripped) | basic auth |
+| `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`) | FileBrowser |
+| `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
+| `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
 
 **`return` bypasses basic auth.** nginx handles `return` (and `rewrite ... last`)
 in its rewrite phase, before the access phase where `auth_basic` checks the

@@ -1416,8 +1416,8 @@ sbox_compose() {
 # = profile); the rest are data directories to create for the master user
 # before the first start (Docker would create a missing bind-mount source
 # as root). Steps: ~/docker/<app>, the regenerated compose file, the
-# profile in COMPOSE_PROFILES, `up -d`, and nginx/apps/<app>.conf when the
-# app has one.
+# profile in COMPOSE_PROFILES, `up -d`, and the app's nginx locations
+# (sbox_app_nginx_files).
 sbox_docker_app_install() {
   local app=$1
   shift
@@ -1436,11 +1436,39 @@ sbox_docker_app_install() {
   bash "$(sbox_root)/scripts/sbox-compose" install
   sbox_compose_profiles_add "${app}"
   sbox_compose up -d "${app}"
-  conf="$(sbox_root)/nginx/apps/${app}.conf"
-  if [[ -f "${conf}" ]]; then
-    sbox_install_file "${conf}" "/etc/nginx/apps/${app}.conf" 0644
+  local -a confs=()
+  sbox_capture_lines confs sbox_app_nginx_files "${app}"
+  if ((${#confs[@]})); then
+    for conf in "${confs[@]}"; do
+      sbox_install_file "$(sbox_root)/nginx/apps/${conf}" "/etc/nginx/apps/${conf}" 0644
+    done
     sbox_nginx_reload
   fi
+}
+
+# An app's nginx locations: nginx/apps/<app>.conf and <app>-*.conf (one
+# location per file, e.g. sonarr-api.conf), as file names.
+sbox_app_nginx_files() {
+  local app=$1 f
+  for f in "$(sbox_root)/nginx/apps/${app}.conf" "$(sbox_root)/nginx/apps/${app}"-*.conf; do
+    [[ -f "${f}" ]] && printf '%s\n' "${f##*/}"
+  done
+  return 0
+}
+
+# A config file the app reads at its first start (e.g. SABnzbd's url_base),
+# installed only while the app has none, as the master user's 0600 file.
+# After that the file is the app's: it rewrites it with its own settings.
+sbox_master_seed() {
+  local src=$1 dest=$2 user group
+  [[ -f "${src}" ]] || die "seed file not found: ${src}"
+  if [[ -e "${dest}" || -L "${dest}" ]]; then
+    log "Keeping ${dest}."
+    return 0
+  fi
+  user=$(master_user)
+  group=$(id -gn "${user}")
+  sbox_run install -m 0600 -o "${user}" -g "${group}" "${src}" "${dest}"
 }
 
 # The shared part of a Docker app's remove script: stop and delete the
@@ -1457,8 +1485,13 @@ sbox_docker_app_remove() {
     sbox_compose rm -f "${app}"
   fi
   sbox_compose_profiles_remove "${app}"
-  if [[ -f "/etc/nginx/apps/${app}.conf" ]]; then
-    sbox_run rm -f "/etc/nginx/apps/${app}.conf"
+  local -a confs=()
+  local f
+  for f in "/etc/nginx/apps/${app}.conf" "/etc/nginx/apps/${app}"-*.conf; do
+    [[ -f "${f}" ]] && confs+=("${f}")
+  done
+  if ((${#confs[@]})); then
+    sbox_run rm -f -- "${confs[@]}"
     sbox_nginx_reload
   fi
   if [[ "${purge}" == 1 ]]; then

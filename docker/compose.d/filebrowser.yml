@@ -1,0 +1,22 @@
+# FileBrowser (official image; neither linuxserver.io nor Saltbox has one).
+# The v2 tag follows 2.x releases. The image runs as an unprivileged user;
+# user: makes that the master user, so the files it writes in the home are
+# the master's. It answers under /filebrowser because the filebrowser app
+# seeds config/settings.json with that baseURL (FB_BASEURL loses against
+# that file). It has its own login (docs/apps/nginx.md); the first start
+# prints a random admin password to the container log.
+services:
+  filebrowser:
+    image: filebrowser/filebrowser:v2
+    container_name: filebrowser
+    profiles: ["filebrowser"]
+    restart: unless-stopped
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ./filebrowser/config:/config
+      - ./filebrowser/database:/database
+      - ${SBOX_HOME}:/srv
+    ports:
+      - "127.0.0.1:19754:80"
