@@ -11,24 +11,36 @@ Docker-based web apps in **one Compose file with profiles**, native **nginx + ce
 - An installer for a **freshly installed Debian 13** server. Every run starts from a clean system.
 - It does **not** convert, migrate or remove an existing setup. On a system that already has another panel or installer, it stops without changing anything.
 - Every config, unit and script comes from this repo. Nothing is hidden.
+- All web apps share **one hostname**, each under its own path (`https://<host>/sonarr/`, `/qbittorrent/`, `/panel` …), as in Swizzin. No per-app DNS names or subdomains.
 
 ## Requirements
 
-- Fresh **Debian 13 (trixie)**, amd64.
-- Root access (or a user with `sudo`).
+- Fresh **Debian 13 (trixie)**, amd64. A minimal install is fine.
+- Root access (or a user with `sudo`), and `curl` (`apt install curl` as root on a minimal install).
 - A DNS name pointing at the server (for Let's Encrypt), and ports 80/443 reachable.
 
 ## Install
 
+From a root shell (log in as root, or `su -`):
+
 ```bash
-bash <(curl -sL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
 ```
 
-Replace `<tag>` with a release tag (e.g. `v1.0.0`). **Always pin a tag, never `main`.** The installer fetches every other file from that same tag and checks it against the tag's `SHA256SUMS`, so a half-finished change on `main` can't break your install.
+As a user with `sudo`, download it first, then run it:
 
-What `install.sh` does:
-1. Checks for Debian 13 and root.
-2. Installs **apt-fast** first. All later package installs go through it.
+```bash
+curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh
+sudo bash install.sh
+```
+
+(`sudo bash <(curl …)` does not work: sudo closes the pipe that bash would read the script from.)
+
+Replace `<tag>` with a release tag (e.g. `v1.0.0`). **Always pin a tag, never `main`.** Each tag's `install.sh` carries the checksum of that tag's `SHA256SUMS`, and every other file it downloads is checked against `SHA256SUMS`, so a half-finished change on `main` or a tampered download can't reach your server.
+
+What the installer does:
+1. Checks for Debian 13, amd64, root, and that no other panel or installer is present. It changes nothing if a check fails.
+2. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo), the eza and PowerShell apt sources, and unattended security upgrades.
 3. Opens the TUI.
 
 ## What the TUI asks
@@ -85,7 +97,7 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 `sudo sbox update` does four things, in this order:
 1. **Self-update:** fetches the newest release tag of sbox-pack. The previous version is kept for `sbox rollback`.
 2. **Migrations:** applies changes to sbox-pack's own config files, each one exactly once.
-3. **Packages:** `apt-fast full-upgrade`.
+3. **Packages:** `apt-get full-upgrade`.
 4. **Containers:** `docker compose pull && docker compose up -d` for the enabled apps.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.
