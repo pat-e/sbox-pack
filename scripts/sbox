@@ -157,6 +157,7 @@ cmd_install() {
   sbox_assert_supported_os
   master_user >/dev/null
   sbox_install_apps "${apps[@]}"
+  sbox_finish
 }
 
 cmd_remove() {
@@ -372,6 +373,7 @@ cmd_tui() {
   fi
   if ((${#to_install[@]} > 0)); then
     sbox_install_apps "${to_install[@]}"
+    sbox_finish
   else
     log "No new apps to install."
   fi

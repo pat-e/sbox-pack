@@ -117,13 +117,14 @@ printf 'shellcheck -x (%s)\n' "${SC}"
 "${SC}" -x "${SCRIPTS[@]}" || die "shellcheck failed"
 
 # A function whose last line is `[[ test ]] && cmd` returns 1 when the test
-# is false, and under set -e that stops the caller. shellcheck does not flag
-# it; this made install.sh exit silently once. Use `if` there instead.
+# is false, whatever cmd is (even die), and under set -e that stops the
+# caller without a message. shellcheck does not flag it; it made install.sh
+# and sbox_assert_relpath exit silently. Use `if` there instead.
 printf 'set -e function endings\n'
 bad_endings=$(awk '
   /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { in_fn = 1; last = "" ; next }
   in_fn && /^}/ {
-    if (last ~ /\]\][[:space:]]*&&/ && last !~ /&&[[:space:]]*(return|continue|break|exit|die|usage_error|fail)([[:space:]]|$)/)
+    if (last ~ /\]\][[:space:]]*&&/)
       printf "%s:%d: %s\n", FILENAME, FNR - 1, last
     in_fn = 0
     next
@@ -132,8 +133,38 @@ bad_endings=$(awk '
 ' "${SCRIPTS[@]}")
 [[ -z "${bad_endings}" ]] || die "functions ending in a bare && test (they fail under set -e):"$'\n'"${bad_endings}"
 
+# Python (sbox-alert, sbox-health, later the dashboard): byte-compile, ruff
+# when it is installed, and the unit tests. Bytecode goes to a scratch dir.
+PYTHON=()
+for f in "${PUBLIC[@]}"; do
+  if [[ "${f}" == *.py ]] || head -n 1 -- "${f}" | grep -Eq '^#!(/usr/bin/python3|/usr/bin/env python3)'; then
+    PYTHON+=("${f}")
+  fi
+done
+if ((${#PYTHON[@]} > 0)); then
+  printf 'python (%s files)\n' "${#PYTHON[@]}"
+  pycache=$(mktemp -d)
+  for f in "${PYTHON[@]}"; do
+    PYTHONPYCACHEPREFIX="${pycache}" python3 -m py_compile "${f}" || die "python does not compile: ${f}"
+  done
+  if command -v ruff >/dev/null 2>&1; then
+    ruff check --quiet --line-length 120 "${PYTHON[@]}" || die "ruff failed"
+  else
+    printf '  ruff is not installed; skipped (apt install ruff, or pipx install ruff)\n'
+  fi
+  if ! out=$(PYTHONPYCACHEPREFIX="${pycache}" python3 -m unittest discover -s scripts/tests -p 'test_*.py' 2>&1); then
+    printf '%s\n' "${out}" >&2
+    die "python unit tests failed"
+  fi
+  printf '  %s\n' "$(grep -E '^Ran ' <<<"${out}")"
+  rm -rf "${pycache}"
+fi
+
 printf 'registry tests\n'
 bash "${ROOT}/scripts/tests/test-registry.sh" || die "registry tests failed"
+
+printf 'ssh apply tests\n'
+bash "${ROOT}/scripts/tests/test-ssh-apply.sh" || die "ssh apply tests failed"
 
 printf 'release tests\n'
 bash "${ROOT}/scripts/tests/test-release.sh" || die "release tests failed"

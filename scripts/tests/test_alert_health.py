@@ -1,0 +1,188 @@
+"""Unit tests for scripts/sbox-alert and scripts/sbox-health (stdlib only).
+
+Run with: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+The two scripts have no .py suffix, so they are loaded by path.
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+
+
+def load(name: str) -> ModuleType:
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(SCRIPTS / name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+alert = load("sbox-alert")
+health = load("sbox-health")
+
+MDSTAT_OK = """\
+Personalities : [raid6] [raid5] [raid4] [raid0]
+md0 : active raid5 sdd1[4] sdc1[2] sdb1[1] sda1[0]
+      23441682432 blocks super 1.2 level 5, 512k chunk, algorithm 2 [4/4] [UUUU]
+      bitmap: 0/59 pages [0KB], 65536KB chunk
+
+md1 : active raid0 sdb2[1] sda2[0]
+      1046528 blocks super 1.2 512k chunks
+
+unused devices: <none>
+"""
+
+MDSTAT_DEGRADED = """\
+Personalities : [raid5]
+md0 : active raid5 sde1[5] sdc1[2] sdb1[1](F) sda1[0]
+      23441682432 blocks super 1.2 level 5, 512k chunk, algorithm 2 [4/3] [U_UU]
+      [====>................]  recovery = 22.1% (1726530944/7813894144) finish=512.3min speed=197956K/sec
+
+md127 : inactive sdf[0](S)
+      7813894144 blocks super 1.2
+
+unused devices: <none>
+"""
+
+
+class MdstatTest(unittest.TestCase):
+    def test_healthy_raid5_and_raid0(self) -> None:
+        arrays = {a["name"]: a for a in health.parse_mdstat(MDSTAT_OK)}
+        self.assertEqual(set(arrays), {"md0", "md1"})
+        md0 = arrays["md0"]
+        self.assertEqual((md0["level"], md0["state"], md0["degraded"]), ("raid5", "active", False))
+        self.assertEqual((md0["devices_total"], md0["devices_up"]), (4, 4))
+        self.assertEqual(md0["members"], ["sdd1", "sdc1", "sdb1", "sda1"])
+        self.assertTrue(md0["redundant"])
+        self.assertFalse(arrays["md1"]["redundant"])
+        self.assertFalse(arrays["md1"]["degraded"])
+        self.assertEqual(health.conditions({"raid": list(arrays.values()), "smart": [], "disks": []}), [])
+
+    def test_degraded_recovering_and_inactive(self) -> None:
+        arrays = {a["name"]: a for a in health.parse_mdstat(MDSTAT_DEGRADED)}
+        md0 = arrays["md0"]
+        self.assertTrue(md0["degraded"])
+        self.assertEqual(md0["failed_members"], ["sdb1"])
+        self.assertEqual(md0["sync"], {"action": "recovery", "percent": 22.1})
+        self.assertEqual(arrays["md127"]["state"], "inactive")
+        found = {c["id"]: c for c in health.conditions({"raid": list(arrays.values()), "smart": [], "disks": []})}
+        self.assertEqual(set(found), {"health:raid-degraded:md0", "health:raid-inactive:md127"})
+        self.assertIn("3/4 disks, recovery at 22.1%", found["health:raid-degraded:md0"]["message"])
+        self.assertTrue(all(c["severity"] == "critical" for c in found.values()))
+
+    def test_no_arrays(self) -> None:
+        self.assertEqual(health.parse_mdstat("Personalities : \nunused devices: <none>\n"), [])
+        self.assertEqual(health.parse_mdstat(""), [])
+
+
+class HealthConditionsTest(unittest.TestCase):
+    def test_disk_smart_and_units(self) -> None:
+        snapshot = {
+            "raid": [],
+            "smart": [{"device": "/dev/sda", "passed": False}, {"device": "/dev/sdb", "passed": None}],
+            "disks": [{"mount": "/", "used_pct": 91.5}, {"mount": "/home", "used_pct": 90.0}],
+            "failed_units": ["mdmonitor.service"],
+        }
+        ids = [c["id"] for c in health.conditions(snapshot)]
+        self.assertEqual(ids, ["health:smart-failed:/dev/sda", "health:disk-full:/",
+                               "health:unit-failed:mdmonitor.service"])
+
+    def test_mounts_filter(self) -> None:
+        mounts = (
+            "/dev/md0 / ext4 rw 0 0\n"
+            "/dev/sda1 /boot ext4 rw 0 0\n"
+            "/dev/md0 /srv/bind ext4 rw 0 0\n"
+            "/dev/loop0 /snap/x squashfs ro 0 0\n"
+            "tmpfs /run tmpfs rw 0 0\n"
+            "/dev/md1 /home ext4 rw 0 0\n"
+        )
+        self.assertEqual(health.parse_mounts(mounts), [("/dev/md0", "/"), ("/dev/md1", "/home")])
+
+
+class AlertStoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Path(self.tmp.name) / "alerts.json"
+        self.env = {"SBOX_ALERTS_FILE": str(self.store)}
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def alerts(self) -> list[dict]:
+        return json.loads(self.store.read_text())["alerts"]
+
+    def run_main(self, *args: str, env: dict[str, str] | None = None, stdin: str = "") -> int:
+        with mock.patch("sys.stdin", io.StringIO(stdin)), mock.patch("sys.stderr", io.StringIO()):
+            return alert.main(["sbox-alert", *args], {**self.env, **(env or {})})
+
+    def test_mdadm_event_dedupes(self) -> None:
+        self.assertEqual(self.run_main("DegradedArray", "/dev/md0"), 0)
+        self.assertEqual(self.run_main("DegradedArray", "/dev/md0"), 0)
+        self.assertEqual(self.run_main("Fail", "/dev/md0", "/dev/sdb1"), 0)
+        alerts = {a["id"]: a for a in self.alerts()}
+        self.assertEqual(alerts["mdadm:DegradedArray:/dev/md0"]["count"], 2)
+        self.assertEqual(alerts["mdadm:Fail:/dev/md0"]["severity"], "critical")
+        self.assertIn("member /dev/sdb1", alerts["mdadm:Fail:/dev/md0"]["message"])
+        self.assertEqual(self.store.stat().st_mode & 0o777, 0o644)
+
+    def test_smartd_environment(self) -> None:
+        env = {"SMARTD_DEVICE": "/dev/sda", "SMARTD_FAILTYPE": "CurrentPendingSector",
+               "SMARTD_MESSAGE": "Device: /dev/sda, 8 Currently unreadable (pending) sectors"}
+        self.assertEqual(self.run_main(env=env), 0)
+        (entry,) = self.alerts()
+        self.assertEqual((entry["id"], entry["severity"], entry["source"]),
+                         ("smartd:CurrentPendingSector:/dev/sda", "critical", "smartd"))
+        self.assertEqual(self.run_main(env={"SMARTD_DEVICE": "/dev/sdb", "SMARTD_FAILTYPE": "EmailTest"}), 0)
+        self.assertEqual(self.alerts()[1]["severity"], "info")
+
+    def test_sync_raises_resolves_and_reopens(self) -> None:
+        cond = [{"id": "health:disk-full:/", "severity": "warning", "message": "/ is 95% full"}]
+        self.assertEqual(self.run_main("sync", "health", stdin=json.dumps(cond)), 0)
+        self.assertEqual(self.run_main("ack", "health:disk-full:/"), 0)
+        self.assertTrue(self.alerts()[0]["acked"])
+        self.assertEqual(self.run_main("sync", "health", stdin="[]"), 0)
+        self.assertTrue(self.alerts()[0]["resolved"])
+        # The condition returns: shown again, the earlier ack no longer applies.
+        self.assertEqual(self.run_main("sync", "health", stdin=json.dumps(cond)), 0)
+        (entry,) = self.alerts()
+        self.assertEqual((entry["resolved"], entry["acked"], entry["count"]), (False, False, 2))
+
+    def test_sync_leaves_other_sources_alone(self) -> None:
+        self.run_main("DegradedArray", "/dev/md0")
+        self.run_main("sync", "health", stdin="[]")
+        self.assertFalse(self.alerts()[0]["resolved"])
+
+    def test_bad_input_and_usage(self) -> None:
+        self.assertEqual(self.run_main("sync", "health", stdin="{not json"), 2)
+        self.assertEqual(self.run_main("ack", "nope"), 1)
+        self.assertEqual(self.run_main(), 2)
+
+    def test_corrupt_store_is_moved_aside(self) -> None:
+        self.store.write_text("{broken")
+        self.assertEqual(self.run_main("NewArray", "/dev/md1"), 0)
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertEqual(len(list(Path(self.tmp.name).glob("alerts.json.corrupt-*"))), 1)
+
+    def test_prune_keeps_open_alerts(self) -> None:
+        data = alert.empty_store()
+        for i in range(alert.MAX_ALERTS):
+            alert.raise_alert(data, f"old:{i}", "health", "info", "old")
+            alert.resolve(data, f"old:{i}")
+        alert.raise_alert(data, "new", "health", "critical", "new")
+        self.assertEqual(len(data["alerts"]), alert.MAX_ALERTS)
+        self.assertIn("new", [a["id"] for a in data["alerts"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

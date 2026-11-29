@@ -1,0 +1,266 @@
+#!/usr/bin/python3
+"""sbox-health: the dashboard's health snapshot, and the health alerts.
+
+sbox-health.service (a root oneshot) runs this from sbox-health.timer every
+minute. It writes /run/sbox-pack/health.json (0644, replaced atomically) and
+pipes the conditions that need attention to `sbox-alert sync health`, which
+raises new ones and resolves the ones that went away.
+
+What it reads:
+  RAID          /proc/mdstat: state, members, degraded, resync/recovery
+  SMART         smartctl -H -A (never wakes a sleeping disk); cached for 30
+                minutes in /run/sbox-pack/smart-cache.json
+  disks         /proc/mounts + statvfs for real block devices (not /boot)
+  failed units  systemctl list-units --state=failed
+
+Alerts it keeps in step: a degraded or inactive array (critical), a disk
+whose SMART health check fails (critical), a filesystem over 90 % (warning),
+each failed systemd unit (warning).
+
+Exit codes: 0 ok, 1 error.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+DISK_FULL_PCT = 90.0
+SMART_CACHE_SECONDS = 30 * 60
+SKIP_MOUNTS = ("/boot", "/boot/efi")
+
+MD_HEAD = re.compile(r"^(md\S+)\s*:\s*(\S+)\s*(.*)$")
+MD_STATUS = re.compile(r"\[(\d+)/(\d+)\]\s+\[([U_]+)\]")
+MD_SYNC = re.compile(r"\b(recovery|resync|reshape|check)\s*=\s*([\d.]+)%")
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat()
+
+
+def parse_mdstat(text: str) -> list[dict[str, Any]]:
+    """Arrays from /proc/mdstat. RAID0/linear have no redundancy status line."""
+    arrays: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line in text.splitlines():
+        head = MD_HEAD.match(line)
+        if head:
+            name, state, rest = head.groups()
+            words = rest.split()
+            level = next((w for w in words if re.fullmatch(r"raid\d+|linear|multipath", w)), None)
+            members = [re.sub(r"\[\d+\].*$", "", w) for w in words if re.search(r"\[\d+\]", w)]
+            current = {
+                "name": name,
+                "state": state,
+                "level": level,
+                "members": members,
+                "failed_members": [re.sub(r"\[\d+\].*$", "", w) for w in words if w.endswith("(F)")],
+                "devices_total": None,
+                "devices_up": None,
+                "redundant": level not in (None, "raid0", "linear"),
+                "degraded": False,
+                "sync": None,
+            }
+            arrays.append(current)
+            continue
+        if current is None or not line.startswith((" ", "\t")):
+            if not line.strip():
+                current = None
+            continue
+        status = MD_STATUS.search(line)
+        if status:
+            total, up, flags = int(status.group(1)), int(status.group(2)), status.group(3)
+            current["devices_total"] = total
+            current["devices_up"] = up
+            current["degraded"] = up < total or "_" in flags
+        sync = MD_SYNC.search(line)
+        if sync:
+            current["sync"] = {"action": sync.group(1), "percent": float(sync.group(2))}
+    return arrays
+
+
+def parse_mounts(text: str) -> list[tuple[str, str]]:
+    """(device, mountpoint) for real block devices, first mount per device."""
+    seen: set[str] = set()
+    result: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].startswith("/dev/"):
+            continue
+        device, mount = parts[0], parts[1].replace("\\040", " ")
+        if device.startswith("/dev/loop") or mount in SKIP_MOUNTS or device in seen:
+            continue
+        seen.add(device)
+        result.append((device, mount))
+    return result
+
+
+def disk_usage(mounts: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    disks = []
+    for device, mount in mounts:
+        try:
+            st = os.statvfs(mount)
+        except OSError:
+            continue
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = (st.f_blocks - st.f_bfree) * st.f_frsize
+        # Like df: percent of the space ordinary users can use.
+        usable = used + free
+        disks.append({
+            "device": device,
+            "mount": mount,
+            "total": total,
+            "used": used,
+            "free": free,
+            "used_pct": round(100.0 * used / usable, 1) if usable else 0.0,
+        })
+    return disks
+
+
+def run(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def smart_scan() -> list[dict[str, Any]]:
+    if not shutil.which("smartctl"):
+        return []
+    scan = run(["smartctl", "--scan", "-j"])
+    if scan is None:
+        return []
+    try:
+        devices = json.loads(scan.stdout).get("devices", [])
+    except ValueError:
+        return []
+    results = []
+    for dev in devices:
+        name, dtype = dev.get("name"), dev.get("type", "auto")
+        if not name:
+            continue
+        # -n standby: report a sleeping disk as such instead of spinning it up.
+        out = run(["smartctl", "-H", "-A", "-n", "standby", "-j", "-d", dtype, name])
+        entry: dict[str, Any] = {"device": name, "type": dtype, "passed": None, "temperature": None, "standby": False}
+        if out is not None:
+            try:
+                info = json.loads(out.stdout)
+            except ValueError:
+                info = {}
+            entry["model"] = info.get("model_name")
+            entry["passed"] = info.get("smart_status", {}).get("passed")
+            entry["temperature"] = info.get("temperature", {}).get("current")
+            # Exit bit 1 with no health result: the disk was asleep and -n
+            # standby left it alone (smartctl(8) EXIT STATUS).
+            entry["standby"] = bool(out.returncode & 2) and "smart_status" not in info
+        results.append(entry)
+    return results
+
+
+def smart_cached(cache: Path) -> list[dict[str, Any]]:
+    try:
+        if time.time() - cache.stat().st_mtime < SMART_CACHE_SECONDS:
+            return json.loads(cache.read_text())
+    except (OSError, ValueError):
+        pass
+    results = smart_scan()
+    write_json(cache, results)
+    return results
+
+
+def failed_units() -> list[str] | None:
+    """None when systemd is not available (a test container)."""
+    if not Path("/run/systemd/system").is_dir():
+        return None
+    out = run(["systemctl", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"])
+    if out is None or out.returncode != 0:
+        return None
+    return [line.split()[0] for line in out.stdout.splitlines() if line.strip()]
+
+
+def conditions(snapshot: Mapping[str, Any]) -> list[dict[str, str]]:
+    found: list[dict[str, str]] = []
+    for md in snapshot["raid"]:
+        if md["state"] != "active":
+            found.append({"id": f"health:raid-inactive:{md['name']}", "severity": "critical",
+                          "message": f"RAID {md['name']} is {md['state']}"})
+        elif md["degraded"]:
+            sync = md.get("sync")
+            extra = f", {sync['action']} at {sync['percent']}%" if sync else ""
+            disks = f"{md['devices_up']}/{md['devices_total']} disks"
+            found.append({"id": f"health:raid-degraded:{md['name']}", "severity": "critical",
+                          "message": f"RAID {md['name']} is degraded ({disks}{extra})"})
+    for disk in snapshot["smart"]:
+        if disk.get("passed") is False:
+            found.append({"id": f"health:smart-failed:{disk['device']}", "severity": "critical",
+                          "message": f"{disk['device']} fails its SMART health check"})
+    for fs in snapshot["disks"]:
+        if fs["used_pct"] > DISK_FULL_PCT:
+            found.append({"id": f"health:disk-full:{fs['mount']}", "severity": "warning",
+                          "message": f"{fs['mount']} is {fs['used_pct']}% full"})
+    for unit in snapshot.get("failed_units") or []:
+        found.append({"id": f"health:unit-failed:{unit}", "severity": "warning",
+                      "message": f"systemd unit {unit} has failed"})
+    return found
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(data, handle, indent=1, sort_keys=True)
+            handle.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def main(env: Mapping[str, str]) -> int:
+    run_dir = Path(env.get("SBOX_RUN_STATE", "/run/sbox-pack"))
+    proc = Path(env.get("SBOX_PROC", "/proc"))
+    alert_bin = env.get("SBOX_ALERT_BIN", "/usr/local/sbin/sbox-alert")
+    try:
+        mdstat = (proc / "mdstat").read_text()
+    except OSError:
+        mdstat = ""
+    snapshot: dict[str, Any] = {
+        "version": 1,
+        "generated": now(),
+        "host": socket.getfqdn(),
+        "raid": parse_mdstat(mdstat),
+        "smart": smart_cached(run_dir / "smart-cache.json"),
+        "disks": disk_usage(parse_mounts((proc / "mounts").read_text())),
+        "failed_units": failed_units(),
+    }
+    snapshot["conditions"] = conditions(snapshot)
+    write_json(run_dir / "health.json", snapshot)
+    if Path(alert_bin).exists():
+        result = subprocess.run([alert_bin, "sync", "health"], input=json.dumps(snapshot["conditions"]),
+                                text=True, capture_output=True, timeout=30, check=False)
+        if result.returncode != 0:
+            print(f"sbox-health: sbox-alert sync failed: {result.stderr.strip()}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(os.environ))
+    except OSError as exc:
+        print(f"sbox-health: {exc}", file=sys.stderr)
+        sys.exit(1)

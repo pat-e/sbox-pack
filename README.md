@@ -50,8 +50,11 @@ What the installer does:
    - It is the only user allowed over SSH and the only FTP user not chrooted.
    - Its password is also used for the web apps' basic auth.
 2. **App checklist**: only the apps you tick are downloaded and installed. Some apps ask their own questions while they install (hostname for Let's Encrypt, fail2ban ignore list, WireGuard keys, …). The answers stay on your server.
+3. **SSH port** (always, from the `base` app). At the very end of the run, sshd switches to that port, allows only the master user and refuses root. You then log in again **in a new terminal** and confirm in the dialog. If you choose Undo, or don't answer within 3 minutes, the previous SSH settings come back by themselves, so a mistake can't lock you out.
 
-There is also a non-interactive mode (answers file / environment variables), mainly for testing.
+There is also a non-interactive mode (answers file / environment variables), mainly for testing. It leaves the SSH change staged unless the answers file says `SBOX_SSH_CONFIRM=yes`.
+
+The `base` app also sets up RAID and SMART monitoring (when the machine has md arrays or SMART disks) and a health check every minute. Problems show up as alerts in the dashboard; nothing is mailed.
 
 ## Apps
 

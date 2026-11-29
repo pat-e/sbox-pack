@@ -1,0 +1,10 @@
+# /etc/mdadm/mdadm.conf.d/sbox.conf, installed by sbox-pack's base app.
+#
+# mdadm reads /etc/mdadm/mdadm.conf and then every *.conf in this directory,
+# so Debian's own file (with its ARRAY lines and MAILADDR root) stays as it
+# is. mdmonitor.service (mdadm --monitor --scan) reads this when it starts
+# and runs PROGRAM on every event (Fail, DegradedArray, SparesMissing, ...)
+# with the event, the array and sometimes the member disk as arguments.
+# There is no local mail system, so the MAILADDR mail goes nowhere; sbox-alert
+# records the event in /var/lib/sbox-pack/alerts.json for the dashboard.
+PROGRAM /usr/local/sbin/sbox-alert
