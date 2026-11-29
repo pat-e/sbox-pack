@@ -49,6 +49,10 @@ is already installed is left alone unless --reinstall is set.
 
 The install script and the files listed for that app in scripts/apps.conf
 must be in this tree. A marker is written only after the script succeeds.
+
+sbox install letsencrypt runs the Let's Encrypt installer of the nginx app
+again (e.g. after fixing DNS, or for another host name). It needs nginx and
+writes no marker.
 EOF
 }
 
@@ -156,6 +160,17 @@ cmd_install() {
   sbox_require_root "sbox install"
   sbox_assert_supported_os
   master_user >/dev/null
+  if [[ "${apps[*]}" == letsencrypt ]]; then
+    # Not an app of its own: part of nginx, re-runnable, no marker.
+    sbox_marker_installed nginx || die "Let's Encrypt is part of the nginx app. Install that first: sudo sbox install nginx"
+    sbox_fetch letsencrypt/sbox-le-install.sh
+    sbox_fetch letsencrypt/sbox-deploy
+    exec bash "${SBOX_ROOT}/letsencrypt/sbox-le-install.sh"
+  fi
+  local app
+  for app in "${apps[@]}"; do
+    [[ "${app}" != letsencrypt ]] || usage_error "run sbox install letsencrypt on its own."
+  done
   sbox_install_apps "${apps[@]}"
   sbox_finish
 }

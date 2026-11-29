@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# sbox-le-install.sh — a Let's Encrypt certificate for the sbox-pack website.
+#
+# Run by the nginx app, and again at any time with: sudo sbox install letsencrypt
+# (no marker: it can be re-run, e.g. for another host name).
+#
+# Steps:
+#   1. host name (default: the current web host) and an optional email
+#   2. pre-flight: a public DNS name that resolves (a warning when it does
+#      not point at this machine's addresses: NAT is possible); nginx serves
+#      /.well-known/acme-challenge/ from /var/www/acme for that name
+#   3. Debian's certbot package; the deploy hook into
+#      /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy
+#   4. a staging dry run first (no rate limits), then the real certificate:
+#      certbot certonly --webroot -w /var/www/acme --key-type ecdsa
+#   5. the deploy hook once (certbot runs it by itself only on renewals): it
+#      copies the certificate to /etc/nginx/ssl/<host>/ and reloads nginx
+#   6. the site switched to that host (server_name, certificate paths)
+#   7. certbot.timer (Debian's, twice a day) and a `certbot renew --dry-run`
+#
+# Unattended: SBOX_LE_HOSTNAME (required), SBOX_LE_EMAIL (optional),
+# SBOX_LE_STAGING=1 (the staging CA's untrusted certificate, for test VMs).
+#
+# Usage: sbox-le-install.sh [--dry-run] | --status | --test
+# Exit codes: 0 ok, 1 error, 2 usage.
+
+set -Eeuo pipefail
+
+SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
+export SBOX_ROOT
+# shellcheck source=scripts/lib/common.sh
+source "${SBOX_ROOT}/scripts/lib/common.sh"
+
+WEBROOT=/var/www/acme
+HOOK=/etc/letsencrypt/renewal-hooks/deploy/sbox-deploy
+
+status() {
+  local cert
+  shopt -s nullglob
+  for cert in "${SBOX_NGINX_SSL}"/*/fullchain.pem; do
+    printf '%s\n' "${cert%/fullchain.pem}:"
+    openssl x509 -noout -subject -issuer -enddate -in "${cert}" | sed 's/^/  /'
+  done
+  shopt -u nullglob
+  if command -v certbot >/dev/null 2>&1; then
+    certbot certificates 2>/dev/null | sed -n '/Certificate Name/,/Private Key Path/p'
+  fi
+  if sbox_systemd_running; then
+    systemctl list-timers --no-pager certbot.timer || true
+  fi
+}
+
+case "${1:-}" in
+  "") ;;
+  --dry-run) export SBOX_DRY_RUN=1 ;;
+  --status)
+    status
+    exit 0
+    ;;
+  --test)
+    sbox_require_root "certbot renew --dry-run"
+    exec certbot renew --dry-run
+    ;;
+  -h | --help)
+    sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  *) usage_error "unknown argument: $1" ;;
+esac
+
+sbox_require_root "Let's Encrypt"
+[[ -f /etc/nginx/sites-available/sbox.conf ]] || die "the nginx app is not installed. Run: sudo sbox install nginx"
+
+# --- 1. host and email ------------------------------------------------------
+current=$(sbox_web_host)
+if sbox_noninteractive; then
+  [[ -n "${SBOX_LE_HOSTNAME:-}" ]] || die "non-interactive mode needs SBOX_LE_HOSTNAME."
+  host=${SBOX_LE_HOSTNAME}
+  email=${SBOX_LE_EMAIL:-}
+else
+  host=${SBOX_LE_HOSTNAME:-${current}}
+  ask host "Host name for the certificate. Its DNS A/AAAA record must point at this server." "${host}"
+  email=${SBOX_LE_EMAIL:-}
+  ask email "Email for Let's Encrypt (optional; it only receives account notices). Leave empty for none." "${email}"
+fi
+sbox_public_hostname_ok "${host}" || die "${host} is not a public DNS name (it needs a dot and a real top-level domain; an IP address does not work)."
+if [[ -n "${email}" && ! "${email}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+  die "${email} does not look like an email address."
+fi
+host=${host,,}
+
+# --- 2. pre-flight -----------------------------------------------------------
+mapfile -t resolved < <(getent ahosts "${host}" | awk '{ print $1 }' | sort -u)
+((${#resolved[@]} > 0)) || die "${host} does not resolve in DNS. Create its A (and AAAA) record first. Nothing was changed."
+mapfile -t local_addrs < <(ip -o addr show scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1] }')
+match=0
+for addr in "${resolved[@]}"; do
+  for mine in "${local_addrs[@]+"${local_addrs[@]}"}"; do
+    if [[ "${addr}" == "${mine}" ]]; then
+      match=1
+    fi
+  done
+done
+if ((match == 0)); then
+  warn "${host} resolves to ${resolved[*]}, which is not an address of this machine. That is fine behind NAT; otherwise Let's Encrypt will not reach this server."
+  if ! sbox_noninteractive && ! ask_yesno "${host} resolves to ${resolved[*]}, not to an address of this machine. Continue anyway (e.g. behind NAT)?"; then
+    die "cancelled. Nothing was changed."
+  fi
+fi
+
+if sbox_dry_run; then
+  log "Would install certbot and the deploy hook, run a staging dry run, then request an ECDSA certificate for ${host} (webroot ${WEBROOT}), copy it to ${SBOX_NGINX_SSL}/${host}/ and switch the site to ${host}."
+  exit 0
+fi
+
+token="sbox-check-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+install -d -m 0755 "${WEBROOT}/.well-known/acme-challenge"
+printf '%s\n' "${token}" >"${WEBROOT}/.well-known/acme-challenge/${token}"
+got=$(curl -fsS --max-time 10 -H "Host: ${host}" "http://127.0.0.1/.well-known/acme-challenge/${token}" 2>&1) || got=""
+rm -f -- "${WEBROOT}/.well-known/acme-challenge/${token}"
+[[ "${got}" == "${token}" ]] || die "nginx does not serve /.well-known/acme-challenge/ on port 80 for ${host}. Is nginx running (sudo systemctl status nginx)? Nothing was changed."
+
+# --- 3. certbot and the hook -------------------------------------------------
+pkg_install certbot
+sbox_install_file "${SBOX_ROOT}/letsencrypt/sbox-deploy" "${HOOK}" 0755
+
+certbot_args=(certonly --webroot -w "${WEBROOT}" -d "${host}" --cert-name "${host}"
+  --key-type ecdsa --non-interactive --agree-tos --keep-until-expiring)
+if [[ -n "${email}" ]]; then
+  certbot_args+=(-m "${email}")
+else
+  certbot_args+=(--register-unsafely-without-email)
+fi
+if [[ "${SBOX_LE_STAGING:-0}" == 1 ]]; then
+  certbot_args+=(--test-cert)
+  warn "SBOX_LE_STAGING=1: the certificate comes from Let's Encrypt's staging CA, which browsers do not trust. For test machines only."
+fi
+
+# --- 4. staging dry run, then the real one ------------------------------------
+log "Staging dry run (Let's Encrypt's test CA; it does not count against the rate limits)."
+if ! certbot "${certbot_args[@]}" --dry-run; then
+  die "the staging dry run failed, so no real certificate was requested. The reason is above; the full log is /var/log/letsencrypt/letsencrypt.log."
+fi
+log "Requesting the certificate for ${host}."
+certbot "${certbot_args[@]}" || die "certbot could not get the certificate; see /var/log/letsencrypt/letsencrypt.log."
+
+# --- 5. first deploy, 6. site -------------------------------------------------
+RENEWED_LINEAGE="/etc/letsencrypt/live/${host}" RENEWED_DOMAINS="${host}" "${HOOK}"
+if [[ "${host}" != "${current}" ]]; then
+  log "Switching the site from ${current} to ${host}."
+fi
+sbox_nginx_render_site "${host}"
+sbox_conf_set SBOX_WEB_HOST "${host}"
+sbox_nginx_reload
+
+# --- 7. renewal ---------------------------------------------------------------
+sbox_systemctl enable --now certbot.timer
+log "Checking that renewal works (certbot renew --dry-run against the staging CA)."
+certbot renew --dry-run --cert-name "${host}" >/dev/null 2>&1 || warn "certbot renew --dry-run failed; look at /var/log/letsencrypt/letsencrypt.log. The current certificate is in place."
+
+expires=$(openssl x509 -noout -enddate -in "${SBOX_NGINX_SSL}/${host}/fullchain.pem" | cut -d= -f2)
+log "Certificate for ${host} installed; it expires ${expires}. certbot.timer renews it about 30 days before that, and the deploy hook reloads nginx (and vsftpd)."
+log "Status any time: sudo /opt/sbox-pack/letsencrypt/sbox-le-install.sh --status"

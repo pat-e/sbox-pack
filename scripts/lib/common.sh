@@ -1625,3 +1625,88 @@ sbox_ssh_result() {
 sbox_finish() {
   sbox_ssh_apply_pending
 }
+
+# ---------------------------------------------------------------------------
+# nginx. Shared by the nginx app and letsencrypt/sbox-le-install.sh. The
+# site's server_name and certificate paths follow SBOX_WEB_HOST in sbox.conf.
+# ---------------------------------------------------------------------------
+
+SBOX_NGINX_SSL="${SBOX_NGINX_SSL:-/etc/nginx/ssl}"
+
+# A name nginx may serve: letters, digits, dots, hyphens.
+sbox_hostname_ok() {
+  [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ && "$1" != *..* ]]
+}
+
+# A public DNS name Let's Encrypt can issue for: at least one dot and a
+# letter-only top-level label, so neither an IP address nor "localhost".
+sbox_public_hostname_ok() {
+  [[ "$1" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]
+}
+
+sbox_web_host() {
+  local host
+  host=$(sbox_conf_get SBOX_WEB_HOST 2>/dev/null) || host=""
+  if [[ -z "${host}" ]]; then
+    host=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null) || host=""
+  fi
+  if [[ -z "${host}" ]]; then
+    host=$(hostname -f 2>/dev/null || hostname)
+  fi
+  printf '%s\n' "${host}"
+}
+
+# A self-signed placeholder, so the 443 server can start before Let's
+# Encrypt has issued a certificate. An existing certificate is left alone.
+sbox_nginx_selfsigned() {
+  local host=$1 dir="${SBOX_NGINX_SSL}/$1"
+  if [[ -f "${dir}/fullchain.pem" && -f "${dir}/key.pem" ]]; then
+    log "Keeping the existing certificate in ${dir}."
+    return 0
+  fi
+  if sbox_dry_run; then
+    log "Would create a self-signed placeholder certificate for ${host} in ${dir}."
+    return 0
+  fi
+  install -d -m 0755 "${SBOX_NGINX_SSL}" "${dir}"
+  (
+    umask 077
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+      -subj "/CN=${host}" -addext "subjectAltName=DNS:${host}" \
+      -keyout "${dir}/key.pem" -out "${dir}/fullchain.pem" >/dev/null 2>&1
+  ) || die "openssl could not create the placeholder certificate for ${host}."
+  chmod 0644 "${dir}/fullchain.pem"
+  log "Created a self-signed placeholder certificate for ${host} (browsers warn until Let's Encrypt replaces it)."
+}
+
+# Render the site for a host and enable it. IPv6 listeners only where the
+# kernel has IPv6; nginx refuses to start on [::] otherwise.
+sbox_nginx_render_site() {
+  local host=$1 v6_80="# no IPv6 on this host" v6_443="# no IPv6 on this host"
+  if [[ -e /proc/net/if_inet6 ]]; then
+    v6_80="listen [::]:80 default_server;"
+    v6_443="listen [::]:443 ssl default_server;"
+  fi
+  sbox_render_template "${SBOX_ROOT}/nginx/sites/sbox.conf" /etc/nginx/sites-available/sbox.conf 0644 \
+    "HOST=${host}" "LISTEN6_80=${v6_80}" "LISTEN6_443=${v6_443}"
+  sbox_run ln -sfn /etc/nginx/sites-available/sbox.conf /etc/nginx/sites-enabled/sbox.conf
+}
+
+# nginx -t, then reload (or start) nginx. Without systemd (the test
+# containers) a running nginx is signalled directly.
+sbox_nginx_reload() {
+  if sbox_dry_run; then
+    log "Would run nginx -t and reload nginx."
+    return 0
+  fi
+  local err
+  err=$(nginx -t 2>&1) || die "nginx -t failed, so nginx was not reloaded: ${err}"
+  if sbox_systemd_running; then
+    systemctl enable --quiet nginx.service
+    systemctl reload-or-restart nginx.service
+  elif [[ -s /run/nginx.pid ]] && kill -0 "$(cat /run/nginx.pid)" 2>/dev/null; then
+    nginx -s reload
+  else
+    log "systemd is not running here and nginx is not started; skipped the reload."
+  fi
+}
