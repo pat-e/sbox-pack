@@ -141,7 +141,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -298,20 +298,20 @@ nft add table ip filter && nft add chain ip filter DOCKER-USER
 nft -f "$fw" && nft -f "$fw" || fail "the staged rules do not load (twice)"
 rules=$(nft list chain inet sbox input)
 printf '%s\n' "$rules" | grep -q 'policy drop' || fail "input policy is not drop"
-printf '%s\n' "$rules" | grep -Eq 'tcp dport \{ (22, )?80, 443, 2222 \} accept' || fail "ports: $(printf '%s\n' "$rules" | grep dport)"
+printf '%s\n' "$rules" | grep -Eq 'tcp dport \{ (21-22|21), 80, 443, 2222, 40000-40100 \} accept' || fail "ports: $(printf '%s\n' "$rules" | grep dport)"
 nft list table ip filter >/dev/null || fail "loading our rules removed the Docker stand-in table"
 $(awk -F= '$1 == "ExecStop" && $2 != "" { print $2 }' /src/nftables/nftables.service.d-sbox.conf | sed 's/^-//')
 nft list table ip filter >/dev/null || fail "the unit's ExecStop removed the Docker stand-in table"
 if nft list table inet sbox >/dev/null 2>&1; then fail "ExecStop left our table"; fi
 /opt/sbox-pack/nftables/sbox-nft-apply --show | grep -q 'policy drop' || fail "sbox-nft-apply --show"
-ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH open, Docker's table survives load and stop"
+ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH/FTP open, Docker's table survives load and stop"
 
 # fail2ban app: config test, our jails on, filters against their sample logs.
 [ -f /var/lib/sbox-pack/installed/fail2ban ] || fail "fail2ban is not marked installed"
 fail2ban-client -t >/dev/null 2>&1 || fail "fail2ban-client -t rejects the config"
 grep -qx 'port = 22,2222' /etc/fail2ban/jail.d/sbox.local || fail "sshd jail ports: $(grep '^port' /etc/fail2ban/jail.d/sbox.local | head -1)"
-[ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 8 ] || fail "expected 8 jails on (sshd, 6 nginx, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
-[ "$(awk '/^\[vsftpd\]/ { f = 1 } f && /^enabled/ { print; exit }' /etc/fail2ban/jail.d/sbox.local)" = "enabled = false" ] || fail "vsftpd jail on without vsftpd"
+[ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 9 ] || fail "expected 9 jails on (sshd, 6 nginx, vsftpd, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
+[ "$(awk '/^\[vsftpd\]/ { f = 1 } f && /^enabled/ { print; exit }' /etc/fail2ban/jail.d/sbox.local)" = "enabled = true" ] || fail "vsftpd jail off although vsftpd is installed"
 grep -qx 'ignoreip = 127.0.0.1/8 ::1 10.100.0.0/24 192.0.2.10 198.51.100.0/28' /etc/fail2ban/jail.d/00-ignoreip.local || fail "ignore list: $(grep ignoreip /etc/fail2ban/jail.d/00-ignoreip.local)"
 for f in nginx-sbox-probe nginx-sbox-applogin; do
   for kind in match nomatch; do
@@ -322,7 +322,7 @@ for f in nginx-sbox-probe nginx-sbox-applogin; do
     [ "$hit" = "$want" ] || fail "$f on $kind.log: $hit of $total lines matched, want $want"
   done
 done
-ok "fail2ban: config test, 8 jails on (vsftpd off), ignore list, both custom filters exact on their sample logs"
+ok "fail2ban: config test, 9 jails on (vsftpd too), ignore list, both custom filters exact on their sample logs"
 
 # docker app: docker-ce from Docker's repository (no daemon without systemd,
 # but the compose CLI checks files on its own), the master in group docker.
@@ -349,6 +349,89 @@ su seed -s /bin/bash -c 'cd ~/docker && docker compose config --quiet' || fail "
 [ "$(readlink /usr/local/sbin/sbox-compose)" = /opt/sbox-pack/scripts/sbox-compose ] || fail "sbox-compose is not linked"
 sbox-compose diff | grep -q . && fail "sbox-compose diff is not empty right after install"
 ok "docker: Docker's key only, trixie source, docker-ce + plugins (no docker.io), daemon.json, seed in group docker, ~/docker 0750 with .env and a valid compose file"
+
+# vsftpd app and the FTP-only accounts. No systemd, so vsftpd is started by
+# hand with the rendered config; then real FTPS sessions with curl.
+[ -f /var/lib/sbox-pack/installed/vsftpd ] || fail "vsftpd is not marked installed"
+[ "$(cat /etc/vsftpd.chroot_list)" = seed ] || fail "chroot list: $(cat /etc/vsftpd.chroot_list)"
+grep -qx /usr/sbin/nologin /etc/shells || fail "nologin is not in /etc/shells"
+getent group ftponly >/dev/null || fail "group ftponly is missing"
+for want in local_umask=007 chroot_local_user=YES force_local_logins_ssl=YES force_local_data_ssl=YES pasv_min_port=40000 pasv_max_port=40100 anonymous_enable=NO "rsa_cert_file=/etc/nginx/ssl/$host/fullchain.pem"; do
+  grep -qx "$want" /etc/vsftpd.conf || fail "vsftpd.conf lacks $want"
+done
+ls /etc/vsftpd.conf.bak-* >/dev/null 2>&1 || fail "Debian's vsftpd.conf was not backed up"
+mkdir -p /var/run/vsftpd/empty
+vsftpd /etc/vsftpd.conf >/tmp/vsftpd.out 2>&1 &
+vs_pid=$!
+for i in $(seq 50); do curl -s -o /dev/null ftp://127.0.0.1/ --max-time 1 2>/dev/null; [ $? -ne 7 ] && break; sleep 0.2; done
+kill -0 "$vs_pid" 2>/dev/null || { cat /tmp/vsftpd.out; fail "vsftpd does not start with the rendered config"; }
+
+ftp_pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 16)
+printf '%s\n' "$ftp_pw" | sbox adduser tester --uid 1501 --dirs _UPLOAD,_UPLOAD_FERTIG --password-stdin >/tmp/add.out 2>&1 || { cat /tmp/add.out; fail "sbox adduser"; }
+[ "$(getent passwd tester | cut -d: -f3,4,6,7)" = "1501:1501:/home/tester:/usr/sbin/nologin" ] || fail "tester: $(getent passwd tester)"
+if printf '%s\n' "$ftp_pw" | sbox adduser other --uid 1501 --password-stdin >/dev/null 2>&1; then fail "adduser reused uid 1501"; fi
+id -nG tester | tr ' ' '\n' | grep -qx ftponly || fail "tester is not in ftponly"
+if id -nG tester | tr ' ' '\n' | grep -Eqx 'sudo|docker|adm'; then fail "tester got a privileged group: $(id -nG tester)"; fi
+id -nG seed | tr ' ' '\n' | grep -qx tester || fail "seed is not in group tester"
+[ "$(stat -c '%a %U %G' /home/tester)" = "2770 tester tester" ] || fail "/home/tester is $(stat -c '%a %U %G' /home/tester)"
+[ "$(stat -c '%a %U' /home/tester/_UPLOAD)" = "2770 tester" ] || fail "_UPLOAD is $(stat -c '%a %U' /home/tester/_UPLOAD)"
+[ -z "$(ls -A /home/tester/ | grep -v '^_UPLOAD')" ] || fail "skeleton files in the FTP home: $(ls -A /home/tester)"
+if grep -rqsF "$ftp_pw" /var/log/sbox-pack /etc/sbox-pack /tmp/add.out /etc/htpasswd.d; then fail "the FTP password was written somewhere"; fi
+if grep -q tester /etc/htpasswd.d/* /etc/ssh/sshd_config.d/* /etc/sbox-pack/pending/* /etc/vsftpd.chroot_list 2>/dev/null; then fail "tester ended up in htpasswd, sshd or the chroot list"; fi
+grep -q 'DenyGroups ftponly' /etc/sbox-pack/pending/sshd-10-sbox.conf || fail "the sshd drop-in does not deny ftponly"
+ok "sbox adduser: --uid, nologin, ftponly, no privileged groups, seed in its group, home 2770, empty skeleton, password nowhere"
+
+( umask 077; printf 'machine 127.0.0.1 login tester password %s\n' "$ftp_pw" >/root/ftp.netrc )
+ftp() { curl -sS -k --ssl-reqd --netrc-file /root/ftp.netrc --max-time 10 "$@"; }
+list=$(ftp ftp://127.0.0.1/) || fail "FTPS login as tester failed: $(tail -n 5 /var/log/vsftpd.log)"
+printf '%s\n' "$list" | grep -q '_UPLOAD_FERTIG' || fail "tester's listing: $list"
+# %2F makes curl send an absolute path: in the jail /etc does not exist.
+if ftp "ftp://127.0.0.1/%2Fetc/" 2>/dev/null | grep -q passwd; then fail "tester can list /etc: not jailed"; fi
+printf 'hello\n' >/tmp/up.txt
+ftp -T /tmp/up.txt ftp://127.0.0.1/_UPLOAD/up.txt || fail "upload failed"
+[ "$(stat -c '%a %U %G' /home/tester/_UPLOAD/up.txt)" = "660 tester tester" ] || fail "upload is $(stat -c '%a %U %G' /home/tester/_UPLOAD/up.txt), want 660 (local_umask 007)"
+pasv=$(ftp -v ftp://127.0.0.1/ 2>&1 | grep -Eo 'Entering Extended Passive Mode \(\|\|\|[0-9]+\|\)|Entering Passive Mode \([0-9,]+\)' | head -n 1)
+port=$(printf '%s\n' "$pasv" | grep -Eo '\|\|\|[0-9]+' | tr -d '|')
+[ -n "$port" ] || port=$(printf '%s\n' "$pasv" | awk -F'[(),]' '{ print $6 * 256 + $7 }')
+[ "$port" -ge 40000 ] && [ "$port" -le 40100 ] || fail "passive port $port ($pasv) is outside 40000-40100"
+if curl -sS --max-time 10 --netrc-file /root/ftp.netrc ftp://127.0.0.1/ >/tmp/plain.out 2>&1; then fail "a login without TLS was accepted"; fi
+( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/seed.netrc )
+curl -sS -k --ssl-reqd --netrc-file /root/seed.netrc --max-time 10 "ftp://127.0.0.1/%2Fetc/" | grep -q vsftpd.conf || fail "the master user is chrooted (cannot see /etc)"
+( umask 077; printf 'machine 127.0.0.1 login tester password wrong-password\n' >/root/bad.netrc )
+curl -s -k --ssl-reqd --netrc-file /root/bad.netrc --max-time 10 ftp://127.0.0.1/ >/dev/null 2>&1
+grep -q 'FAIL LOGIN' /var/log/vsftpd.log || fail "no FAIL LOGIN line in vsftpd.log"
+hits=$(fail2ban-regex /var/log/vsftpd.log /etc/fail2ban/filter.d/vsftpd.conf 2>/dev/null | awk '/^Lines:/ { for (i = 2; i <= NF; i++) if ($i ~ /^matched/) print $(i - 1); exit }')
+[ "${hits:-0}" -ge 1 ] || fail "fail2ban's vsftpd filter does not see the failed login"
+ok "FTPS: tester jailed in its home, uploads 660, passive port $port in range, no plain FTP, master not jailed, failed login seen by fail2ban"
+
+sbox users >/tmp/users.out 2>&1 || fail "sbox users"
+grep -Eq '^tester +[0-9]+ +/home/tester +drwxrws--- tester:tester .*20[0-9][0-9]' /tmp/users.out || fail "sbox users: $(cat /tmp/users.out)"
+su seed -s /bin/bash -c 'sbox users' >/dev/null 2>&1 || fail "sbox users as seed"
+printf 'x\n' >/home/tester/_UPLOAD/moved.txt && chown seed:seed /home/tester/_UPLOAD/moved.txt && chmod 644 /home/tester/_UPLOAD/moved.txt
+mkdir -p /root/outside && ln -s /root/outside /home/tester/link
+sbox fixperms tester >/tmp/fix.out 2>&1 || { cat /tmp/fix.out; fail "sbox fixperms"; }
+[ "$(stat -c '%a %U %G' /home/tester/_UPLOAD/moved.txt)" = "660 tester tester" ] || fail "fixperms left $(stat -c '%a %U %G' /home/tester/_UPLOAD/moved.txt)"
+[ "$(stat -c '%U' /root/outside)" = root ] || fail "fixperms followed a symlink out of the home"
+printf '%s\n' "new-$ftp_pw" | sbox passwd tester --password-stdin >/dev/null 2>&1 || fail "sbox passwd"
+( umask 077; printf 'machine 127.0.0.1 login tester password new-%s\n' "$ftp_pw" >/root/ftp.netrc )
+ftp ftp://127.0.0.1/ >/dev/null || fail "the new password does not work"
+for cmd in "passwd seed --password-stdin" "fixperms seed" "deluser seed --yes" "deluser root --yes" "fixperms www-data"; do
+  if printf 'whatever-pw\n' | sbox $cmd >/dev/null 2>&1; then fail "sbox $cmd was accepted"; fi
+done
+if printf '%s\n' "$ftp_pw" | sbox adduser seed --password-stdin >/dev/null 2>&1; then fail "adduser accepted the master's name"; fi
+if printf 'short\n' | sbox adduser shorty --password-stdin >/dev/null 2>&1; then fail "adduser accepted a short password"; fi
+getent passwd shorty >/dev/null && fail "a refused adduser left an account"
+ok "sbox users, fixperms (no symlink escape), passwd; master, root and system accounts refused"
+
+if sbox deluser tester >/dev/null 2>&1 </dev/null; then fail "deluser without --yes deleted the home unattended"; fi
+sbox deluser tester --yes >/tmp/del.out 2>&1 || { cat /tmp/del.out; fail "sbox deluser"; }
+getent passwd tester >/dev/null && fail "tester still exists"
+getent group tester >/dev/null && fail "group tester still exists"
+[ ! -e /home/tester ] || fail "/home/tester was not deleted"
+if id -nG seed | tr ' ' '\n' | grep -qx tester; then fail "seed is still in group tester"; fi
+kill "$vs_pid" 2>/dev/null
+rm -f /root/ftp.netrc /root/seed.netrc /root/bad.netrc
+ok "sbox deluser: needs --yes to delete the home, removes account, group and home"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?

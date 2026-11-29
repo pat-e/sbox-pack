@@ -1902,6 +1902,26 @@ sbox_nginx_reload() {
 }
 
 # ---------------------------------------------------------------------------
+# vsftpd. The vsftpd app and letsencrypt/sbox-le-install.sh render the
+# config: it names the certificate of the web host name.
+# ---------------------------------------------------------------------------
+
+SBOX_VSFTPD_CONF="${SBOX_VSFTPD_CONF:-/etc/vsftpd.conf}"
+
+# Render /etc/vsftpd.conf for a host (the caller restarts vsftpd). Like
+# nginx: the IPv6 listener only where the kernel has IPv6 addresses;
+# listen_ipv6 also takes IPv4, and vsftpd refuses to start on [::] without.
+sbox_vsftpd_render() {
+  local host=$1 listen=YES listen6=NO
+  if [[ -s /proc/net/if_inet6 ]]; then
+    listen=NO
+    listen6=YES
+  fi
+  sbox_render_template "$(sbox_root)/vsftpd/vsftpd.conf" "${SBOX_VSFTPD_CONF}" 0644 \
+    "HOST=${host}" "LISTEN=${listen}" "LISTEN_IPV6=${listen6}"
+}
+
+# ---------------------------------------------------------------------------
 # Firewall (nftables app). /etc/nftables.conf holds only "table inet sbox".
 # sbox_firewall_refresh renders it from the installed apps and the SSH
 # port(s) and applies it with a transient revert timer

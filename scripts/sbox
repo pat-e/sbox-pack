@@ -87,14 +87,19 @@ usage_adduser() {
   cat <<'EOF'
 Usage: sbox adduser <name> [--uid N] [--dirs DIR,DIR] [--password-stdin]
 
-Create an FTP-only account. The account gets shell /usr/sbin/nologin, group
-ftponly (denied by sshd), and a home that vsftpd chroots. It is not in
-AllowUsers, not in the sudo group, and not in the web password file.
+Create an FTP-only account (unlike Swizzin's adduser, not a login user).
+The account gets shell /usr/sbin/nologin, its own group, group ftponly
+(denied by sshd: no SSH, no tunnels), and the home /home/<name> (2770), in
+which vsftpd jails it. It is not in AllowUsers, not in the sudo group, and
+not in the web password file. The master user joins the account's group, so
+it can read and change every upload.
 
-The password is typed twice, or passed on stdin with --password-stdin.
-It is never a command argument.
+--uid N           use this uid (and gid), e.g. to match files from a backup
+--dirs A,B        create these directories in the home (2770)
+--password-stdin  read the password from one line on stdin
 
-This command ships with the vsftpd app.
+Otherwise the password is typed twice. It is never a command argument.
+Needs the vsftpd app.
 EOF
 }
 
@@ -281,62 +286,78 @@ cmd_rollback() {
   log "Rolled back to $(sbox_installed_tag). Package and container upgrades were not undone. Another rollback swaps these two copies again."
 }
 
-cmd_not_yet() {
+usage_ftp() {
+  case "$1" in
+    adduser) usage_adduser ;;
+    deluser)
+      cat <<'EOF'
+Usage: sbox deluser <name> [--keep-home] [--yes]
+
+Delete an FTP-only account: lock it, end its FTP sessions, take the master
+user out of its group, delete the account and its group. The home is
+deleted too (after a confirmation; --yes skips it) unless --keep-home.
+Refuses the master user and every account that is not FTP-only.
+EOF
+      ;;
+    passwd)
+      cat <<'EOF'
+Usage: sbox passwd <name> [--password-stdin]
+
+Change an FTP-only account's password. Refuses the master user (use the
+system's passwd for that). The password is typed twice or read from one
+line on stdin, never passed as an argument.
+EOF
+      ;;
+    users)
+      cat <<'EOF'
+Usage: sbox users
+
+List the FTP-only accounts with uid, home, its permissions and the last FTP
+login (from /var/log/vsftpd.log, readable with sudo).
+EOF
+      ;;
+    fixperms)
+      cat <<'EOF'
+Usage: sbox fixperms <name>
+
+Give everything in an FTP-only account's home back to that account:
+owner <name>:<name>, directories 2770, files 660. Use it after moving or
+hardlinking files in as the master user. Symlinks are not followed. A
+hardlinked file is one file: its other names change with it.
+EOF
+      ;;
+  esac
+}
+
+# The FTP account commands live in lib/ftpusers.sh, which ships with the
+# vsftpd app.
+cmd_ftp() {
   local name=$1
   shift
   local arg
   for arg in "$@"; do
     case "${arg}" in
       -h | --help)
-        case "${name}" in
-          adduser) usage_adduser ;;
-          deluser)
-            cat <<'EOF'
-Usage: sbox deluser <name> [--keep-home]
-
-Delete an FTP-only account. Refuses the master user. The home is removed
-unless --keep-home is set. This command ships with the vsftpd app.
-EOF
-            ;;
-          passwd)
-            cat <<'EOF'
-Usage: sbox passwd <name> [--password-stdin]
-
-Change an FTP-only user's password. Refuses the master user. The password is
-typed twice or read from stdin, never passed as an argument. This command
-ships with the vsftpd app.
-EOF
-            ;;
-          users)
-            cat <<'EOF'
-Usage: sbox users
-
-List FTP-only users, home permissions and the last FTP login. This command
-ships with the vsftpd app.
-EOF
-            ;;
-          fixperms)
-            cat <<'EOF'
-Usage: sbox fixperms <name>
-
-Give an FTP-only user's files back to that user: directories 2770, files 660.
-Does not follow symlinks. Refuses the master user. This command ships with
-the vsftpd app.
-EOF
-            ;;
-        esac
+        usage_ftp "${name}"
         exit 0
         ;;
     esac
   done
+  local lib="${SBOX_ROOT}/scripts/lib/ftpusers.sh"
+  if [[ ! -f "${lib}" ]]; then
+    case "${name}" in
+      users) ;;
+      *) sbox_require_root "sbox ${name}" ;;
+    esac
+    die "sbox ${name} is for FTP-only accounts and needs the vsftpd app: sudo sbox install vsftpd. No account was changed."
+  fi
+  # shellcheck source=scripts/lib/ftpusers.sh
+  source "${lib}"
   case "${name}" in
     users) ;;
-    *)
-      sbox_require_root "sbox ${name}"
-      sbox_assert_supported_os
-      ;;
+    *) sbox_assert_supported_os ;;
   esac
-  die "sbox ${name} is for FTP-only accounts (no shell, no SSH, no sudo). It ships with the vsftpd app, which is not in this tree yet. No account was changed."
+  "sbox_ftp_${name}" "$@"
 }
 
 # Checklist after the first install. Installed apps start ticked. The result
@@ -431,7 +452,7 @@ main() {
     adduser | deluser | passwd | users | fixperms)
       local name=$1
       shift
-      cmd_not_yet "${name}" "$@"
+      cmd_ftp "${name}" "$@"
       ;;
     *)
       usage_error "unknown command: ${cmd}. See sbox --help"

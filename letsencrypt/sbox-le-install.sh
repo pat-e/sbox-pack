@@ -152,6 +152,11 @@ fi
 sbox_nginx_render_site "${host}"
 sbox_conf_set SBOX_WEB_HOST "${host}"
 sbox_nginx_reload
+# vsftpd names the same certificate; it reads it only at start.
+if sbox_marker_installed vsftpd; then
+  sbox_vsftpd_render "${host}"
+  sbox_systemctl restart vsftpd.service
+fi
 
 # --- 7. renewal ---------------------------------------------------------------
 sbox_systemctl enable --now certbot.timer
