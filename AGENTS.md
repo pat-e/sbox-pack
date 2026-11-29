@@ -19,8 +19,9 @@ sbox-pack is a **fresh-install helper for Debian 13**: `install.sh` + whiptail T
 ```
 sbox-pack/
 ├── README.md, AGENTS.md, LICENSE
-├── install.sh                    # one-line installer entry (fetched from a RELEASE TAG, never main): preflight Debian 13 + root, core fetch, bootstrap base stage, whiptail TUI
-├── SHA256SUMS, VERSION           # generated per release by scripts/release.sh; every fetched file is checked against SHA256SUMS
+├── install.sh                    # stage 1, fetched from a RELEASE TAG (never main): preflight Debian 13 + root, core fetch + checksum check, then exec scripts/install-stage2.sh. Self-contained; carries the two release pins
+├── SHA256SUMS, VERSION           # only in the release commit (scripts/release.sh); SHA256SUMS lists every file except install.sh, which carries SHA256SUMS's hash
+├── bootstrap/                    # files bootstrap.sh installs: eza/PowerShell deb822 .sources, 20auto-upgrades
 ├── docs/                         # user guide (later); docs/apps/nginx.md (auth exceptions), docs/apps/ports.md (public ports)
 ├── nginx/
 │   ├── sites/sbox.conf           # 80 → 443 redirect, acme webroot, 443 server
@@ -61,18 +62,21 @@ sbox-pack/
 ├── scripts/
 │   ├── sbox                      # the manager → /usr/local/sbin/sbox: install|remove|list|update|rollback|adduser|deluser|passwd|users|fixperms; bare = TUI checklist
 │   ├── apps.conf                 # app registry: ID, label, type (bare|docker), needs, default on/off, files to fetch
-│   ├── lib/common.sh             # shared library (pkg_install via apt-fast, log/die, ask/ask_password, sbox_fetch, markers, Compose profiles, backup_file, master_user)
+│   ├── lib/common.sh             # shared library (pkg_install via apt-get, log/die, ask/ask_password, sbox_fetch, markers, Compose profiles, backup_file, master_user)
+│   ├── install-stage2.sh         # stage 2, run only by install.sh: bootstrap, master user, checklist, app installs
 │   ├── install/<app>.sh          # one per app ID (incl. base, docker); idempotent; optional per-app import from --import <dir>/<app>/
 │   ├── remove/<app>.sh           # one per app ID; keeps config/data unless --purge
-│   ├── update/<app>.sh           # OPTIONAL, only for apps needing more than apt-fast/docker pull on update
+│   ├── update/<app>.sh           # OPTIONAL, only for apps needing more than apt/docker pull on update (e.g. rtorrent, built from source)
 │   ├── migrations/NNNN-<topic>.sh   # sbox-pack's own config changes between sbox-pack releases, run once by `sbox update`
-│   ├── release.sh                # writes SBOX_REF into install.sh, SHA256SUMS, VERSION; creates the annotated tag
-│   ├── bootstrap.sh              # base stage run by install.sh: apt-fast FIRST, apt sources, base tools, whiptail; --only <section>, --dry-run
+│   ├── release.sh                # release commit on a detached HEAD: VERSION, SHA256SUMS, the two pins in install.sh; annotated tag. main keeps the placeholders
+│   ├── bootstrap.sh              # base stage run by stage 2: base tools (curl, gnupg, whiptail, sudo), eza/PowerShell sources, unattended-upgrades; --only <section>, --dry-run
 │   ├── sbox-compose              # render | diff | install docker/compose.d → ~/docker/docker-compose.yml
 │   ├── sbox-f2b-ignore           # list | add | remove → /etc/fail2ban/jail.d/00-ignoreip.local (server-local)
 │   ├── sbox-alert                # mdadm PROGRAM / smartd -M exec target → /var/lib/sbox-pack/alerts.json (no mail/push)
 │   ├── update-docker.sh          # pull + up -d --remove-orphans + image prune, for the master's ~/docker
-│   └── check.sh                  # runs every check below
+│   ├── check.sh                  # runs every check below
+│   └── tests/                    # test-registry.sh (library), test-release.sh (release.sh round trip), test-container.sh (install.sh in debian:13; --full = real install)
+├── private/                      # gitignored, local only: inventory.md, scan-patterns.txt (check.sh's private-data patterns)
 └── .gitignore, .editorconfig, .shellcheckrc
 ```
 
@@ -89,7 +93,7 @@ On the target: installed copy **`/opt/sbox-pack`** (root-owned, `VERSION` = tag,
   - Print what you are about to do. Support `--dry-run` wherever the script changes something.
 - **Prefer current native mechanisms over legacy workarounds**: systemd timers over cron; `Type=simple` daemons over `screen` + `KillMode=none`; nftables over iptables scripts; `docker compose` (v2) only; systemd sandboxing (`ProtectSystem=`, `ReadWritePaths=`, `NoNewPrivileges=`) where it doesn't break the app; `install(1)` over `cp && chmod`.
 - **Target: Debian 13 only.** Still detect versions instead of hard-coding them (php `php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;'`, the php-fpm socket, Python), so Debian point releases and backports don't break anything.
-- **Packages:** `pkg_install` (apt-fast) for every install/update/upgrade. Only `bootstrap.sh`'s very first step (gnupg, curl, ca-certificates, aria2, then apt-fast itself with a debconf preseed) uses plain `apt-get`. `purge`/`autoremove`/`apt-mark` may stay plain apt. Extra repos as deb822 `.sources` with keys in `/etc/apt/keyrings/`.
+- **Packages:** `pkg_install` / `sbox_pkg_update` (`apt-get`, `DEBIAN_FRONTEND=noninteractive`, `-o DPkg::Lock::Timeout`) for every install/update/upgrade, so a fresh box's apt-daily run doesn't fail the install. No apt-fast (dropped 2026-11-29: an Ubuntu PPA and an extra trusted key on Debian, for little gain on a datacenter link). `purge`/`autoremove`/`apt-mark` may stay plain apt. Extra repos as deb822 `.sources` with keys in `/etc/apt/keyrings/`; a key is installed only by exporting the expected fingerprint from a throwaway keyring.
 - **Python** (dashboard): Debian 13's system Python 3.13, **stdlib only** where possible (`http.server.ThreadingHTTPServer`, `json`, `subprocess` with arg lists, `tomllib`). A truly needed dependency is justified in the PR and pinned in a venv under `/opt/sbox-dash/.venv`. Type hints, `ruff` clean, no `shell=True`, no bare `except:`.
 - **Front end**: one HTML file, vanilla JS, local CSS. **No CDN.** No JavaScript frameworks.
 - **nginx**: one `location` per file in `nginx/apps/`; auth via `include snippets/auth.conf;`; every location gets a comment saying whether it is authenticated and why; `nginx -t` before every reload.
@@ -107,11 +111,12 @@ On the target: installed copy **`/opt/sbox-pack`** (root-owned, `VERSION` = tag,
 - Comments and docs in **English**. Explain *why*, not *what*.
 - **Interactive installers in Swizzin style** (`sbox-le-install.sh`, `scripts/install/<app>.sh`): sensible defaults via `whiptail` (`ask`/`ask_password` in `common.sh`), env vars / answers file for unattended runs (`SBOX_NONINTERACTIVE=1`: missing answers are an error), pre-flight checks before changing anything, staging/dry-run first, idempotent re-runs, a summary at the end.
 - **Installer/manager rules**:
-  - `install.sh` and `sbox update` fetch **only from a release tag** of `pat-e/sbox-pack`, never `main` or another branch; every file is checked against that tag's `SHA256SUMS`. Tags are never moved.
+  - `install.sh` and `sbox update` fetch **only from a release tag** of `pat-e/sbox-pack`, never `main` or another branch; every file is checked against that tag's `SHA256SUMS`, whose own hash is pinned in `install.sh` (so `install.sh` itself is not in `SHA256SUMS`). Tags are never moved.
+  - `sudo bash <(curl …)` cannot work (sudo closes fds above 2). Docs give `bash <(curl -fsSL …)` from a root shell, or download-then-`sudo bash install.sh`.
   - `install.sh` refuses anything but a fresh Debian 13 (and stops, changing nothing, if it finds another panel/installer). It never removes software.
   - Only selected apps' files are fetched and run. Needs and files are declared in `scripts/apps.conf`; the marker is written only after a successful install and removed only after a successful remove.
   - Never hard-code a user name: read the master user with `master_user` (from `/etc/sbox-pack/sbox.conf`).
-  - `sbox update` is lean: self-update → migrations of sbox-pack's own config (+ optional `scripts/update/<app>.sh` hooks) → `apt-fast full-upgrade` → `docker compose pull && up -d`. No per-app version logic.
+  - `sbox update` is lean: self-update → migrations of sbox-pack's own config (+ optional `scripts/update/<app>.sh` hooks) → `apt-get full-upgrade` → `docker compose pull && up -d`. No per-app version logic beyond those hooks.
   - The command is **`sbox`**, never `box` (that is Swizzin's).
 
 ## Security guardrails (non-negotiable)
@@ -119,7 +124,7 @@ On the target: installed copy **`/opt/sbox-pack`** (root-owned, `VERSION` = tag,
 1. **No secrets or personal data in the repo**: no API keys, passwords, htpasswd hashes, private keys, WireGuard keys, tokens, cookies, Syncthing device keys, real IPs, real hostnames or account names.
    - Only `*.example` files with placeholders (192.0.2.x/198.51.100.x, `example.com`). Real `.env` files live on the server and are git-ignored.
    - Reference secret files by **path** only (e.g. `/etc/htpasswd.d/htpasswd.<master>`, `/etc/wireguard/wg1000.conf`).
-   - Pre-commit check (`gitleaks` or a grep for `BEGIN .*PRIVATE KEY`, `apikey`, `$apr1$`, `$2y$`, `PrivateKey =`). Never commit `readme_bot.md` or `private/`.
+   - `scripts/check.sh` scans every public file (what git would publish) twice: for the *shape* of secrets (PEM private keys, `$apr1$`/bcrypt/sha-crypt/yescrypt hashes, WireGuard `PrivateKey =`/`PresharedKey =` values, 32-hex API keys, GitHub tokens), and for private names with the patterns in **`private/scan-patterns.txt`** (gitignored; a public list of private names would publish them). Never commit `readme_bot.md` or `private/`.
 2. **Container ports bind to `127.0.0.1` only.** Write `"127.0.0.1:8989:8989"`, never `"8989:8989"`. Exceptions, each with a comment: qBittorrent peer port 42181 tcp/udp, Syncthing 22000 tcp/udp. Reason: Docker's DNAT rules bypass nftables input filtering.
 3. **Everything web-facing goes through nginx with HTTPS.**
    - Basic auth on everything except: FileBrowser and Jellyfin (own logins), `/sonarr/api`, `/sonarr/feed/calendar`, `/prowlarr/api` (API key), `/speedtest/` (public, rate-limited), and the ACME challenge on :80.
@@ -173,6 +178,8 @@ Refresh: 1 s live speed, 10 s IOWait, 60 s the rest, 10 min vnstat tables.
 - Unit tests with `python3 -m unittest`: formulas (load %, iowait, RAM, units), vnstat JSON parsing (real vnstat JSON sample), whitelist/CSRF rejection, stale docker-status handling.
 - `shellcheck -x` and `bash -n` on every script. `visudo -cf` on sudoers files. `nginx -t` in a throwaway Debian 13 container with dummy certs. `docker compose config` (with all profiles) to validate compose.
 - `scripts/check.sh` runs all of the above. Run it before every PR.
+- `scripts/tests/test-container.sh` (run by `check.sh` when Docker works): `install.sh` dry runs and refusals as root in `debian:13`, offline. `SBOX_CHECK_FULL=1 scripts/check.sh` (or `test-container.sh --full`) adds one real non-interactive install that checks the master user, sudo-with-password, no NOPASSWD, the password nowhere on disk, and a refresh-only second run. It does not replace the VM test below (no systemd, no sshd).
+- `scripts/tests/test-release.sh`: `release.sh` in a scratch clone; the tag must verify with `install.sh`'s own checks.
 - fail2ban: every custom filter ships with sample log lines and a `fail2ban-regex` test.
 - nftables: `nft -c -f nftables/nftables.conf` in a container or VM.
 - **Installer on a throwaway fresh Debian 13 VM** from a **test tag**, via the TUI and non-interactive (`--answers`, password via `SBOX_MASTER_PASSWORD_FILE`). Check:
