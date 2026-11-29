@@ -1,0 +1,62 @@
+# /etc/fail2ban/jail.d/sbox.local, rendered by sbox-pack's fail2ban app and
+# again at the end of every install run, because a jail is enabled only for
+# an installed app (its log file must exist). Edit the repo template.
+# Takes effect on `fail2ban-client reload` (the installer runs
+# `fail2ban-client -t` first).
+
+# SSH, from the journal (Debian 13 has no auth.log by default). "aggressive"
+# also counts pre-auth probes and invalid users.
+[sshd]
+enabled = true
+backend = systemd
+mode = aggressive
+port = @SSH_PORTS@
+maxretry = 3
+
+# Basic-auth failures on every protected location, the dashboard included.
+[nginx-http-auth]
+enabled = @NGINX@
+port = http,https
+
+# Scanners looking for well-known admin pages.
+[nginx-botsearch]
+enabled = @NGINX@
+port = http,https
+
+# Floods of malformed requests.
+[nginx-bad-request]
+enabled = @NGINX@
+port = http,https
+
+# Probes for files no sbox-pack app has (.env, .git, wp-*, PHP outside
+# /rutorrent, ...). Two strikes, long ban.
+[nginx-sbox-probe]
+enabled = @NGINX@
+port = http,https
+logpath = %(nginx_access_log)s
+maxretry = 2
+bantime = 1d
+
+# Failed logins of apps that do not sit behind basic auth (Jellyfin,
+# FileBrowser, the Sonarr/Prowlarr API).
+[nginx-sbox-applogin]
+enabled = @NGINX@
+port = http,https
+logpath = %(nginx_access_log)s
+
+# The rate limit of public locations (/speedtest/).
+[nginx-limit-req]
+enabled = @NGINX@
+port = http,https
+
+[vsftpd]
+enabled = @VSFTPD@
+port = ftp,ftp-data,ftps,ftps-data,40000:40100
+logpath = /var/log/vsftpd.log
+
+# Banned again and again within a day: a week, on every port.
+[recidive]
+enabled = true
+bantime = 1w
+findtime = 1d
+maxretry = 3

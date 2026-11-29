@@ -1,0 +1,16 @@
+# /etc/fail2ban/jail.d/00-sbox-defaults.local, installed by sbox-pack's
+# fail2ban app. fail2ban reads jail.conf, jail.d/*.conf (Debian's
+# defaults-debian.conf), then jail.local and jail.d/*.local, so this file
+# overrides Debian's defaults. It never sets ignoreip: the last [DEFAULT]
+# ignoreip wins, so only 00-ignoreip.local (sbox-f2b-ignore) may set it.
+[DEFAULT]
+# fail2ban's own nftables table (inet f2b-table); Docker's and sbox-pack's
+# tables are not touched.
+banaction = nftables-multiport
+banaction_allports = nftables-allports
+# A first ban lasts an hour; repeat offenders get longer bans, up to 4 weeks.
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 4w
+findtime = 10m
+maxretry = 5

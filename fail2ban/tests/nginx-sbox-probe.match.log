@@ -1,0 +1,8 @@
+198.51.100.7 - - [29/Nov/2026:12:00:01 +0000] "GET /.env HTTP/1.1" 404 153 "-" "Mozilla/5.0"
+198.51.100.7 - - [29/Nov/2026:12:00:02 +0000] "GET /app/.git/config HTTP/1.1" 404 153 "-" "curl/8.0"
+198.51.100.8 - - [29/Nov/2026:12:00:03 +0000] "POST /wp-login.php HTTP/1.1" 301 169 "-" "Mozilla/5.0"
+198.51.100.8 - - [29/Nov/2026:12:00:04 +0000] "GET /cgi-bin/luci HTTP/1.1" 404 153 "-" "-"
+198.51.100.9 - - [29/Nov/2026:12:00:05 +0000] "GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php HTTP/1.1" 404 153 "-" "-"
+198.51.100.9 - - [29/Nov/2026:12:00:06 +0000] "GET /boaform/admin/formLogin HTTP/1.1" 400 157 "-" "-"
+2001:db8::9 - - [29/Nov/2026:12:00:07 +0000] "GET /index.php?s=/Index/think HTTP/1.1" 404 153 "-" "-"
+198.51.100.10 - - [29/Nov/2026:12:00:08 +0000] "GET /phpmyadmin/index.php HTTP/2.0" 444 0 "-" "-"

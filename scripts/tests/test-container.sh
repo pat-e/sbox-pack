@@ -141,7 +141,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables' 'SBOX_SSH_PORT=2222' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -270,6 +270,24 @@ nft list table ip filter >/dev/null || fail "the unit's ExecStop removed the Doc
 if nft list table inet sbox >/dev/null 2>&1; then fail "ExecStop left our table"; fi
 /opt/sbox-pack/nftables/sbox-nft-apply --show | grep -q 'policy drop' || fail "sbox-nft-apply --show"
 ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH open, Docker's table survives load and stop"
+
+# fail2ban app: config test, our jails on, filters against their sample logs.
+[ -f /var/lib/sbox-pack/installed/fail2ban ] || fail "fail2ban is not marked installed"
+fail2ban-client -t >/dev/null 2>&1 || fail "fail2ban-client -t rejects the config"
+grep -qx 'port = 22,2222' /etc/fail2ban/jail.d/sbox.local || fail "sshd jail ports: $(grep '^port' /etc/fail2ban/jail.d/sbox.local | head -1)"
+[ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 8 ] || fail "expected 8 jails on (sshd, 6 nginx, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
+[ "$(awk '/^\[vsftpd\]/ { f = 1 } f && /^enabled/ { print; exit }' /etc/fail2ban/jail.d/sbox.local)" = "enabled = false" ] || fail "vsftpd jail on without vsftpd"
+grep -qx 'ignoreip = 127.0.0.1/8 ::1 10.100.0.0/24 192.0.2.10 198.51.100.0/28' /etc/fail2ban/jail.d/00-ignoreip.local || fail "ignore list: $(grep ignoreip /etc/fail2ban/jail.d/00-ignoreip.local)"
+for f in nginx-sbox-probe nginx-sbox-applogin; do
+  for kind in match nomatch; do
+    log=/src/fail2ban/tests/$f.$kind.log
+    total=$(grep -c . "$log")
+    hit=$(fail2ban-regex "$log" "/etc/fail2ban/filter.d/$f.conf" 2>/dev/null | awk '/^Lines:/ { for (i = 2; i <= NF; i++) if ($i ~ /^matched/) print $(i - 1); exit }')
+    want=$([ "$kind" = match ] && echo "$total" || echo 0)
+    [ "$hit" = "$want" ] || fail "$f on $kind.log: $hit of $total lines matched, want $want"
+  done
+done
+ok "fail2ban: config test, 8 jails on (vsftpd off), ignore list, both custom filters exact on their sample logs"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
