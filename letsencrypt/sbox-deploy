@@ -13,8 +13,12 @@
 #      /etc/nginx/ssl/<first domain>/{fullchain,key}.pem (atomic; key 0600).
 #      nginx and vsftpd read only these copies, never /etc/letsencrypt/live.
 #   2. nginx -t, then reloads nginx (running connections are not dropped)
-#   3. restarts vsftpd if it runs: it reads the certificate only at start.
-#      Running transfers keep their own process and survive.
+#   3. restarts vsftpd if it runs. vsftpd loads the certificate once, at
+#      start, and hands that copy to every new session: neither a reload
+#      (SIGHUP) nor new connections pick up the replaced file. The restart
+#      also ends running FTP sessions (Debian's unit stops the whole
+#      control group); clients reconnect and resume. certbot renews about
+#      every 60 days, at a random time of the certbot.timer run.
 #   4. writes /run/sbox-pack/cert.json (host, expiry) for the dashboard
 #
 # Usage: RENEWED_LINEAGE=... RENEWED_DOMAINS=... sbox-deploy

@@ -164,5 +164,5 @@ log "Checking that renewal works (certbot renew --dry-run against the staging CA
 certbot renew --dry-run --cert-name "${host}" >/dev/null 2>&1 || warn "certbot renew --dry-run failed; look at /var/log/letsencrypt/letsencrypt.log. The current certificate is in place."
 
 expires=$(openssl x509 -noout -enddate -in "${SBOX_NGINX_SSL}/${host}/fullchain.pem" | cut -d= -f2)
-log "Certificate for ${host} installed; it expires ${expires}. certbot.timer renews it about 30 days before that, and the deploy hook reloads nginx (and vsftpd)."
+log "Certificate for ${host} installed; it expires ${expires}. certbot.timer renews it about 30 days before that, and the deploy hook reloads nginx and restarts vsftpd."
 log "Status any time: sudo /opt/sbox-pack/letsencrypt/sbox-le-install.sh --status"
