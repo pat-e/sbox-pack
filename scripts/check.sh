@@ -3,7 +3,9 @@
 #
 # Runs, in order:
 #   1. bash -n and shellcheck -x on every shell script in the public tree
-#   2. scripts/tests/test-registry.sh: library and registry (no root, no network)
+#   2. scripts/tests/test-registry.sh: library and registry (no root, no network);
+#      lint-compose.sh on docker/compose.d and test-compose.sh (sbox-compose,
+#      Docker app helpers); test-ssh-apply.sh and test-firewall.sh (stubs)
 #   3. scripts/tests/test-release.sh: release.sh in a scratch clone (needs git)
 #   4. scripts/tests/test-container.sh: install.sh dry runs in a throwaway
 #      debian:13 container. Skipped when Docker is not usable or with
@@ -171,6 +173,20 @@ for f in "${PUBLIC[@]}"; do
     die "${f}: 'return' in a location behind auth.conf bypasses the login. Proxy or serve files instead."
   fi
 done
+
+# Compose fragments: 127.0.0.1-only ports, no host network, no privileged
+# containers, no Docker socket (docker/README.md).
+printf 'compose fragment rules\n'
+FRAGMENTS=()
+for f in "${PUBLIC[@]}"; do
+  [[ "${f}" == docker/compose.d/*.yml ]] && FRAGMENTS+=("${f}")
+done
+if ((${#FRAGMENTS[@]} > 0)); then
+  bash "${ROOT}/scripts/tests/lint-compose.sh" "${FRAGMENTS[@]}" || die "compose fragments break a rule"
+fi
+
+printf 'compose tests\n'
+bash "${ROOT}/scripts/tests/test-compose.sh" || die "compose tests failed"
 
 printf 'registry tests\n'
 bash "${ROOT}/scripts/tests/test-registry.sh" || die "registry tests failed"

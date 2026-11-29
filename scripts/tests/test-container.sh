@@ -141,7 +141,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -289,10 +289,42 @@ for f in nginx-sbox-probe nginx-sbox-applogin; do
 done
 ok "fail2ban: config test, 8 jails on (vsftpd off), ignore list, both custom filters exact on their sample logs"
 
+# docker app: docker-ce from Docker's repository (no daemon without systemd,
+# but the compose CLI checks files on its own), the master in group docker.
+[ -f /var/lib/sbox-pack/installed/docker ] || fail "docker is not marked installed"
+gpg --show-keys --with-colons /etc/apt/keyrings/docker.gpg 2>/dev/null | grep -q '^fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:' || fail "docker.gpg is not Docker's release key"
+[ "$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.gpg 2>/dev/null | grep -c '^pub:')" = 1 ] || fail "docker.gpg holds more than one key"
+grep -qx 'Suites: trixie' /etc/apt/sources.list.d/sbox-docker.sources || fail "the Docker source is not for trixie"
+for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
+  dpkg -s "$p" >/dev/null 2>&1 || fail "$p is not installed"
+done
+for p in docker.io docker-compose python3-docker; do
+  if dpkg -s "$p" >/dev/null 2>&1; then fail "Debian's $p got installed"; fi
+done
+python3 -c 'import json; d = json.load(open("/etc/docker/daemon.json")); assert d["ip-forward-no-drop"] is True and d["log-opts"]["max-size"] == "10m", d' || fail "daemon.json"
+id -nG seed | tr ' ' '\n' | grep -qx docker || fail "seed is not in group docker"
+grep -q 'root-equivalent' /tmp/err || fail "no warning that group docker is root-equivalent"
+[ "$(stat -c '%a %U %G' /home/seed/docker)" = "750 seed seed" ] || fail "~/docker is $(stat -c '%a %U %G' /home/seed/docker)"
+[ "$(stat -c '%a %U' /home/seed/docker/.env)" = "600 seed" ] || fail ".env is $(stat -c '%a %U' /home/seed/docker/.env)"
+for want in PUID=1000 PGID=1000 UMASK=002 TZ=Europe/Berlin SBOX_HOME=/home/seed COMPOSE_PROFILES=; do
+  grep -qx "$want" /home/seed/docker/.env || fail ".env lacks $want"
+done
+[ "$(stat -c %U /home/seed/docker/docker-compose.yml)" = seed ] || fail "docker-compose.yml is not seed's"
+su seed -s /bin/bash -c 'cd ~/docker && docker compose config --quiet' || fail "docker compose config rejects ~/docker as seed"
+[ "$(readlink /usr/local/sbin/sbox-compose)" = /opt/sbox-pack/scripts/sbox-compose ] || fail "sbox-compose is not linked"
+sbox-compose diff | grep -q . && fail "sbox-compose diff is not empty right after install"
+ok "docker: Docker's key only, trixie source, docker-ce + plugins (no docker.io), daemon.json, seed in group docker, ~/docker 0750 with .env and a valid compose file"
+
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
 [ "$st" -eq 0 ] && grep -q 'already installed. Refreshing' /tmp/err2 || { cat /tmp/err2; fail "second run: status $st"; }
 [ -d /opt/sbox-pack.prev ] || fail "the second run kept no previous copy"
 [ "$(getent passwd | grep -c '^seed:')" = 1 ] || fail "the second run touched the user"
 ok "second run only refreshes"
+
+sbox remove docker >/tmp/out3 2>&1 || { cat /tmp/out3; fail "sbox remove docker"; }
+if id -nG seed | tr ' ' '\n' | grep -qx docker; then fail "seed is still in group docker"; fi
+[ ! -e /var/lib/sbox-pack/installed/docker ] || fail "the docker marker is still there"
+[ -f /home/seed/docker/.env ] && [ -f /etc/docker/daemon.json ] || fail "remove without --purge deleted config"
+ok "sbox remove docker: seed out of group docker, config kept"
 INNER

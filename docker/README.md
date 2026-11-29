@@ -1,0 +1,87 @@
+# Docker apps
+
+The `docker` app installs Docker Engine and sets up one Compose project in
+the master user's home. Every Docker app (Sonarr, qBittorrent, ...) is one
+service in it.
+
+## Engine
+
+- `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`,
+  `docker-compose-plugin` from download.docker.com (`docker.sources`; the key
+  is installed only after its fingerprint
+  `9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88` matched). Debian's
+  `docker.io`, `docker-compose` (v1) and `python3-docker` are never
+  installed: apt would swap them against docker-ce.
+- `daemon.json` → `/etc/docker/daemon.json`:
+  - `json-file` logs, 10 MB × 3 per container, so container logs cannot
+    fill the disk;
+  - `ip-forward-no-drop`: Docker turns on IP forwarding but leaves the
+    iptables FORWARD policy at ACCEPT, so the WireGuard exit keeps working.
+- Docker's rules live in its own iptables-nft tables. sbox-pack's firewall
+  (`table inet sbox`) never flushes them.
+
+## The master user is in group `docker`
+
+As in Docker's
+[post-install guide](https://docs.docker.com/engine/install/linux-postinstall/#add-your-user-to-the-docker-group),
+the master user is in group `docker`, so `docker` and `docker compose` work
+without sudo (from the next login on).
+
+**That group is root-equivalent.** Anyone who can run `docker` can start a
+container that mounts `/` and change any file, without the sudo password.
+Protect the master account like root: SSH keys or a strong password,
+fail2ban, and nothing else logged in as that user. `sbox remove docker`
+takes the user out of the group again.
+
+## The Compose project: `~/docker`
+
+| File | Written by | Notes |
+|---|---|---|
+| `docker-compose.yml` | `sbox-compose install` | rendered from `compose.d/*.yml`; do not edit |
+| `docker-compose.override.yml` | you (optional) | Compose merges it on top; no re-render touches it |
+| `.env` | the docker app, once (from `.env.example`) | `PUID`, `PGID`, `UMASK`, `TZ`, `SBOX_HOME`, `COMPOSE_PROFILES`. No secrets |
+| `<app>/` | the app's install script | the app's config (`/config` in the container) |
+
+- Every service has `profiles: ["<app>"]`. `sbox install <app>` adds the app
+  to `COMPOSE_PROFILES` and runs `docker compose up -d <app>`; `sbox remove
+  <app>` stops and removes the container, drops the profile and keeps
+  `~/docker/<app>/` unless `--purge`. Download and media directories are
+  never deleted.
+- Compose commands from sbox-pack run as the master user in `~/docker`.
+- `sbox-compose diff` shows what a re-render would change;
+  `scripts/update-docker.sh` (run by `sbox update`) re-renders, pulls,
+  recreates changed containers and prunes dangling images.
+
+## Rules for a fragment (`compose.d/<app>.yml`)
+
+`sbox-compose` checks the shape, `scripts/tests/lint-compose.sh` (in
+`check.sh`) the security rules:
+
+- only a `services:` key, one service named like the file, `profiles: ["<app>"]`;
+- every published port on `127.0.0.1`. Docker's DNAT runs before the
+  firewall's input chain, so `"8989:8989"` would be public whatever nftables
+  says. The only exceptions are the P2P ports (qBittorrent 42181, Syncthing
+  22000), each with a `# public:` comment and a line in `docs/apps/ports.md`;
+- no `network_mode: host`, no `privileged: true`, no Docker socket;
+- `restart: unless-stopped`; no systemd units for containers;
+- `PUID`/`PGID`/`TZ`/`UMASK` from `.env` (jlesage images: `USER_ID`/`GROUP_ID`);
+- pinned tags for stateful apps (qBittorrent, Sonarr, Jellyfin, qui).
+
+## Images
+
+linuxserver.io first; without one, the image Saltbox uses; otherwise the
+official image. FileZilla is the maintainer's exception (jlesage).
+
+| App | Image | Host port → path |
+|---|---|---|
+| sonarr | `lscr.io/linuxserver/sonarr` | 127.0.0.1:8989 → `/sonarr/` |
+| prowlarr | `lscr.io/linuxserver/prowlarr` | 127.0.0.1:9696 → `/prowlarr/` |
+| sabnzbd | `lscr.io/linuxserver/sabnzbd` | 127.0.0.1:65080 → `/sabnzbd/` |
+| qbittorrent | `lscr.io/linuxserver/qbittorrent` | 127.0.0.1:10767 → `/qbittorrent/`; 42181 tcp/udp public |
+| qui | `ghcr.io/autobrr/qui` | 127.0.0.1:10334 → `/qui/` |
+| syncthing | `lscr.io/linuxserver/syncthing` | 127.0.0.1:8384 → `/syncthing/`; 22000 tcp/udp public |
+| flaresolverr | `ghcr.io/flaresolverr/flaresolverr` | 127.0.0.1:8191 (no web UI) |
+| filebrowser | `filebrowser/filebrowser` | 127.0.0.1:19754 → `/filebrowser/` |
+| filezilla | `jlesage/filezilla` | 127.0.0.1:5800 → `/ftp/` |
+| jdownloader | `jlesage/jdownloader-2` | 127.0.0.1:5801 → `/jdown/` |
+| jellyfin (optional) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |

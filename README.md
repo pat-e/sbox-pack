@@ -69,11 +69,12 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `dashboard` | Server dashboard: load, disks, RAID, services, alerts, traffic | native |
 | `openspeedtest` | Browser speed test at `/speedtest/` | native (static) |
 | `cli-tools` | glances, btop, htop, eza, PowerShell | native |
-| `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Web apps | Docker |
+| `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Web apps | Docker |
 | `jellyfin` | Media server (optional, off by default) | Docker |
 
 - **Docker apps** live in one `~/docker/docker-compose.yml`, one profile per app. Installing or removing an app switches its profile in `~/docker/.env`.
 - Web UIs listen on `127.0.0.1` only and are reached through nginx with HTTPS.
+- The first Docker app pulls in **docker-ce** from download.docker.com and puts the master user in group `docker` (Docker's post-install setup: `docker` without sudo). That group is root-equivalent; see [docker/README.md](docker/README.md).
 
 ## The `sbox` command
 

@@ -1,0 +1,12 @@
+# Installed by sbox-pack's docker app to
+# /etc/apt/sources.list.d/sbox-docker.sources. @SUITE@ is the Debian codename
+# from /etc/os-release (trixie on Debian 13). The key in
+# /etc/apt/keyrings/docker.gpg is only Docker's release key
+# 9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88, exported from a
+# throwaway keyring.
+Types: deb
+URIs: https://download.docker.com/linux/debian
+Suites: @SUITE@
+Components: stable
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/docker.gpg

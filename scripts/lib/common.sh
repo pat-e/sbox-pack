@@ -30,7 +30,7 @@ SBOX_APT_LOCK_TIMEOUT="${SBOX_APT_LOCK_TIMEOUT:-300}"
 # Keys an answers file may set. install.sh carries the same list as
 # ANSWERS_KEYS, because it parses the file before this library is on disk;
 # a test keeps the two equal.
-SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_SSH_PORT SBOX_SSH_CONFIRM SBOX_FW_CONFIRM SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN"
+SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_SSH_PORT SBOX_SSH_CONFIRM SBOX_FW_CONFIRM SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN SBOX_TZ"
 
 # ---------------------------------------------------------------------------
 # Messages. Human text goes to stderr so stdout stays available for data
@@ -1232,6 +1232,46 @@ sbox_pkg_update() {
     apt-get update -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}"
 }
 
+# Download a repository key and install only the key with the expected
+# fingerprint. The download is imported into a throwaway keyring and that one
+# key (with its subkeys) is exported again, so extra keys in the download can
+# never become keys apt trusts. bootstrap.sh (eza, PowerShell) and the docker
+# app use it.
+sbox_install_keyring() {
+  local url=$1 dest=$2 expected=$3
+  log "Key ${dest} (fingerprint ${expected})."
+  if sbox_dry_run; then
+    log "Would download ${url} and install ${dest}."
+    return 0
+  fi
+  local work
+  work=$(mktemp -d)
+  install -d -m 0700 "${work}/gnupg"
+  if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 -o "${work}/key.asc" "${url}"; then
+    rm -rf "${work}"
+    die "download failed: ${url}"
+  fi
+  if ! gpg --batch --quiet --no-autostart --homedir "${work}/gnupg" --import "${work}/key.asc" 2>/dev/null; then
+    rm -rf "${work}"
+    die "could not read an OpenPGP key from ${url}. Nothing was installed."
+  fi
+  gpg --batch --quiet --no-autostart --homedir "${work}/gnupg" --export "${expected}" >"${work}/key.gpg" 2>/dev/null || true
+  if [[ ! -s "${work}/key.gpg" ]]; then
+    rm -rf "${work}"
+    die "${url} does not contain the key ${expected}. Nothing was installed."
+  fi
+  install -d -m 0755 /etc/apt/keyrings
+  if [[ -f "${dest}" ]] && cmp -s "${work}/key.gpg" "${dest}"; then
+    log "Unchanged: ${dest}"
+    rm -rf "${work}"
+    return 0
+  fi
+  backup_file "${dest}"
+  install -m 0644 -o root -g root "${work}/key.gpg" "${dest}"
+  rm -rf "${work}"
+  log "Installed ${dest}."
+}
+
 # ---------------------------------------------------------------------------
 # Compose profiles. The docker app's install script is what creates ~/docker.
 # These helpers only edit COMPOSE_PROFILES, and only when that file is there
@@ -1243,11 +1283,7 @@ sbox_compose_env_file() {
     printf '%s\n' "${SBOX_COMPOSE_ENV}"
     return 0
   fi
-  local user home
-  user=$(master_user)
-  home=$(getent passwd "${user}" | awk -F: '{ print $6 }')
-  [[ -n "${home}" ]] || die "cannot find the home directory of ${user}"
-  printf '%s\n' "${home}/docker/.env"
+  printf '%s/.env\n' "$(sbox_docker_dir)"
 }
 
 sbox_compose_profiles_get() {
@@ -1319,6 +1355,116 @@ sbox_compose_profiles_remove() {
   backup_file "${file}"
   sbox_conf_set COMPOSE_PROFILES "${joined}" "${file}"
   log "Removed ${app} from COMPOSE_PROFILES."
+}
+
+# ---------------------------------------------------------------------------
+# Docker apps. One Compose project in the master user's ~/docker, rendered by
+# scripts/sbox-compose from docker/compose.d/<app>.yml. Compose runs as the
+# master user, who is in group docker (the docker app put them there).
+# runuser looks the groups up again, so this works before that user has
+# logged in anew.
+# ---------------------------------------------------------------------------
+
+sbox_master_home() {
+  local user home
+  user=$(master_user)
+  home=$(getent passwd "${user}" | awk -F: '{ print $6 }')
+  [[ -n "${home}" ]] || die "cannot find the home directory of ${user}"
+  printf '%s\n' "${home}"
+}
+
+# ~/docker of the master user. Tests point SBOX_DOCKER_DIR at a scratch dir.
+sbox_docker_dir() {
+  if [[ -n "${SBOX_DOCKER_DIR:-}" ]]; then
+    printf '%s\n' "${SBOX_DOCKER_DIR}"
+    return 0
+  fi
+  printf '%s/docker\n' "$(sbox_master_home)"
+}
+
+# A directory owned by the master user and their primary group. Root creates
+# it inside that user's home, so a symlink there is refused, not followed.
+# An existing directory keeps its mode and owner.
+sbox_master_dir() {
+  local dir=$1 mode=${2:-0750} user group
+  user=$(master_user)
+  group=$(id -gn "${user}")
+  [[ ! -L "${dir}" ]] || die "refusing ${dir}: it is a symlink"
+  if [[ -d "${dir}" ]]; then
+    log "Exists: ${dir}"
+    return 0
+  fi
+  [[ ! -e "${dir}" ]] || die "${dir} exists and is not a directory"
+  sbox_run install -d -m "${mode}" -o "${user}" -g "${group}" "${dir}"
+}
+
+# docker compose in ~/docker, as the master user. Running it from that
+# directory (not with -f) makes Compose read .env and, when the admin has
+# written one, docker-compose.override.yml.
+sbox_compose() {
+  local user dir
+  user=$(master_user)
+  dir=$(sbox_docker_dir)
+  log "+ docker compose $* (as ${user} in ${dir})"
+  if sbox_dry_run; then
+    return 0
+  fi
+  (cd "${dir}" && runuser -u "${user}" -- docker compose "$@")
+}
+
+# The shared part of a Docker app's install script. $1 = app id (= service
+# = profile); the rest are data directories to create for the master user
+# before the first start (Docker would create a missing bind-mount source
+# as root). Steps: ~/docker/<app>, the regenerated compose file, the
+# profile in COMPOSE_PROFILES, `up -d`, and nginx/apps/<app>.conf when the
+# app has one.
+sbox_docker_app_install() {
+  local app=$1
+  shift
+  [[ "${app}" =~ ^[a-z][a-z0-9-]*$ ]] || die "bad app id ${app}"
+  sbox_require_root "installing ${app}"
+  if ! sbox_dry_run; then
+    command -v docker >/dev/null 2>&1 || die "docker is not installed. Install the docker app first (sudo sbox install docker)."
+  fi
+  local dir d conf
+  dir=$(sbox_docker_dir)
+  [[ -d "${dir}" ]] || sbox_dry_run || die "${dir} does not exist. Install the docker app first (sudo sbox install docker)."
+  sbox_master_dir "${dir}/${app}"
+  for d in "$@"; do
+    sbox_master_dir "${d}"
+  done
+  bash "$(sbox_root)/scripts/sbox-compose" install
+  sbox_compose_profiles_add "${app}"
+  sbox_compose up -d "${app}"
+  conf="$(sbox_root)/nginx/apps/${app}.conf"
+  if [[ -f "${conf}" ]]; then
+    sbox_install_file "${conf}" "/etc/nginx/apps/${app}.conf" 0644
+    sbox_nginx_reload
+  fi
+}
+
+# The shared part of a Docker app's remove script: stop and delete the
+# container, drop the profile and the nginx location. ~/docker/<app> goes
+# only with purge=1. Data directories (downloads, media) are never deleted.
+sbox_docker_app_remove() {
+  local app=$1 purge=${2:-0}
+  [[ "${app}" =~ ^[a-z][a-z0-9-]*$ ]] || die "bad app id ${app}"
+  sbox_require_root "removing ${app}"
+  local dir
+  dir=$(sbox_docker_dir)
+  if [[ -f "${dir}/docker-compose.yml" ]] && command -v docker >/dev/null 2>&1; then
+    sbox_compose stop "${app}"
+    sbox_compose rm -f "${app}"
+  fi
+  sbox_compose_profiles_remove "${app}"
+  if [[ -f "/etc/nginx/apps/${app}.conf" ]]; then
+    sbox_run rm -f "/etc/nginx/apps/${app}.conf"
+    sbox_nginx_reload
+  fi
+  if [[ "${purge}" == 1 ]]; then
+    [[ ! -L "${dir}/${app}" ]] || die "refusing to purge ${dir}/${app}: it is a symlink"
+    sbox_run rm -rf -- "${dir:?}/${app}"
+  fi
 }
 
 # One pair of matching quotes around a value is dropped, so KEY="a b" and
@@ -1436,7 +1582,7 @@ SBOX_SSH_RESULT=none
 
 # Ports other sbox-pack apps use by default (the brief's firewall table and
 # the 127.0.0.1 app ports); sshd must not take one of them.
-SBOX_RESERVED_PORTS="21 80 443 3000 5800 5801 8096 8191 8333 8384 8989 9696 10767 19754 22000 42181 51000 65080"
+SBOX_RESERVED_PORTS="21 80 443 3000 5800 5801 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 65080"
 
 sbox_ssh_current_port() {
   local port
