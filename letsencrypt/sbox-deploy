@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# sbox-deploy — certbot deploy hook, installed by sbox-pack's nginx app as
+# /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy.
+#
+# When it runs: certbot runs every executable in renewal-hooks/deploy/ after
+# a certificate was actually renewed (never after a failed or skipped
+# renewal), with RENEWED_LINEAGE=/etc/letsencrypt/live/<name> and
+# RENEWED_DOMAINS="<host> ...". sbox-le-install.sh also runs it once right
+# after the first issuance, which certbot does not do for certonly.
+#
+# What it does:
+#   1. copies fullchain.pem and privkey.pem to
+#      /etc/nginx/ssl/<first domain>/{fullchain,key}.pem (atomic; key 0600).
+#      nginx and vsftpd read only these copies, never /etc/letsencrypt/live.
+#   2. nginx -t, then reloads nginx (running connections are not dropped)
+#   3. restarts vsftpd if it runs: it reads the certificate only at start.
+#      Running transfers keep their own process and survive.
+#   4. writes /run/sbox-pack/cert.json (host, expiry) for the dashboard
+#
+# Usage: RENEWED_LINEAGE=... RENEWED_DOMAINS=... sbox-deploy
+# Exit codes: 0 ok, 1 error.
+
+set -Eeuo pipefail
+
+die() {
+  printf 'sbox-deploy: %s\n' "$*" >&2
+  exit 1
+}
+
+if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
+  printf '%s\n' "Usage: RENEWED_LINEAGE=/etc/letsencrypt/live/<name> RENEWED_DOMAINS='<host>' sbox-deploy"
+  exit 0
+fi
+
+lineage=${RENEWED_LINEAGE:-}
+domains=${RENEWED_DOMAINS:-}
+[[ -n "${lineage}" && -d "${lineage}" ]] || die "RENEWED_LINEAGE is not a directory. certbot sets it; see the header of this file."
+host=${domains%% *}
+[[ "${host}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "RENEWED_DOMAINS does not start with a host name: '${domains}'"
+[[ -f "${lineage}/fullchain.pem" && -f "${lineage}/privkey.pem" ]] || die "${lineage} has no fullchain.pem/privkey.pem"
+
+ssl_dir=${SBOX_SSL_DIR:-/etc/nginx/ssl}
+run_dir=${SBOX_RUN_STATE:-/run/sbox-pack}
+dest="${ssl_dir}/${host}"
+
+install -d -m 0755 "${ssl_dir}" "${dest}"
+install -m 0644 "${lineage}/fullchain.pem" "${dest}/.fullchain.pem.new"
+install -m 0600 "${lineage}/privkey.pem" "${dest}/.key.pem.new"
+mv -f "${dest}/.fullchain.pem.new" "${dest}/fullchain.pem"
+mv -f "${dest}/.key.pem.new" "${dest}/key.pem"
+printf 'sbox-deploy: installed the certificate for %s in %s\n' "${host}" "${dest}"
+
+if [[ -d /run/systemd/system ]]; then
+  nginx -t -q || die "nginx -t failed after the new certificate was copied; nginx was not reloaded."
+  if systemctl is-active --quiet nginx.service; then
+    systemctl reload nginx.service
+  fi
+  if systemctl is-active --quiet vsftpd.service; then
+    systemctl restart vsftpd.service
+  fi
+else
+  printf '%s\n' "sbox-deploy: systemd is not running here; nginx and vsftpd were not reloaded."
+fi
+
+not_after=$(openssl x509 -noout -enddate -in "${dest}/fullchain.pem" | cut -d= -f2)
+not_after=$(date -u -d "${not_after}" +%Y-%m-%dT%H:%M:%SZ)
+install -d -m 0755 "${run_dir}"
+tmp=$(mktemp "${run_dir}/.cert.json.XXXXXX")
+printf '{"host": "%s", "not_after": "%s", "deployed": "%s", "lineage": "%s"}\n' \
+  "${host}" "${not_after}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${lineage}" >"${tmp}"
+chmod 0644 "${tmp}"
+mv -f "${tmp}" "${run_dir}/cert.json"

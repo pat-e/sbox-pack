@@ -139,7 +139,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=' 'SBOX_SSH_PORT=2222' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx' 'SBOX_SSH_PORT=2222' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -199,6 +199,56 @@ python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); asse
 [ "$(stat -c %a /run/sbox-pack/health.json)" = 644 ] || fail "health.json is not 0644"
 /usr/local/sbin/sbox-alert list >/dev/null || fail "sbox-alert list"
 ok "sbox-health writes health.json and syncs alerts"
+
+# nginx app: one site, self-signed placeholder, basic auth, deploy hook.
+host=$(hostname -f 2>/dev/null || hostname)
+[ -f /var/lib/sbox-pack/installed/nginx ] || fail "nginx is not marked installed"
+nginx -t 2>/dev/null || fail "nginx -t fails"
+[ ! -e /etc/nginx/sites-enabled/default ] || fail "Debian's default site is still enabled"
+[ -L /etc/nginx/sites-enabled/sbox.conf ] || fail "the sbox site is not enabled"
+[ -s /run/nginx.pid ] && kill -0 "$(cat /run/nginx.pid)" 2>/dev/null || nginx || fail "nginx does not start"
+code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/sonarr/)
+[ "$code" = "301 https://127.0.0.1/sonarr/" ] || fail "port 80 does not redirect: $code"
+printf 'tok123\n' >/var/www/acme/.well-known/acme-challenge/tok123 2>/dev/null || { mkdir -p /var/www/acme/.well-known/acme-challenge && printf 'tok123\n' >/var/www/acme/.well-known/acme-challenge/tok123; }
+[ "$(curl -s http://127.0.0.1/.well-known/acme-challenge/tok123)" = tok123 ] || fail "the ACME challenge is not served on port 80"
+[ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/)" = 404 ] || fail "https / is not a 404"
+openssl s_client -connect 127.0.0.1:443 -servername "$host" </dev/null 2>/dev/null | grep -q 'Protocol *: TLSv1.3' || fail "no TLS 1.3"
+ok "nginx: redirect, ACME challenge, TLS 1.3 with the placeholder, nothing at /"
+
+ht=/etc/htpasswd.d/htpasswd.seed
+[ "$(stat -c '%a %U %G' $ht)" = "640 root www-data" ] || fail "htpasswd is $(stat -c '%a %U %G' $ht)"
+htpasswd -v -i "$ht" seed </root/pw >/dev/null 2>&1 || fail "the web password is not the login password"
+if grep -qF -f /root/pw "$ht"; then fail "htpasswd holds the password in clear"; fi
+# A file, not `return 200`: return runs before auth_basic and would bypass it.
+mkdir -p /tmp/t && printf 'ok\n' >/tmp/t/index.html && chmod -R a+rX /tmp/t
+printf '%s\n' 'location /t/ {' '    include snippets/auth.conf;' '    alias /tmp/t/;' '}' >/etc/nginx/apps/zz-test.conf
+nginx -s reload && sleep 1
+got=$(curl -sk -w ' %{http_code}' https://127.0.0.1/t/)
+[ "${got##* }" = 401 ] || { nginx -T 2>/dev/null | grep -n -A3 'location /t/'; fail "basic auth is not required (got: $got)"; }
+( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/netrc )
+[ "$(curl -sk --netrc-file /root/netrc https://127.0.0.1/t/)" = ok ] || fail "the master login is refused"
+( umask 077; printf 'machine 127.0.0.1 login seed password wrong-password\n' >/root/netrc.bad )
+[ "$(curl -sk --netrc-file /root/netrc.bad -o /dev/null -w '%{http_code}' https://127.0.0.1/t/)" = 401 ] || fail "a wrong password is accepted"
+rm -f /etc/nginx/apps/zz-test.conf /root/netrc /root/netrc.bad; nginx -s reload
+ok "basic auth: 0640 root:www-data bcrypt file, login password works, a wrong one does not"
+
+lin=/tmp/live/host.example.com; mkdir -p "$lin"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 80 -subj /CN=host.example.com \
+  -keyout "$lin/privkey.pem" -out "$lin/fullchain.pem" >/dev/null 2>&1
+[ ! -e /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy ] || fail "the deploy hook was installed although Let's Encrypt did not run"
+RENEWED_LINEAGE=$lin RENEWED_DOMAINS="host.example.com www.host.example.com" /opt/sbox-pack/letsencrypt/sbox-deploy >/dev/null || fail "the deploy hook failed"
+cmp -s "$lin/fullchain.pem" /etc/nginx/ssl/host.example.com/fullchain.pem || fail "the hook did not copy fullchain.pem"
+[ "$(stat -c %a /etc/nginx/ssl/host.example.com/key.pem)" = 600 ] || fail "the key copy is not 0600"
+python3 -c 'import json; d = json.load(open("/run/sbox-pack/cert.json")); assert d["host"] == "host.example.com" and d["not_after"].endswith("Z"), d' || fail "cert.json"
+/opt/sbox-pack/scripts/sbox-health || fail "sbox-health with certificates"
+python3 - "$host" <<'PYEOF' || fail "health.json certs"
+import json, sys
+certs = {c["host"]: c for c in json.load(open("/run/sbox-pack/health.json"))["certs"]}
+assert certs[sys.argv[1]]["self_signed"], certs
+assert 75 <= certs["host.example.com"]["days_left"] <= 80, certs
+PYEOF
+/opt/sbox-pack/letsencrypt/sbox-le-install.sh --status >/dev/null || fail "sbox-le-install.sh --status"
+ok "deploy hook: copies, 0600 key, cert.json; health sees both certificates; le --status"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?

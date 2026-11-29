@@ -160,6 +160,18 @@ if ((${#PYTHON[@]} > 0)); then
   rm -rf "${pycache}"
 fi
 
+# nginx app locations (nginx/apps/*.conf): each states whether it is
+# authenticated, and one behind auth.conf must not use `return`, which runs
+# before auth_basic and would bypass the login (docs/apps/nginx.md).
+printf 'nginx location rules\n'
+for f in "${PUBLIC[@]}"; do
+  [[ "${f}" == nginx/apps/*.conf ]] || continue
+  grep -Eqi '^[[:space:]]*#.*authenticated:' "${f}" || die "${f}: say in a comment whether it is authenticated (\"# Authenticated: yes|no, because ...\")."
+  if grep -q 'snippets/auth.conf' "${f}" && grep -Eq '^[[:space:]]*return[[:space:]]' "${f}"; then
+    die "${f}: 'return' in a location behind auth.conf bypasses the login. Proxy or serve files instead."
+  fi
+done
+
 printf 'registry tests\n'
 bash "${ROOT}/scripts/tests/test-registry.sh" || die "registry tests failed"
 

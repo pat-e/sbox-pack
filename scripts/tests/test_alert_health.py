@@ -98,6 +98,23 @@ class HealthConditionsTest(unittest.TestCase):
         self.assertEqual(ids, ["health:smart-failed:/dev/sda", "health:disk-full:/",
                                "health:unit-failed:mdmonitor.service"])
 
+    def test_certificates(self) -> None:
+        today = health.datetime.datetime(2026, 11, 29, tzinfo=health.datetime.UTC)
+        le = health.parse_cert("subject=CN=host.example.com\nissuer=C=US, O=Let's Encrypt, CN=E6\n"
+                               "notAfter=Dec 10 12:00:00 2026 GMT\n", today)
+        self.assertEqual((le["days_left"], le["self_signed"]), (11, False))
+        own = health.parse_cert("subject=CN=host.example.com\nissuer=CN=host.example.com\n"
+                                "notAfter=Nov 29 12:00:00 2027 GMT\n", today)
+        self.assertTrue(own["self_signed"])
+        self.assertIsNone(health.parse_cert("garbage", today))
+        soon = {**le, "host": "a.example.com", "days_left": 5}
+        found = health.conditions({"raid": [], "smart": [], "disks": [],
+                                   "certs": [{**le, "host": "b.example.com"}, soon, {**own, "host": "c.example.com"}]})
+        self.assertEqual([(c["id"], c["severity"]) for c in found],
+                         [("health:cert-expiry:b.example.com", "warning"),
+                          ("health:cert-expiry:a.example.com", "critical"),
+                          ("health:cert-selfsigned:c.example.com", "info")])
+
     def test_mounts_filter(self) -> None:
         mounts = (
             "/dev/md0 / ext4 rw 0 0\n"
