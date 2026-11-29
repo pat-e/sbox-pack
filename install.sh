@@ -1,86 +1,103 @@
 #!/usr/bin/env bash
-# install.sh — entry point for a fresh Debian 13 image.
+# install.sh — stage 1 of an sbox-pack install on a fresh Debian 13 image.
 #
-# A provider image already runs SSH. This script does not change sshd.
-# It checks the machine, copies or downloads the core tree to /opt/sbox-pack,
-# runs scripts/bootstrap.sh (apt-fast first), creates the master user, and
-# links /usr/local/sbin/sbox. App installers run only when their scripts are
-# in the tree. Missing ones are skipped and not marked installed.
+# What it does: checks the machine (Debian 13, amd64, root, no other panel),
+# puts the sbox-pack core into /opt/sbox-pack and hands over to
+# scripts/install-stage2.sh. Stage 2 runs bootstrap.sh (base tools, apt
+# sources, unattended-upgrades), creates the master user and installs the
+# selected apps.
 #
-# Two ways in:
-#   sudo ./install.sh --local          checkout on a test VM; no GitHub fetch
-#   sudo bash <(curl -fsSL .../<tag>/install.sh)
-#                                      release tag only; scripts/release.sh
-#                                      replaces the two pins below
+# Why two stages: a release pins two values in this file, the tag and the
+# SHA256 of that tag's SHA256SUMS. SHA256SUMS covers every other file of the
+# release, but it cannot cover this one, because this file contains
+# SHA256SUMS's own hash. So this file only does what has to happen before
+# anything can be verified; everything after that lives in files the
+# checksums cover. scripts/release.sh writes the two pins.
+#
+# How to run it:
+#   from a root shell (for example after `su -`):
+#     bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
+#   as a sudo user, download it first. sudo closes every file descriptor
+#   above 2, so `sudo bash <(curl ...)` finds no script to read:
+#     curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh
+#     sudo bash install.sh
+#   on a test VM, from a checkout (no release tag needed):
+#     sudo ./install.sh --local
 #
 # A second --local on a finished install refreshes /opt/sbox-pack and stops.
-# The master user is not created again. Later apps are `sudo sbox install`.
-#
 # Exit codes: 0 ok, 1 error, 2 usage.
 
 set -Eeuo pipefail
 
-# release.sh substitutes these two lines. A baked pin is not overridable.
-# While either placeholder remains, only --local from a checkout will run.
+# release.sh substitutes these two lines in the release commit only. main
+# keeps the placeholders, and while they remain only --local will run.
 SBOX_REF_PINNED="__SBOX_REF__"
 SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
 SBOX_REPO="pat-e/sbox-pack"
 
+# Downloaded from the pinned tag and checked against its SHA256SUMS before
+# stage 2 runs. Apps' files are fetched later, and only for selected apps.
 CORE_FILES=(
-  install.sh
   scripts/lib/common.sh
+  scripts/install-stage2.sh
   scripts/sbox
   scripts/apps.conf
   scripts/bootstrap.sh
-  bootstrap/apt-fast.sources
   bootstrap/eza.sources
   bootstrap/microsoft-powershell.sources
   bootstrap/20auto-upgrades
-  SHA256SUMS
   VERSION
 )
 
-# Answers keys. Same allowlist as sbox_load_answers. Passwords are rejected.
+# Keys an answers file may set. scripts/lib/common.sh carries the same list
+# as SBOX_ANSWER_KEYS (this file runs before the library is on disk); a test
+# keeps the two equal. Anything named like a password is rejected.
 ANSWERS_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN"
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [--local] [--dry-run] [--answers FILE] [--import DIR] [--password-stdin]
 
-Prepare a provider's fresh Debian 13 image. The image already has SSH.
-This script does not change sshd.
+Set up a freshly installed Debian 13 server with sbox-pack. Use a release
+tag, never a branch.
+
+  from a root shell (e.g. after su -):
+    bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
+
+  as a sudo user, download it first:
+    curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh
+    sudo bash install.sh
+
+`sudo bash <(curl ...)` does not work: sudo closes the pipe bash would read
+the script from. A minimal Debian may need `apt install curl` (as root) first.
 
 Test VM, from a checkout of this repository (no release tag yet):
 
-  sudo ./install.sh --help
   sudo ./install.sh --local --dry-run
   sudo ./install.sh --local
 
---local copies this checkout to /opt/sbox-pack, except .git, private/ and
-readme_bot.md. It does not download from GitHub. A second run, once the
-master user exists, only refreshes those scripts. Install later apps with
-sudo sbox install.
-
-A published release is installed from its tag, never from a branch:
-
-  sudo bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
+--local copies this checkout to /opt/sbox-pack, without .git, private/,
+readme_bot.md and anything .gitignore lists. It does not download from
+GitHub. A second run, once the master user exists, only refreshes those
+scripts. Install later apps with sudo sbox install.
 
 --dry-run prints what would change. It does not install packages, copy the
 tree, or read a password.
 
---answers FILE turns on non-interactive mode. Lines are KEY=VALUE and are
-not executed as shell. The file must not contain a password. SBOX_APPS is a
-comma- or space-separated list of apps. An empty SBOX_APPS installs no
-optional app. Leaving SBOX_APPS unset is an error in non-interactive mode.
+--answers FILE turns on non-interactive mode. Lines are KEY=VALUE (the value
+may be in quotes) and are not executed as shell. The file must not contain a
+password. SBOX_APPS is a comma- or space-separated list of apps; set it empty
+for no optional app. Leaving SBOX_APPS unset is an error in this mode.
 
-The master password is typed twice, read with --password-stdin, or read from
-SBOX_MASTER_PASSWORD_FILE (mode 0600, exactly one line). It is not an
-environment variable and not a command argument. Minimum length is 8.
+The master password is typed twice into the dialog. In non-interactive mode
+it is read from SBOX_MASTER_PASSWORD_FILE (mode 0600, exactly one line) or,
+with --password-stdin, from stdin. It is never an environment variable or a
+command argument. Minimum length is 8.
 
 --import DIR is remembered for later app installers, which copy DIR/<app>/.
 
-Apps whose scripts/install/<app>.sh is not in the tree yet are skipped.
-No install marker is written for them. The master user is still created.
+Apps whose scripts/install/<app>.sh is not in the tree yet are skipped and
+not marked installed. This script does not change SSH; the base app does.
 
 Exit codes: 0 ok, 1 error, 2 usage.
 EOF
@@ -88,10 +105,6 @@ EOF
 
 log() {
   printf '%s\n' "$*" >&2
-}
-
-warn() {
-  printf 'sbox-pack: warning: %s\n' "$*" >&2
 }
 
 die() {
@@ -104,18 +117,14 @@ usage_error() {
   exit 2
 }
 
-# Staging directory removed on failure. Cleared once it has been moved into
-# place, so the exit trap cannot delete /opt/sbox-pack.
+# Staging directory, removed by the EXIT trap. Cleared once it has been moved
+# into place, so the trap can never delete /opt/sbox-pack.
 CLEAN_DIR=""
 
 on_exit() {
   local status=$?
   if [[ -n "${CLEAN_DIR}" && -d "${CLEAN_DIR}" ]]; then
     rm -rf "${CLEAN_DIR}"
-  fi
-  # SBOX_PW_FILE is the copy under /run. The caller's password file is not this path.
-  if declare -F sbox_shred_password_file >/dev/null 2>&1; then
-    sbox_shred_password_file "${SBOX_PW_FILE:-}" || true
   fi
   exit "${status}"
 }
@@ -128,7 +137,20 @@ ref_valid() {
   [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.+-][A-Za-z0-9.]+)?$ ]]
 }
 
-# Keep in step with sbox_load_answers. Used only before the core tree exists.
+# One pair of matching quotes around a value is dropped, so KEY="a b" and
+# KEY=a b mean the same. A trailing CR from a Windows editor is dropped too.
+unquote_value() {
+  local v=$1
+  v=${v%$'\r'}
+  if ((${#v} >= 2)); then
+    case "${v}" in
+      \"*\" | \'*\') v=${v:1:${#v}-2} ;;
+    esac
+  fi
+  printf '%s' "${v}"
+}
+
+# Same rules as sbox_load_answers in common.sh. Used before that file exists.
 parse_answers_inline() {
   local file=$1 line key val
   [[ -f "${file}" ]] || die "answers file not found: ${file}"
@@ -139,7 +161,7 @@ parse_answers_inline() {
       die "bad line in ${file}: ${line%%=*}"
     fi
     key=${BASH_REMATCH[1]}
-    val=${BASH_REMATCH[2]}
+    val=$(unquote_value "${BASH_REMATCH[2]}")
     case "${key}" in
       *PASSWORD* | *SECRET* | *TOKEN* | *PRIVATE*)
         die "the answers file must not contain ${key}. Pass the master password via SBOX_MASTER_PASSWORD_FILE."
@@ -154,46 +176,31 @@ parse_answers_inline() {
   done <"${file}"
 }
 
-load_answers_if_any() {
-  [[ -n "${ANSWERS}" ]] || return 0
-  export SBOX_NONINTERACTIVE=1
-  if declare -F sbox_load_answers >/dev/null 2>&1; then
-    sbox_load_answers "${ANSWERS}"
-  else
-    parse_answers_inline "${ANSWERS}"
-  fi
-}
-
-finalize_import() {
-  if [[ -n "${IMPORT_FLAG}" ]]; then
-    SBOX_IMPORT=${IMPORT_FLAG}
-  fi
-  [[ -n "${SBOX_IMPORT:-}" ]] || return 0
-  [[ -d "${SBOX_IMPORT}" ]] || die "--import directory does not exist: ${SBOX_IMPORT}"
-  SBOX_IMPORT=$(readlink -f "${SBOX_IMPORT}")
-  export SBOX_IMPORT
-  log "Import directory ${SBOX_IMPORT} is recorded. An app installer copies ${SBOX_IMPORT}/<app>/ when that app is installed."
-}
-
-reject_password_channel_clash() {
+check_password_flags() {
   if [[ -n "${SBOX_MASTER_PASSWORD:-}" ]]; then
     unset SBOX_MASTER_PASSWORD
     die "SBOX_MASTER_PASSWORD must not be set. Use SBOX_MASTER_PASSWORD_FILE (mode 0600) or --password-stdin."
   fi
-  # PASSWORD_STDIN is the flag from this process. The environment variable is
-  # set later, and is what a re-exec sees after --password-stdin is parsed again.
-  if [[ -n "${SBOX_MASTER_PASSWORD_FILE:-}" ]]; then
-    if [[ "${PASSWORD_STDIN}" == 1 || "${SBOX_PASSWORD_STDIN:-0}" == 1 ]]; then
-      die "use either --password-stdin or SBOX_MASTER_PASSWORD_FILE, not both."
+  if [[ "${PASSWORD_STDIN}" == 1 ]]; then
+    if [[ -z "${ANSWERS}" && "${SBOX_NONINTERACTIVE:-0}" != 1 ]]; then
+      usage_error "--password-stdin is for non-interactive runs and needs --answers FILE. Without one, the password is typed into the dialog."
+    fi
+    if [[ -n "${SBOX_MASTER_PASSWORD_FILE:-}" ]]; then
+      usage_error "use either --password-stdin or SBOX_MASTER_PASSWORD_FILE, not both."
     fi
   fi
 }
 
-export_mode_flags() {
-  [[ "${LOCAL}" == 1 ]] && export SBOX_LOCAL=1
-  [[ "${DRY}" == 1 ]] && export SBOX_DRY_RUN=1
-  [[ -n "${ANSWERS}" ]] && export SBOX_NONINTERACTIVE=1
-  [[ "${PASSWORD_STDIN}" == 1 ]] && export SBOX_PASSWORD_STDIN=1
+# Stage 2 reads its mode from these variables; exec keeps exported ones.
+# Every value is written out (0 or 1), so stage 2 never sees a stale value
+# from the caller's environment.
+export_handoff() {
+  export SBOX_STAGE1=1
+  export SBOX_LOCAL="${LOCAL}"
+  export SBOX_DRY_RUN="${DRY}"
+  export SBOX_PASSWORD_STDIN="${PASSWORD_STDIN}"
+  export SBOX_ANSWERS_FILE="${ANSWERS}"
+  export SBOX_IMPORT_FLAG="${IMPORT_FLAG}"
 }
 
 install_finished() {
@@ -202,23 +209,93 @@ install_finished() {
   grep -Eq '^SBOX_MASTER=[a-z][a-z0-9_-]{0,31}$' /etc/sbox-pack/sbox.conf
 }
 
+# --- --local: copy the checkout, minus private and git-ignored files ---
+
+GITIGNORE_RULES=()
+
+load_gitignore() {
+  local src=$1 line
+  GITIGNORE_RULES=()
+  [[ -f "${src}/.gitignore" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line=${line%$'\r'}
+    [[ -z "${line//[[:space:]]/}" || "${line}" == \#* ]] && continue
+    GITIGNORE_RULES+=("${line}")
+  done <"${src}/.gitignore"
+}
+
+# The part of gitignore(5) this repository uses: "!" re-includes, a trailing
+# "/" matches directories only, a pattern containing "/" is anchored at the
+# checkout root, any other pattern is matched against each path component.
+# The last matching rule wins, as in git. rel is a file path.
+gitignored() {
+  local rel=$1 rule pat negate dir_only hit=1 i last
+  local -a comps=()
+  IFS=/ read -r -a comps <<<"${rel}"
+  last=$((${#comps[@]} - 1))
+  for rule in "${GITIGNORE_RULES[@]+"${GITIGNORE_RULES[@]}"}"; do
+    pat=${rule}
+    negate=0
+    if [[ "${pat}" == '!'* ]]; then
+      negate=1
+      pat=${pat#!}
+    fi
+    dir_only=0
+    if [[ "${pat}" == */ ]]; then
+      dir_only=1
+      pat=${pat%/}
+    fi
+    local matched=0
+    if [[ "${pat}" == */* ]]; then
+      pat=${pat#/}
+      # shellcheck disable=SC2053 # the pattern is a glob on purpose
+      if [[ "${dir_only}" == 0 && "${rel}" == ${pat} ]] || [[ "${rel}" == ${pat}/* ]]; then
+        matched=1
+      fi
+    else
+      for ((i = 0; i <= last; i++)); do
+        if ((i == last)) && [[ "${dir_only}" == 1 ]]; then
+          continue
+        fi
+        # shellcheck disable=SC2053 # the pattern is a glob on purpose
+        if [[ "${comps[i]}" == ${pat} ]]; then
+          matched=1
+          break
+        fi
+      done
+    fi
+    if ((matched)); then
+      if ((negate)); then
+        hit=1
+      else
+        hit=0
+      fi
+    fi
+  done
+  return "${hit}"
+}
+
+# 0 = leave this file out of /opt/sbox-pack. The private brief, private/ and
+# .git are always left out, even if .gitignore were missing. SHA256SUMS and
+# VERSION belong to a release; a local copy writes VERSION=local itself.
 skip_rel() {
   local rel=$1 base
   base=${rel##*/}
-  case "${base}" in
-    readme_bot.md | *~ | *.bak) return 0 ;;
-  esac
-  [[ "${base}" == *.bak-* ]] && return 0
   case "${rel}" in
-    .git | .git/* | private | private/* | */.git | */.git/* | */private | */private/*)
+    .git | .git/* | */.git/* | private | private/* | */private/* | readme_bot.md | */readme_bot.md)
+      return 0
+      ;;
+    SHA256SUMS | VERSION)
       return 0
       ;;
   esac
-  return 1
+  case "${base}" in
+    *~ | *.bak | *.bak-*) return 0 ;;
+  esac
+  gitignored "${rel}"
 }
 
-# Copy the checkout into a staging directory, then swap it into /opt/sbox-pack.
-# VERSION=local is written only in the destination. Symlinks are not followed.
+# Move the staging tree into place. The old tree becomes /opt/sbox-pack.prev.
 commit_staging() {
   local staging=$1
   if [[ -d /opt/sbox-pack ]]; then
@@ -236,12 +313,20 @@ commit_staging() {
   fi
 }
 
+# mktemp -d creates mode 0700. /opt/sbox-pack must be 0755, because
+# `sbox list` and `sbox users` run without sudo through the symlink.
+make_staging() {
+  install -d -m 0755 /opt
+  CLEAN_DIR=$(mktemp -d /opt/sbox-pack.staging.XXXXXX)
+  chmod 0755 "${CLEAN_DIR}"
+}
+
 publish_tree() {
   local src=$1
   [[ -d "${src}/scripts/lib" ]] || die "not an sbox-pack checkout: ${src}"
   [[ "${src}" != /opt/sbox-pack ]] || die "refusing to copy /opt/sbox-pack onto itself. Run install.sh from a checkout."
-  install -d -m 0755 /opt
-  CLEAN_DIR=$(mktemp -d /opt/sbox-pack.staging.XXXXXX)
+  load_gitignore "${src}"
+  make_staging
   local path rel mode
   while IFS= read -r -d '' path; do
     rel=${path#./}
@@ -250,25 +335,30 @@ publish_tree() {
     fi
     mode=$(stat -c '%a' "${src}/${rel}")
     install -D -m "${mode}" -o root -g root -- "${src}/${rel}" "${CLEAN_DIR}/${rel}"
-  done < <(cd "${src}" && find -P . -type f -print0)
-  [[ -f "${CLEAN_DIR}/install.sh" ]] || die "the checkout copy is missing install.sh"
-  [[ -f "${CLEAN_DIR}/scripts/lib/common.sh" ]] || die "the checkout copy is missing scripts/lib/common.sh"
-  [[ -f "${CLEAN_DIR}/scripts/sbox" ]] || die "the checkout copy is missing scripts/sbox"
-  [[ -f "${CLEAN_DIR}/scripts/apps.conf" ]] || die "the checkout copy is missing scripts/apps.conf"
-  [[ -f "${CLEAN_DIR}/scripts/bootstrap.sh" ]] || die "the checkout copy is missing scripts/bootstrap.sh"
+  done < <(cd "${src}" && find -P . -path ./.git -prune -o -type f -print0)
+  for rel in "${CORE_FILES[@]}"; do
+    [[ "${rel}" == VERSION ]] && continue
+    [[ -f "${CLEAN_DIR}/${rel}" ]] || die "the checkout copy is missing ${rel}"
+  done
   if [[ -e "${CLEAN_DIR}/readme_bot.md" || -e "${CLEAN_DIR}/private" ]]; then
     die "private files were copied into the staging tree. Nothing was installed."
   fi
-  # The kernel executes the sbox symlink, so these three must be executable
-  # even when the checkout itself was not marked executable.
   printf '%s\n' local >"${CLEAN_DIR}/VERSION"
   chmod 0644 "${CLEAN_DIR}/VERSION"
-  chmod 0755 "${CLEAN_DIR}/install.sh" "${CLEAN_DIR}/scripts/sbox" "${CLEAN_DIR}/scripts/bootstrap.sh"
+  # The sbox symlink is executed directly, so it must be executable even
+  # when the checkout itself lost its modes (a zip download, a copy via FAT).
+  chmod 0755 "${CLEAN_DIR}/scripts/sbox" "${CLEAN_DIR}/scripts/install-stage2.sh" "${CLEAN_DIR}/scripts/bootstrap.sh"
   commit_staging "${CLEAN_DIR}"
   log "Copied the checkout to /opt/sbox-pack (VERSION=local)."
 }
 
-# --- tag-mode preflight. Same rules as the functions in common.sh. ---
+link_manager() {
+  install -d -m 0755 /usr/local/sbin
+  ln -sfn /opt/sbox-pack/scripts/sbox /usr/local/sbin/sbox
+}
+
+# --- machine checks. Same rules as the sbox_assert_* functions in common.sh,
+# which stage 2 runs again. They must pass before anything is written. ---
 
 preflight_os() {
   local file=/etc/os-release line key val id="" version="" codename=""
@@ -354,6 +444,8 @@ preflight_clean() {
   fi
 }
 
+# The first Debian archive URI in the apt sources. debian-security is skipped:
+# it has no dists/trixie, only dists/trixie-security.
 preflight_mirror() {
   local f line uri
   shopt -s nullglob
@@ -362,47 +454,49 @@ preflight_mirror() {
   for f in "${files[@]+"${files[@]}"}"; do
     [[ -f "${f}" ]] || continue
     while IFS= read -r line || [[ -n "${line}" ]]; do
+      uri=""
       if [[ "${line}" =~ ^[[:space:]]*URIs:[[:space:]]*(https?://[^[:space:]]+) ]]; then
         uri=${BASH_REMATCH[1]}
-        if [[ "${uri}" == *debian* ]]; then
-          printf '%s\n' "${uri%/}"
-          return 0
-        fi
-      fi
-      if [[ "${line}" =~ ^deb(-src)?[[:space:]]+ ]] && [[ "${line}" =~ (https?://[^[:space:]]+) ]]; then
+      elif [[ "${line}" =~ ^deb[[:space:]]+ ]] && [[ "${line}" =~ (https?://[^[:space:]]+) ]]; then
         uri=${BASH_REMATCH[1]}
-        if [[ "${uri}" == *debian* ]]; then
-          printf '%s\n' "${uri%/}"
-          return 0
-        fi
       fi
+      [[ -n "${uri}" ]] || continue
+      [[ "${uri}" == *debian* ]] || continue
+      [[ "${uri}" != *debian-security* && "${uri}" != *security.debian.org* ]] || continue
+      printf '%s\n' "${uri%/}"
+      return 0
     done <"${f}"
   done
   printf '%s\n' "https://deb.debian.org/debian"
 }
 
 preflight_network() {
-  command -v curl >/dev/null 2>&1 || die "curl is required to download a release. Nothing was changed."
   local mirror
+  if ! command -v curl >/dev/null 2>&1; then
+    # Only --local gets here without curl. Bootstrap installs it with
+    # apt-get, and apt-get update is the mirror check until then.
+    [[ "${LOCAL}" == 1 ]] || die "curl is required to download a release. Nothing was changed."
+    log "curl is not installed yet. Bootstrap installs it; apt-get update checks the mirror."
+    return 0
+  fi
   mirror=$(preflight_mirror)
   log "Checking the Debian mirror (${mirror})."
   if ! curl -fsSL --connect-timeout 15 --max-time 30 -o /dev/null "${mirror}/dists/trixie/Release"; then
     die "Cannot reach the Debian mirror at ${mirror}. Nothing was changed."
   fi
+  [[ "${LOCAL}" == 0 ]] || return 0
   log "Checking GitHub (${SBOX_REPO})."
   if ! curl -fsSL --connect-timeout 15 --max-time 30 -o /dev/null "https://github.com/${SBOX_REPO}"; then
     die "Cannot reach GitHub. Nothing was changed."
   fi
 }
 
+# --- release download ---
+
 core_mode() {
   case "$1" in
-    install.sh | scripts/sbox | scripts/bootstrap.sh)
-      printf '%s\n' 0755
-      ;;
-    *)
-      printf '%s\n' 0644
-      ;;
+    scripts/sbox | *.sh) printf '%s\n' 0755 ;;
+    *) printf '%s\n' 0644 ;;
   esac
 }
 
@@ -426,225 +520,42 @@ download_to() {
 }
 
 fetch_release() {
-  local ref=$1
-  shift
-  local rel url mode actual
+  local ref=$1 rel url actual
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to check a release. Nothing was changed."
-  install -d -m 0755 /opt
-  CLEAN_DIR=$(mktemp -d /opt/sbox-pack.staging.XXXXXX)
+  make_staging
   log "Fetching SHA256SUMS for ${ref}."
   download_to "https://raw.githubusercontent.com/${SBOX_REPO}/${ref}/SHA256SUMS" "${CLEAN_DIR}/SHA256SUMS"
   actual=$(sha256sum "${CLEAN_DIR}/SHA256SUMS" | awk '{ print $1 }')
-  actual=${actual,,}
-  if [[ "${actual}" != "${SBOX_SUMS_PINNED,,}" ]]; then
+  if [[ "${actual,,}" != "${SBOX_SUMS_PINNED,,}" ]]; then
     die "SHA256SUMS does not match the pin in install.sh. Nothing was installed."
   fi
+  chmod 0644 "${CLEAN_DIR}/SHA256SUMS"
   for rel in "${CORE_FILES[@]}"; do
-    [[ "${rel}" == SHA256SUMS ]] && continue
     url="https://raw.githubusercontent.com/${SBOX_REPO}/${ref}/${rel}"
     log "Fetching ${rel}."
     download_to "${url}" "${CLEAN_DIR}/${rel}"
     verify_core_file "${rel}" "${CLEAN_DIR}/${rel}" "${CLEAN_DIR}/SHA256SUMS"
-    mode=$(core_mode "${rel}")
-    chmod "${mode}" "${CLEAN_DIR}/${rel}"
+    chmod "$(core_mode "${rel}")" "${CLEAN_DIR}/${rel}"
   done
   if [[ "${DRY}" == 1 ]]; then
-    rm -rf "${CLEAN_DIR}"
-    CLEAN_DIR=""
-    log "Checksums match ${ref}. --dry-run did not install the tree or any packages."
+    log "Checksums match ${ref}. Running stage 2 from the staging copy; it is removed afterwards."
+    bash "${CLEAN_DIR}/scripts/install-stage2.sh"
     exit 0
   fi
   commit_staging "${CLEAN_DIR}"
   log "Fetched ${ref} into /opt/sbox-pack."
-  exec bash /opt/sbox-pack/install.sh --stage2 "$@"
+  exec bash /opt/sbox-pack/scripts/install-stage2.sh
 }
 
-# --- stage 2, after the tree is on disk (or, for --local --dry-run, the checkout) ---
+# --- the two ways in ---
 
-source_tree() {
-  export SBOX_ROOT="${SCRIPT_DIR}"
-  # shellcheck source=scripts/lib/common.sh
-  source "${SBOX_ROOT}/scripts/lib/common.sh"
-}
-
-default_tui_ids() {
-  sbox_apps_load
-  local id
-  for id in "${SBOX_APP_ORDER[@]}"; do
-    [[ "$(sbox_app_field "${id}" tui)" == yes ]] || continue
-    [[ "$(sbox_app_field "${id}" default)" == on ]] || continue
-    printf '%s\n' "${id}"
-  done
-}
-
-choose_apps() {
-  local -a chosen=()
-  if sbox_noninteractive; then
-    [[ -v SBOX_APPS ]] || die "non-interactive mode needs SBOX_APPS. Set it empty for no optional apps, or to a comma- or space-separated list."
-    sbox_capture_lines chosen sbox_split_apps "${SBOX_APPS}"
-  elif sbox_dry_run; then
-    log "Would open the checklist. Jellyfin stays off unless it is ticked."
-    sbox_capture_lines chosen default_tui_ids
-  else
-    sbox_capture_lines chosen ask_checklist first
-  fi
-  if ((${#chosen[@]} > 0)); then
-    printf '%s\n' "${chosen[@]}"
-  fi
-}
-
-prompt_master_name() {
-  local name=""
-  while true; do
-    ask name "Master user name. Lowercase, starting with a letter. The account joins group sudo, and sudo still asks for this password."
-    if ! sbox_username_valid "${name}"; then
-      warn "That name is not valid. Start with a lowercase letter, then lowercase letters, digits, _ or -, at most 32 characters."
-      continue
-    fi
-    if sbox_username_reserved "${name}"; then
-      warn "The name ${name} is reserved."
-      continue
-    fi
-    if getent passwd "${name}" >/dev/null 2>&1; then
-      warn "User ${name} already exists."
-      continue
-    fi
-    if getent group "${name}" >/dev/null 2>&1; then
-      warn "Group ${name} already exists. Remove that empty group if an earlier attempt stopped halfway."
-      continue
-    fi
-    printf '%s\n' "${name}"
-    return 0
-  done
-}
-
-# pw is passed by name into ask_password (a nameref). It is never expanded,
-# so shellcheck cannot see the use.
-# shellcheck disable=SC2034
-create_master() {
-  local user=$1
-  local pw=""
-  ask_password pw
-  sbox_hold_password pw
-  sbox_create_master_user "${user}" pw
-  pw=""
-  unset pw
-}
-
-first_run() {
-  local -a selected=() resolved=() skipped=()
-  local app script user existing="" skipped_base=0
-  sbox_capture_lines selected choose_apps
-  sbox_capture_lines resolved sbox_apps_resolve "${selected[@]+"${selected[@]}"}"
-  for app in "${resolved[@]+"${resolved[@]}"}"; do
-    script="${SBOX_ROOT}/scripts/install/${app}.sh"
-    if [[ ! -f "${script}" ]]; then
-      skipped+=("${app}")
-    fi
-  done
-  if sbox_dry_run; then
-    log "Install order:"
-    for app in "${resolved[@]+"${resolved[@]}"}"; do
-      log "  ${app}"
-    done
-  fi
-  if [[ -f "${SBOX_CONF}" ]]; then
-    existing=$(sbox_conf_get SBOX_MASTER || true)
-  fi
-  if [[ -n "${existing}" ]]; then
-    if [[ -n "${SBOX_MASTER:-}" && "${SBOX_MASTER}" != "${existing}" ]]; then
-      die "This install already has master user ${existing}. Refusing to create ${SBOX_MASTER}."
-    fi
-    user=${existing}
-    log "Master user ${user} is already configured. Not creating it again."
-  elif sbox_dry_run; then
-    if sbox_noninteractive; then
-      [[ -n "${SBOX_MASTER:-}" ]] || die "non-interactive mode needs SBOX_MASTER."
-      sbox_validate_new_username "${SBOX_MASTER}"
-      user=${SBOX_MASTER}
-      log "Would create master user ${user}. --dry-run does not read a password."
-    else
-      user="(asked at the prompt)"
-      log "Would ask for the master user name and password (entered twice, at least ${SBOX_PASSWORD_MIN} characters). --dry-run does not read a password."
-    fi
-  elif sbox_noninteractive; then
-    [[ -n "${SBOX_MASTER:-}" ]] || die "non-interactive mode needs SBOX_MASTER."
-    user=${SBOX_MASTER}
-    create_master "${user}"
-  else
-    user=$(prompt_master_name)
-    create_master "${user}"
-  fi
-  # Link before app scripts so a later app failure still leaves `sbox` usable.
-  # SBOX_SKIP_MISSING makes a missing dependency a skip, not a failed install.
-  # The explicit `sbox install` command does not set it.
-  sbox_link_manager
-  export SBOX_SKIP_MISSING=1
-  if ((${#selected[@]} > 0)); then
-    sbox_install_apps "${selected[@]}"
-  else
-    sbox_install_apps
-  fi
-  unset SBOX_SKIP_MISSING
-  log "Master user: ${user}"
-  log "Log file: /var/log/sbox-pack/install.log"
-  log "SSH was not changed. The sshd from the provider image is still what you log in with."
-  for app in "${skipped[@]+"${skipped[@]}"}"; do
-    [[ "${app}" == base ]] && skipped_base=1
-  done
-  if [[ "${skipped_base}" == 1 ]]; then
-    log "The base app is not in this tree yet, so the sshd drop-in, RAID alerts and the health timer were not installed."
-  fi
-  if ((${#skipped[@]} > 0)); then
-    log "No install script yet for:"
-    for app in "${skipped[@]}"; do
-      log "  ${app}"
-    done
-    log "Nothing was marked installed for those apps. When the script is in the tree, run: sudo sbox install <app>"
-  fi
-  log "Manage this machine with: sudo sbox"
-  log "A later sudo ./install.sh --local only refreshes the scripts. It does not create the user again."
-  bash "${SBOX_ROOT}/scripts/sbox" list
-}
-
-run_stage2() {
-  source_tree
-  sbox_assert_supported_os
-  sbox_assert_amd64
-  sbox_assert_clean_machine
-  sbox_assert_network
-  load_answers_if_any
-  finalize_import
-  reject_password_channel_clash
-  if declare -F sbox_password_reject_env >/dev/null 2>&1; then
-    sbox_password_reject_env
-  fi
-  if ! sbox_noninteractive && ! sbox_dry_run; then
-    if [[ ! -t 0 ]]; then
-      die "No terminal is available for questions. Re-run with --answers FILE and a mode 0600 password file, or --password-stdin."
-    fi
-  fi
-  sbox_prepare_log
-  log "sbox-pack install. Tree ${SBOX_ROOT}. Version $(sbox_installed_tag)."
-  if sbox_dry_run; then
-    bash "${SBOX_ROOT}/scripts/bootstrap.sh" --dry-run
-  else
-    bash "${SBOX_ROOT}/scripts/bootstrap.sh"
-  fi
-  first_run
-}
-
-run_local_stage1() {
-  source_tree
-  sbox_assert_supported_os
-  sbox_assert_amd64
-  sbox_assert_clean_machine
-  sbox_assert_network
-  load_answers_if_any
-  finalize_import
-  reject_password_channel_clash
+run_local() {
+  preflight_os
+  preflight_arch
+  preflight_clean
+  preflight_network
   if install_finished; then
-    if sbox_dry_run; then
+    if [[ "${DRY}" == 1 ]]; then
       log "Would refresh /opt/sbox-pack from this checkout and relink /usr/local/sbin/sbox."
       log "The master user would be left as it is. Nothing was changed."
       exit 0
@@ -652,31 +563,27 @@ run_local_stage1() {
     log "sbox-pack is already installed. Refreshing /opt/sbox-pack from this checkout."
     log "The master user stays as it is. SSH is not changed. App installers are not run; use sbox install."
     publish_tree "${SCRIPT_DIR}"
-    install -d -m 0755 /usr/local/sbin
-    ln -sfn /opt/sbox-pack/scripts/sbox /usr/local/sbin/sbox
+    link_manager
     log "Scripts refreshed (VERSION=local). Use sbox to manage apps."
     exit 0
   fi
-  if sbox_dry_run; then
-    run_stage2
-    return 0
+  if [[ "${DRY}" == 1 ]]; then
+    bash "${SCRIPT_DIR}/scripts/install-stage2.sh"
+    exit 0
   fi
   publish_tree "${SCRIPT_DIR}"
-  exec bash /opt/sbox-pack/install.sh --stage2 "$@"
+  exec bash /opt/sbox-pack/scripts/install-stage2.sh
 }
 
-run_tag_stage1() {
-  if pin_is_placeholder; then
-    die "This install.sh has no release pin yet. From a checkout on the test VM run: sudo ./install.sh --local"
-  fi
+run_tag() {
   ref_valid "${SBOX_REF_PINNED}" || die "pinned ref is not a release tag: ${SBOX_REF_PINNED}"
   [[ "${SBOX_SUMS_PINNED}" =~ ^[0-9a-fA-F]{64}$ ]] || die "pinned SHA256SUMS digest is not 64 hex characters."
-  load_answers_if_any
+  if [[ -n "${ANSWERS}" ]]; then
+    parse_answers_inline "${ANSWERS}"
+  fi
   if [[ -n "${SBOX_REF:-}" && "${SBOX_REF}" != "${SBOX_REF_PINNED}" ]]; then
     die "SBOX_REF=${SBOX_REF} does not match the pinned tag ${SBOX_REF_PINNED}. A baked pin cannot be overridden."
   fi
-  finalize_import
-  reject_password_channel_clash
   preflight_os
   preflight_arch
   preflight_clean
@@ -684,24 +591,23 @@ run_tag_stage1() {
   if install_finished; then
     die "sbox-pack is already installed. Use sbox to manage it. Nothing was changed."
   fi
-  fetch_release "${SBOX_REF_PINNED}" "$@"
+  fetch_release "${SBOX_REF_PINNED}"
 }
 
 reexec_root() {
   if [[ -z "${SCRIPT_FILE}" ]]; then
-    die "install.sh is not a file on disk, so it cannot re-run itself with sudo. Re-run as: sudo bash <(curl -fsSL https://raw.githubusercontent.com/${SBOX_REPO}/<tag>/install.sh)"
+    die "install.sh needs root. It was not started from a file, so it cannot re-run itself with sudo. Run it from a root shell (su -), or download it first: curl -fsSLO https://raw.githubusercontent.com/${SBOX_REPO}/<tag>/install.sh && sudo bash install.sh"
   fi
-  command -v sudo >/dev/null 2>&1 || die "install.sh needs root, and sudo is not installed. Log in as root and run it again."
-  # The password is not in this list. sudo would otherwise copy it into root's environment.
-  exec sudo --preserve-env=SBOX_REF,SBOX_NONINTERACTIVE,SBOX_MASTER,SBOX_APPS,SBOX_IMPORT,SBOX_MASTER_PASSWORD_FILE,SBOX_LE_HOSTNAME,SBOX_LE_EMAIL,SBOX_LE_STAGING,SBOX_F2B_IGNORE,SBOX_HOSTNAME,SBOX_DRY_RUN \
-    bash "${SCRIPT_FILE}" "$@"
+  command -v sudo >/dev/null 2>&1 || die "install.sh needs root, and sudo is not installed. Log in as root (su -) and run it again."
+  # Answer keys and the password-file path cross sudo; the password does not.
+  local keep="SBOX_NONINTERACTIVE,SBOX_DRY_RUN,SBOX_MASTER_PASSWORD_FILE,${ANSWERS_KEYS// /,}"
+  exec sudo --preserve-env="${keep}" bash "${SCRIPT_FILE}" "$@"
 }
 
 parse_args() {
   HELP=0
   LOCAL=0
   DRY=0
-  STAGE2=0
   ANSWERS=""
   IMPORT_FLAG=""
   PASSWORD_STDIN=0
@@ -719,16 +625,12 @@ parse_args() {
         DRY=1
         shift
         ;;
-      --stage2)
-        STAGE2=1
-        shift
-        ;;
       --password-stdin)
         PASSWORD_STDIN=1
         shift
         ;;
       --password | --password=*)
-        usage_error "do not pass the password on the command line. Use a prompt, --password-stdin, or SBOX_MASTER_PASSWORD_FILE."
+        usage_error "do not pass the password on the command line. Use the dialog, --password-stdin, or SBOX_MASTER_PASSWORD_FILE."
         ;;
       --answers)
         [[ $# -ge 2 ]] || usage_error "--answers needs a file"
@@ -763,41 +665,41 @@ main() {
     usage
     exit 0
   fi
+  if [[ "${SBOX_DRY_RUN:-0}" == 1 ]]; then
+    DRY=1
+  fi
   if [[ "${LOCAL}" == 1 && -z "${SCRIPT_DIR}" ]]; then
     die "--local reads the checkout that contains install.sh. Copy the repository onto the VM and run: sudo ./install.sh --local"
   fi
-  if [[ "${LOCAL}" == 0 && "${STAGE2}" == 0 ]] && pin_is_placeholder; then
+  if [[ "${LOCAL}" == 0 ]] && pin_is_placeholder; then
     die "This install.sh has no release pin yet. From a checkout on the test VM run: sudo ./install.sh --local"
   fi
-  if [[ "${STAGE2}" == 1 && "${LOCAL}" == 0 && "${SCRIPT_DIR}" != /opt/sbox-pack ]]; then
-    die "--stage2 is only for the copy in /opt/sbox-pack. From a checkout run: sudo ./install.sh --local"
-  fi
-  reject_password_channel_clash
+  check_password_flags
   if [[ "$(id -u)" -ne 0 ]]; then
     reexec_root "$@"
   fi
+  if [[ -n "${ANSWERS}" ]]; then
+    [[ -f "${ANSWERS}" ]] || die "answers file not found: ${ANSWERS}"
+    ANSWERS=$(readlink -f -- "${ANSWERS}")
+  fi
   trap on_exit EXIT
-  export_mode_flags
-  if [[ "${STAGE2}" == 1 ]]; then
-    run_stage2
-    return 0
-  fi
+  export_handoff
   if [[ "${LOCAL}" == 1 ]]; then
-    run_local_stage1 "$@"
-    return 0
+    run_local
+  else
+    run_tag
   fi
-  run_tag_stage1 "$@"
 }
 
 SCRIPT_FILE=""
 SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_FILE=$(readlink -f "${BASH_SOURCE[0]}")
-  # A process substitution is /dev/fd or /proc, not a checkout we can re-exec.
+  # A process substitution is a pipe under /dev/fd or /proc, not a file
+  # that sudo could re-run.
   case "${SCRIPT_FILE}" in
-    /dev/fd/* | /proc/* | /dev/fd* )
+    /dev/fd/* | /proc/*)
       SCRIPT_FILE=""
-      SCRIPT_DIR=""
       ;;
     *)
       SCRIPT_DIR=$(cd "$(dirname "${SCRIPT_FILE}")" && pwd)
@@ -805,4 +707,8 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   esac
 fi
 
-main "$@"
+# Tests source this file to reach its functions; only a run calls main.
+# Read from a pipe (curl | bash), BASH_SOURCE is empty.
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi

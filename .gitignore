@@ -2,6 +2,7 @@
 readme_bot.md
 private/
 docs/inventory.md
+AGENTS.md
 
 # Server-local files (only *.example files belong in git)
 .env
