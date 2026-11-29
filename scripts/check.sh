@@ -178,6 +178,9 @@ bash "${ROOT}/scripts/tests/test-registry.sh" || die "registry tests failed"
 printf 'ssh apply tests\n'
 bash "${ROOT}/scripts/tests/test-ssh-apply.sh" || die "ssh apply tests failed"
 
+printf 'firewall tests\n'
+bash "${ROOT}/scripts/tests/test-firewall.sh" || die "firewall tests failed"
+
 printf 'release tests\n'
 bash "${ROOT}/scripts/tests/test-release.sh" || die "release tests failed"
 

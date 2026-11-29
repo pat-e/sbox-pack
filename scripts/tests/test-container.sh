@@ -74,8 +74,10 @@ fi
   exit 1
 }
 
+# NET_ADMIN applies to the container's own network namespace: nft there
+# cannot touch this machine's firewall.
 run_in_container() {
-  docker run --rm -i --network "$1" -v "${src}:/src:ro" "${IMAGE}" bash -s
+  docker run --rm -i --network "$1" --cap-add NET_ADMIN -v "${src}:/src:ro" "${IMAGE}" bash -s
 }
 
 # --- offline: dry runs and refusals -------------------------------------
@@ -139,7 +141,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx' 'SBOX_SSH_PORT=2222' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables' 'SBOX_SSH_PORT=2222' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -249,6 +251,25 @@ assert 75 <= certs["host.example.com"]["days_left"] <= 80, certs
 PYEOF
 /opt/sbox-pack/letsencrypt/sbox-le-install.sh --status >/dev/null || fail "sbox-le-install.sh --status"
 ok "deploy hook: copies, 0600 key, cert.json; health sees both certificates; le --status"
+
+# nftables app: no systemd, so the rules stay staged; load them by hand with
+# the real nft next to a table that stands in for Docker's.
+[ -f /var/lib/sbox-pack/installed/nftables ] || fail "nftables is not marked installed"
+fw=/etc/sbox-pack/pending/nftables.conf
+[ -f "$fw" ] || fail "the firewall rules were not staged"
+grep -q 'stay staged' /tmp/err || fail "no message about the staged firewall"
+grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset' /etc/nftables.conf || fail "Debian's nftables.conf changed although nothing was loaded"
+nft add table ip filter && nft add chain ip filter DOCKER-USER
+nft -f "$fw" && nft -f "$fw" || fail "the staged rules do not load (twice)"
+rules=$(nft list chain inet sbox input)
+printf '%s\n' "$rules" | grep -q 'policy drop' || fail "input policy is not drop"
+printf '%s\n' "$rules" | grep -Eq 'tcp dport \{ (22, )?80, 443, 2222 \} accept' || fail "ports: $(printf '%s\n' "$rules" | grep dport)"
+nft list table ip filter >/dev/null || fail "loading our rules removed the Docker stand-in table"
+$(awk -F= '$1 == "ExecStop" && $2 != "" { print $2 }' /src/nftables/nftables.service.d-sbox.conf | sed 's/^-//')
+nft list table ip filter >/dev/null || fail "the unit's ExecStop removed the Docker stand-in table"
+if nft list table inet sbox >/dev/null 2>&1; then fail "ExecStop left our table"; fi
+/opt/sbox-pack/nftables/sbox-nft-apply --show | grep -q 'policy drop' || fail "sbox-nft-apply --show"
+ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH open, Docker's table survives load and stop"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
