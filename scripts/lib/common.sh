@@ -16,9 +16,21 @@ SBOX_CONF="${SBOX_CONF:-/etc/sbox-pack/sbox.conf}"
 SBOX_STATE="${SBOX_STATE:-/var/lib/sbox-pack}"
 SBOX_MARKERS="${SBOX_MARKERS:-/var/lib/sbox-pack/installed}"
 SBOX_LOG="${SBOX_LOG:-/var/log/sbox-pack/install.log}"
+# Where the master password waits during install.sh (tmpfs). Tests point it
+# at a scratch directory.
+SBOX_RUN_DIR="${SBOX_RUN_DIR:-/run}"
 
 # Minimum length for a password typed into whiptail. Empty is refused as well.
 SBOX_PASSWORD_MIN=8
+
+# Seconds apt waits for the dpkg lock instead of failing at once. On a freshly
+# booted image apt-daily or unattended-upgrades often holds it for a while.
+SBOX_APT_LOCK_TIMEOUT="${SBOX_APT_LOCK_TIMEOUT:-300}"
+
+# Keys an answers file may set. install.sh carries the same list as
+# ANSWERS_KEYS, because it parses the file before this library is on disk;
+# a test keeps the two equal.
+SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN"
 
 # ---------------------------------------------------------------------------
 # Messages. Human text goes to stderr so stdout stays available for data
@@ -193,35 +205,30 @@ sbox_assert_clean_machine() {
   fi
 }
 
+# The first Debian archive URI in the apt sources (deb822 or one-line form).
+# debian-security is skipped: it has no dists/trixie, only
+# dists/trixie-security, so probing it would report a working mirror as down.
+# Pass a directory to read a test copy instead of /etc/apt.
 sbox_debian_mirror_uri() {
-  local f line uri
+  local etc=${1:-/etc/apt} f line uri
   shopt -s nullglob
-  local -a files=(/etc/apt/sources.list.d/*.sources /etc/apt/sources.list)
+  local -a files=("${etc}"/sources.list.d/*.sources "${etc}/sources.list")
   shopt -u nullglob
-  for f in "${files[@]}"; do
+  for f in "${files[@]+"${files[@]}"}"; do
     [[ -f "${f}" ]] || continue
     while IFS= read -r line || [[ -n "${line}" ]]; do
+      uri=""
       if [[ "${line}" =~ ^[[:space:]]*URIs:[[:space:]]*(https?://[^[:space:]]+) ]]; then
         uri=${BASH_REMATCH[1]}
-        if [[ "${uri}" == *debian* ]]; then
-          uri=${uri%/}
-          printf '%s\n' "${uri}"
-          return 0
-        fi
+      elif [[ "${line}" =~ ^deb[[:space:]]+ ]] && [[ "${line}" =~ (https?://[^[:space:]]+) ]]; then
+        # The one-line form may carry [options] before the URI.
+        uri=${BASH_REMATCH[1]}
       fi
-      if [[ "${line}" =~ ^deb(-src)?[[:space:]]+([^[:space:]]+) ]]; then
-        uri=${BASH_REMATCH[2]}
-        uri=${uri#\[*\]}
-        # one-line form may carry options in [brackets] before the URI
-        if [[ "${line}" =~ (https?://[^[:space:]]+) ]]; then
-          uri=${BASH_REMATCH[1]}
-          if [[ "${uri}" == *debian* ]]; then
-            uri=${uri%/}
-            printf '%s\n' "${uri}"
-            return 0
-          fi
-        fi
-      fi
+      [[ -n "${uri}" ]] || continue
+      [[ "${uri}" == *debian* ]] || continue
+      [[ "${uri}" != *debian-security* && "${uri}" != *security.debian.org* ]] || continue
+      printf '%s\n' "${uri%/}"
+      return 0
     done <"${f}"
   done
   printf '%s\n' "https://deb.debian.org/debian"
@@ -298,9 +305,14 @@ sbox_conf_set() {
     log "Would set ${key} in ${file}."
     return 0
   fi
+  # Root rewrites files in the master user's home (~/docker/.env). A symlink
+  # there could point the rewrite at any file on the system.
+  [[ ! -L "${file}" ]] || die "refusing to rewrite ${file}: it is a symlink"
   local dir tmp line k found=0
   dir=$(dirname "${file}")
-  install -d -m 0755 "${dir}"
+  # Only create the directory. install -d on an existing one would also
+  # reset its mode.
+  [[ -d "${dir}" ]] || install -d -m 0755 "${dir}"
   tmp=$(mktemp "${dir}/.tmp.XXXXXX")
   if [[ ! -f "${file}" && "${file}" == "${SBOX_CONF}" ]]; then
     printf '%s\n' "# sbox-pack settings. No passwords." >"${tmp}"
@@ -323,7 +335,17 @@ sbox_conf_set() {
   if ((found == 0)); then
     printf '%s=%s\n' "${key}" "${value}" >>"${tmp}"
   fi
-  chmod 0644 "${tmp}"
+  if [[ -f "${file}" ]]; then
+    # The replacement keeps the old file's mode and owner. mktemp made it
+    # 0600 and, under sudo, root-owned; ~/docker/.env must stay the master
+    # user's file.
+    chmod --reference="${file}" "${tmp}"
+    if [[ "$(id -u)" -eq 0 ]]; then
+      chown --reference="${file}" "${tmp}"
+    fi
+  else
+    chmod 0644 "${tmp}"
+  fi
   mv -f "${tmp}" "${file}"
 }
 
@@ -491,8 +513,13 @@ sbox_create_master_user() {
 
 # ---------------------------------------------------------------------------
 # Passwords. Never passed as arguments, never logged, never written to
-# sbox.conf or an answers file. A 0600 file under /run (tmpfs) is how the
-# nginx installer later receives the same password for htpasswd.
+# sbox.conf or an answers file.
+#
+# install.sh reads the master password once. sbox_hold_password then parks
+# it in a 0600 file inside its own 0700 directory under /run (tmpfs) and sets
+# SBOX_PASSWORD_HELD=1. From then on ask_password returns that copy, which is
+# how an app installer (the nginx app, for htpasswd) gets the same password
+# without asking again. Stage 2's EXIT trap removes the file and directory.
 # ---------------------------------------------------------------------------
 
 sbox_password_reject_env() {
@@ -502,6 +529,30 @@ sbox_password_reject_env() {
   fi
 }
 
+# Read a one-line password file into the variable named by $2. The file must
+# not be readable by group or others.
+_sbox_password_from_file() {
+  local f=$1
+  local -n _pf=$2
+  local mode perm
+  mode=$(stat -c '%a' -- "${f}")
+  perm=$((8#${mode}))
+  if ((perm & 0077)); then
+    die "SBOX_MASTER_PASSWORD_FILE must be mode 0600 or stricter (${f} is ${mode})."
+  fi
+  local -a lines=()
+  mapfile -t lines <"${f}"
+  if ((${#lines[@]} != 1)); then
+    lines=()
+    die "SBOX_MASTER_PASSWORD_FILE must contain exactly one line."
+  fi
+  _pf=${lines[0]%$'\r'}
+  lines=()
+}
+
+# The master password, into the variable named by $1. In order: the copy
+# install.sh already holds; stdin (--password-stdin); SBOX_MASTER_PASSWORD_FILE
+# in non-interactive mode; otherwise the whiptail dialog, typed twice.
 ask_password() {
   local -n _out=$1
   local xtrace=0
@@ -512,30 +563,21 @@ ask_password() {
       ;;
   esac
   sbox_password_reject_env
-  if [[ -n "${SBOX_MASTER_PASSWORD_FILE:-}" && "${SBOX_PASSWORD_STDIN:-0}" == 1 ]]; then
-    die "use either --password-stdin or SBOX_MASTER_PASSWORD_FILE, not both."
-  fi
-  if [[ "${SBOX_PASSWORD_STDIN:-0}" == 1 ]]; then
+  if [[ "${SBOX_PASSWORD_HELD:-0}" == 1 && -n "${SBOX_MASTER_PASSWORD_FILE:-}" ]]; then
+    _sbox_password_from_file "${SBOX_MASTER_PASSWORD_FILE}" _out
+  elif [[ "${SBOX_PASSWORD_STDIN:-0}" == 1 ]]; then
+    if [[ -n "${SBOX_MASTER_PASSWORD_FILE:-}" ]]; then
+      die "use either --password-stdin or SBOX_MASTER_PASSWORD_FILE, not both."
+    fi
     local line=""
-    IFS= read -r line || die "could not read the password from stdin."
-    _out=${line}
-    unset line
+    # A last line without a newline still counts.
+    IFS= read -r line || [[ -n "${line}" ]] || die "could not read the password from stdin."
+    _out=${line%$'\r'}
+    line=""
   elif sbox_noninteractive; then
     local f=${SBOX_MASTER_PASSWORD_FILE:-}
     [[ -n "${f}" && -f "${f}" ]] || die "non-interactive mode needs SBOX_MASTER_PASSWORD_FILE, a root-only file with the password on one line. It is not read from the answers file or the command line."
-    local mode
-    mode=$(stat -c '%a' "${f}")
-    local perm=$((8#${mode}))
-    if ((perm & 0077)); then
-      die "SBOX_MASTER_PASSWORD_FILE must be mode 0600 or stricter (was ${mode})."
-    fi
-    local -a lines=()
-    mapfile -t lines <"${f}"
-    if ((${#lines[@]} != 1)); then
-      die "SBOX_MASTER_PASSWORD_FILE must contain exactly one line."
-    fi
-    _out=${lines[0]}
-    unset lines
+    _sbox_password_from_file "${f}" _out
   else
     local first="" second=""
     first=$(whiptail --title "sbox-pack" --passwordbox "Master user password (at least ${SBOX_PASSWORD_MIN} characters)" 10 72 3>&1 1>&2 2>&3) || die "cancelled"
@@ -560,32 +602,40 @@ ask_password() {
   fi
 }
 
-# Copy the password onto tmpfs for child install scripts, then the caller
-# unsets its own variable. The EXIT trap of install.sh shreds this file.
+# Park the password for child install scripts; the caller then clears its
+# own variable. The file lives in a fresh 0700 directory, not in
+# /run/sbox-pack: that directory holds the status files the dashboard user
+# reads, and its mode must not depend on whether an install is running.
+# Once held, stdin is no longer a password source (it has been read).
 sbox_hold_password() {
-  local -n _pw=$1
-  if sbox_dry_run; then
+  local -n _hold=$1
+  if sbox_dry_run || [[ "${SBOX_PASSWORD_HELD:-0}" == 1 ]]; then
     return 0
   fi
-  install -d -m 0750 /run/sbox-pack
-  local dest
-  dest=$(mktemp /run/sbox-pack/master-password.XXXXXX)
-  chmod 0600 "${dest}"
-  printf '%s\n' "${_pw}" >"${dest}"
-  SBOX_PW_FILE=${dest}
-  export SBOX_MASTER_PASSWORD_FILE=${dest}
+  local dir
+  dir=$(mktemp -d "${SBOX_RUN_DIR}/sbox-pack-pw.XXXXXX")
+  (
+    umask 077
+    printf '%s\n' "${_hold}" >"${dir}/master"
+  )
+  SBOX_PW_FILE=${dir}/master
+  export SBOX_MASTER_PASSWORD_FILE=${SBOX_PW_FILE}
+  export SBOX_PASSWORD_HELD=1
+  unset SBOX_PASSWORD_STDIN
 }
 
 sbox_shred_password_file() {
-  local f=${1:-${SBOX_PW_FILE:-}}
-  [[ -n "${f}" && -f "${f}" ]] || return 0
-  if command -v shred >/dev/null 2>&1; then
-    shred -u "${f}" 2>/dev/null || rm -f "${f}"
-  else
-    rm -f "${f}"
+  local f=${1:-${SBOX_PW_FILE:-}} dir
+  [[ -n "${f}" ]] || return 0
+  if [[ -f "${f}" ]]; then
+    shred -u -- "${f}" 2>/dev/null || rm -f -- "${f}"
+  fi
+  dir=$(dirname "${f}")
+  if [[ "${dir}" == "${SBOX_RUN_DIR}"/sbox-pack-pw.* && -d "${dir}" ]]; then
+    rmdir -- "${dir}" 2>/dev/null || true
   fi
   if [[ "${SBOX_PW_FILE:-}" == "${f}" ]]; then
-    unset SBOX_PW_FILE
+    unset SBOX_PW_FILE SBOX_PASSWORD_HELD SBOX_MASTER_PASSWORD_FILE
   fi
 }
 
@@ -612,6 +662,30 @@ ask_yesno() {
     die "missing yes/no answer: ${prompt}"
   fi
   whiptail --title "sbox-pack" --yesno "${prompt}" 12 72
+}
+
+# A message the user has to see before the next dialog. whiptail draws on
+# stdout, which callers may capture, so it is pointed at the terminal (stderr).
+sbox_msgbox() {
+  local text=$1
+  if sbox_noninteractive || ! command -v whiptail >/dev/null 2>&1; then
+    warn "${text}"
+    return 0
+  fi
+  whiptail --title "sbox-pack" --msgbox "${text}" 12 72 >&2
+}
+
+# Rows of the controlling terminal, 24 when unknown. Read from /dev/tty
+# because stdout is usually a pipe when a dialog runs.
+_sbox_term_rows() {
+  local size rows=0
+  if size=$(stty size </dev/tty 2>/dev/null) && [[ "${size}" =~ ^([0-9]+)[[:space:]] ]]; then
+    rows=${BASH_REMATCH[1]}
+  fi
+  if ((rows < 12)); then
+    rows=24
+  fi
+  printf '%s\n' "${rows}"
 }
 
 # ---------------------------------------------------------------------------
@@ -734,7 +808,8 @@ sbox_app_files() {
 
 sbox_assert_relpath() {
   local rel=$1
-  [[ "${rel}" =~ ^[A-Za-z0-9._/-]+$ ]] || die "refusing path ${rel}"
+  # @ is allowed for systemd template units (rtorrent@.service).
+  [[ "${rel}" =~ ^[A-Za-z0-9._@/-]+$ ]] || die "refusing path ${rel}"
   [[ "${rel}" == /* ]] && die "refusing absolute path ${rel}"
   [[ "${rel}" == .. || "${rel}" == ../* || "${rel}" == */.. || "${rel}" == */../* ]] && die "refusing path ${rel}"
 }
@@ -846,12 +921,20 @@ ask_checklist() {
     count=$((count + 1))
   done
   ((count > 0)) || die "the app registry has no checklist entries"
-  local height=$((count + 8))
-  if ((height > 30)); then
-    height=30
+  # Fit the terminal (a provider's web console is often 80x25). whiptail
+  # scrolls the list when it has more rows than fit.
+  local rows height list_height
+  rows=$(_sbox_term_rows)
+  height=$((count + 8))
+  if ((height > rows - 1)); then
+    height=$((rows - 1))
+  fi
+  list_height=$((height - 8))
+  if ((list_height < 3)); then
+    list_height=3
   fi
   local raw
-  raw=$(whiptail --title "sbox-pack" --checklist "Space toggles an app. Enter confirms." "${height}" 78 "${count}" "${args[@]}" 3>&1 1>&2 2>&3) || die "cancelled"
+  raw=$(whiptail --title "sbox-pack" --checklist "Space toggles an app. Enter confirms." "${height}" 78 "${list_height}" "${args[@]}" 3>&1 1>&2 2>&3) || die "cancelled"
   local token rest=${raw}
   while [[ "${rest}" =~ \"([a-z][a-z0-9-]*)\" ]]; do
     token=${BASH_REMATCH[1]}
@@ -916,10 +999,15 @@ sbox_markers_list() {
 }
 
 # ---------------------------------------------------------------------------
-# Fetch. Tag installs download one file and check it against SHA256SUMS.
-# A --local tree (VERSION contains "local") uses the files already copied
-# into /opt/sbox-pack and checks them only when a sums file is present.
+# Fetch. A release install downloads an app's files from the installed tag
+# and checks each against that tag's SHA256SUMS. A --local tree (VERSION is
+# "local") already holds every file of the checkout and is not checked: it is
+# by definition not a release, and the checkout has no SHA256SUMS.
 # ---------------------------------------------------------------------------
+
+sbox_tree_is_local() {
+  [[ "$(sbox_installed_tag)" == local || "${SBOX_LOCAL:-0}" == 1 ]]
+}
 
 sbox_fetch() {
   local rel=$1
@@ -928,11 +1016,8 @@ sbox_fetch() {
   root=$(sbox_root)
   dest="${root}/${rel}"
   tag=$(sbox_installed_tag)
-  if [[ "${tag}" == local || "${SBOX_LOCAL:-0}" == 1 ]]; then
+  if sbox_tree_is_local; then
     [[ -f "${dest}" ]] || die "the local tree is missing ${rel}. From the checkout run: sudo ./install.sh --local"
-    if [[ -f "${root}/SHA256SUMS" ]]; then
-      sbox_verify_sha256 "${rel}" "${dest}" "${root}/SHA256SUMS"
-    fi
     return 0
   fi
   sbox_ref_valid "${tag}" || die "installed VERSION is not a release tag: ${tag}"
@@ -1003,13 +1088,37 @@ sbox_fetch_app() {
   done
 }
 
+# True when the installed release's SHA256SUMS lists rel. A release carries
+# only the apps whose scripts existed when it was tagged.
+sbox_release_lists() {
+  local rel=$1 sums
+  sums="$(sbox_root)/SHA256SUMS"
+  [[ -f "${sums}" ]] || return 1
+  awk -v path="${rel}" '$2 == path { found = 1 } END { exit !found }' "${sums}"
+}
+
+# True when this tree (local) or this release (tag) has an install script
+# for the app.
+sbox_app_available() {
+  local rel="scripts/install/$1.sh"
+  if [[ -f "$(sbox_root)/${rel}" ]]; then
+    return 0
+  fi
+  if sbox_tree_is_local; then
+    return 1
+  fi
+  sbox_release_lists "${rel}"
+}
+
 # Install the given apps and everything they need, including base.
-# A missing base script is skipped: the base app ships in a later change and
-# must not be marked installed before it exists. Any other missing script is
-# an error, because the caller asked for that app.
+# An app without an install script in this tree or release is skipped when
+# SBOX_SKIP_MISSING=1 (the first run, where the checklist may tick apps that
+# are not written yet) and always for base, which must not be marked
+# installed before it exists. Otherwise it is an error: `sbox install <app>`
+# asked for that app.
 sbox_install_apps() {
   local -a order=()
-  local app script tag
+  local app script
   sbox_capture_lines order sbox_apps_resolve "$@"
   for app in "${order[@]}"; do
     if sbox_marker_installed "${app}" && [[ "${SBOX_REINSTALL:-0}" != 1 ]]; then
@@ -1017,19 +1126,7 @@ sbox_install_apps() {
       continue
     fi
     script="$(sbox_root)/scripts/install/${app}.sh"
-    tag=$(sbox_installed_tag)
-    # A release tag does not carry unselected apps in the core copy. Download
-    # the app's files before deciding the script is missing. A local tree
-    # already has every file the checkout contained; a missing script there
-    # means that app has not been written yet.
-    if [[ ! -f "${script}" && "${tag}" != local && "${SBOX_LOCAL:-0}" != 1 ]]; then
-      sbox_fetch_app "${app}"
-    fi
-    if [[ ! -f "${script}" ]]; then
-      # base is part of every install. Until its script exists it is skipped,
-      # not treated as a failed install. First-run sets SBOX_SKIP_MISSING so a
-      # default checklist does the same for apps that are not written yet.
-      # `sbox install <app>` leaves the flag unset and still fails on those.
+    if ! sbox_app_available "${app}"; then
       if [[ "${app}" == base || "${SBOX_SKIP_MISSING:-0}" == 1 ]]; then
         if [[ "${app}" == base ]]; then
           warn "The base app (sshd drop-in, RAID/SMART alerts, health timer) has no install script in this tree yet. SSH stays as the provider image left it."
@@ -1038,8 +1135,10 @@ sbox_install_apps() {
         fi
         continue
       fi
-      die "missing ${script}. That app is not part of this tree yet."
+      die "missing ${script}. That app is not part of this tree or release yet."
     fi
+    # Once per app: a release install downloads (on --reinstall, refreshes)
+    # its files; a local tree only checks that they are all present.
     sbox_fetch_app "${app}"
     log "Installing ${app}."
     if sbox_dry_run; then
@@ -1114,25 +1213,21 @@ sbox_link_manager() {
 }
 
 # ---------------------------------------------------------------------------
-# Packages. After bootstrap's first step, every install goes through apt-fast.
+# Packages. Every install and upgrade goes through these wrappers, so the
+# non-interactive frontend and the lock timeout are set in one place.
 # ---------------------------------------------------------------------------
 
 pkg_install() {
   (( $# > 0 )) || die "pkg_install needs at least one package name"
-  # --dry-run has not installed apt-fast yet. The logged command is the check.
-  if ! sbox_dry_run; then
-    command -v apt-fast >/dev/null 2>&1 || die "apt-fast is not installed. bootstrap.sh installs it before any other package."
-  fi
   log "Installing packages: $*"
-  sbox_run env DEBIAN_FRONTEND=noninteractive apt-fast install -y "$@"
+  sbox_run env DEBIAN_FRONTEND=noninteractive \
+    apt-get install -y -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" "$@"
 }
 
 sbox_pkg_update() {
-  if ! sbox_dry_run; then
-    command -v apt-fast >/dev/null 2>&1 || die "apt-fast is not installed."
-  fi
   log "Updating package lists."
-  sbox_run env DEBIAN_FRONTEND=noninteractive apt-fast update
+  sbox_run env DEBIAN_FRONTEND=noninteractive \
+    apt-get update -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1224,8 +1319,22 @@ sbox_compose_profiles_remove() {
   log "Removed ${app} from COMPOSE_PROFILES."
 }
 
+# One pair of matching quotes around a value is dropped, so KEY="a b" and
+# KEY=a b mean the same. A trailing CR from a Windows editor is dropped too.
+sbox_unquote_value() {
+  local v=$1
+  v=${v%$'\r'}
+  if ((${#v} >= 2)); then
+    case "${v}" in
+      \"*\" | \'*\') v=${v:1:${#v}-2} ;;
+    esac
+  fi
+  printf '%s' "${v}"
+}
+
 # Answers files are KEY=VALUE. They are not sourced, so a line cannot run a
-# command. Passwords are rejected here on purpose.
+# command. Passwords are rejected here on purpose. The line itself is not
+# echoed in errors: it might hold a value the user did not mean to show.
 sbox_load_answers() {
   local file=$1
   [[ -f "${file}" ]] || die "answers file not found: ${file}"
@@ -1234,25 +1343,30 @@ sbox_load_answers() {
     [[ "${line}" =~ ^[[:space:]]*# ]] && continue
     [[ -z "${line//[[:space:]]/}" ]] && continue
     if [[ ! "${line}" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]]; then
-      die "bad line in ${file}: ${line}"
+      die "bad line in ${file}: ${line%%=*}"
     fi
     key=${BASH_REMATCH[1]}
-    val=${BASH_REMATCH[2]}
+    val=$(sbox_unquote_value "${BASH_REMATCH[2]}")
     case "${key}" in
       *PASSWORD* | *SECRET* | *TOKEN* | *PRIVATE*)
         die "the answers file must not contain ${key}. Pass the master password via SBOX_MASTER_PASSWORD_FILE."
         ;;
     esac
-    case "${key}" in
-      SBOX_REF | SBOX_MASTER | SBOX_APPS | SBOX_IMPORT | SBOX_HOSTNAME | \
-        SBOX_LE_HOSTNAME | SBOX_LE_EMAIL | SBOX_LE_STAGING | SBOX_F2B_IGNORE | \
-        SBOX_WG_ENDPOINT | SBOX_WG_PORT | SBOX_WG_SUBNET | SBOX_WG_WAN)
-        printf -v "${key}" '%s' "${val}"
-        export "${key?}"
-        ;;
-      *)
-        die "unknown key in ${file}: ${key}"
-        ;;
+    case " ${SBOX_ANSWER_KEYS} " in
+      *" ${key} "*) ;;
+      *) die "unknown key in ${file}: ${key}" ;;
     esac
+    printf -v "${key}" '%s' "${val}"
+    export "${key?}"
   done <"${file}"
+}
+
+# The newest stable release tag (vX.Y.Z, no -rc/+test suffix) in a GitHub
+# tags API response on stdin. Release candidates and test tags are not
+# offered as an update.
+sbox_latest_release_tag() {
+  grep -oE '"name"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+"' |
+    grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' |
+    sort -V |
+    tail -n 1
 }
