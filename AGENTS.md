@@ -100,8 +100,12 @@ On the target: installed copy **`/opt/sbox-pack`** (root-owned, `VERSION` = tag,
 - **Compose**:
   - **One Compose project: `~/docker/docker-compose.yml`** in the master user's home, generated from `docker/compose.d/*.yml` by `scripts/sbox-compose`. No `version:` key. App configs in `~/docker/<app>/`.
   - **Every service has `profiles: ["<app>"]`.** `sbox install` adds the profile to `COMPOSE_PROFILES` in `~/docker/.env` and runs `docker compose up -d`; `sbox remove` drops it and runs `docker compose stop <svc> && docker compose rm -f <svc>`, keeping `~/docker/<app>/` unless `--purge`. Compose commands run as the master user.
-  - Images: linuxserver.io (`lscr.io/linuxserver/*`) for sonarr, prowlarr, sabnzbd, qbittorrent, syncthing; official for flaresolverr (`ghcr.io/flaresolverr/flaresolverr`), filebrowser, jellyfin (optional), openspeedtest; jlesage for filezilla/jdownloader.
-  - Pin tags or digests for stateful apps (`qbittorrent`, `sonarr`, `jellyfin`). `:latest` is OK for FlareSolverr and the jlesage images.
+  - Images, in this order of preference (maintainer's decision, 2026-11-29):
+    1. **linuxserver.io** (`lscr.io/linuxserver/*`) wherever it has the app: sonarr, prowlarr, sabnzbd, qbittorrent, syncthing, jellyfin (optional), filezilla.
+    2. No linuxserver.io image: the image Saltbox uses: `jlesage/jdownloader-2`, `ghcr.io/flaresolverr/flaresolverr`.
+    3. Neither: the official image: `filebrowser/filebrowser`, `openspeedtest/latest` (fallback only).
+    A new app follows the same order. linuxserver.io's filezilla is a Selkies web desktop with no login of its own and a terminal with passwordless sudo inside the container, so it is reachable only through nginx with basic auth (never `/ftp/` without `auth.conf`).
+  - Pin tags or digests for stateful apps (`qbittorrent`, `sonarr`, `jellyfin`). `:latest` is OK for FlareSolverr and JDownloader.
   - `restart: unless-stopped`. **No systemd wrapper units for containers.**
   - `TZ`, `PUID`/`PGID` = the master user, `UMASK=002` (or the image's equivalent).
   - Log rotation globally in `docker/daemon.json`.
