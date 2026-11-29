@@ -1,0 +1,10 @@
+# Installed by scripts/bootstrap.sh to /etc/apt/sources.list.d/sbox-eza.sources.
+# The cli-tools app installs the eza package later. Adding the source here
+# means that install does not have to know where the key came from.
+# https://deb.gierens.de is the repository documented by the eza project.
+Types: deb
+URIs: https://deb.gierens.de
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/gierens.gpg

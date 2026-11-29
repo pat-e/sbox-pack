@@ -1,0 +1,27 @@
+# Private brief and server inventory: never commit
+readme_bot.md
+private/
+docs/inventory.md
+
+# Server-local files (only *.example files belong in git)
+.env
+.env.*
+!.env.example
+docker/.env
+fail2ban/jail.d/00-ignoreip.local
+
+# Backups and editor junk
+*.bak
+*.bak-*
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Python / build leftovers
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
