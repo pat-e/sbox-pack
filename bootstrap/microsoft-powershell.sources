@@ -1,0 +1,11 @@
+# Installed by scripts/bootstrap.sh to
+# /etc/apt/sources.list.d/sbox-microsoft-powershell.sources.
+# Debian 13 only: the Microsoft prod suite for trixie. The cli-tools app
+# installs the powershell package later. A point release stays on VERSION_ID 13
+# and the trixie suite, so this file does not track a minor version.
+Types: deb
+URIs: https://packages.microsoft.com/debian/13/prod
+Suites: trixie
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/microsoft-powershell.gpg

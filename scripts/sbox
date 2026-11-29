@@ -1,0 +1,426 @@
+#!/usr/bin/env bash
+# sbox — manager for an installed sbox-pack tree.
+#
+# Installed as /usr/local/sbin/sbox, a symlink to /opt/sbox-pack/scripts/sbox.
+# With no arguments it opens the app checklist. install and remove dispatch
+# to scripts/install/<app>.sh and scripts/remove/<app>.sh once those files
+# exist. The marker under /var/lib/sbox-pack/installed/ is written only after
+# the install script exits 0, and removed only after the remove script exits 0.
+#
+# Changing commands need root and exit 2 otherwise.
+# Exit codes: 0 ok, 1 error, 2 usage.
+
+set -Eeuo pipefail
+
+script_path=$(readlink -f "${BASH_SOURCE[0]}")
+SBOX_ROOT=$(cd "$(dirname "${script_path}")/.." && pwd)
+export SBOX_ROOT
+
+# shellcheck source=scripts/lib/common.sh
+source "${SBOX_ROOT}/scripts/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: sbox <command> [options]
+
+  sbox                         checklist: tick to install, untick to remove
+  sbox list                    show apps and whether they are installed
+  sbox install <app>...        install apps (and anything they need)
+  sbox remove <app> [--purge]  remove an app; keep its config unless --purge
+  sbox update [--check]        show the newest release, or update this install
+  sbox rollback                switch back to /opt/sbox-pack.prev
+  sbox adduser <name>          create an FTP-only user (no shell, no SSH, no sudo)
+  sbox deluser <name>          delete an FTP-only user
+  sbox passwd <name>           change an FTP-only user's password
+  sbox users                   list FTP-only users
+  sbox fixperms <name>         fix ownership inside an FTP-only user's home
+
+sbox adduser creates FTP-only accounts. It does not create a login user.
+Commands that change the system need root (sudo sbox ...).
+EOF
+}
+
+usage_install() {
+  cat <<'EOF'
+Usage: sbox install <app>... [--reinstall] [--dry-run]
+
+Install each app and the apps it needs. base is always included. An app that
+is already installed is left alone unless --reinstall is set.
+
+The install script and the files listed for that app in scripts/apps.conf
+must be in this tree. A marker is written only after the script succeeds.
+EOF
+}
+
+usage_remove() {
+  cat <<'EOF'
+Usage: sbox remove <app> [--purge] [--dry-run]
+
+Stop and disable the app, remove its nginx site when it has one, and delete
+its marker. Config and data stay.
+
+--purge deletes config and data as well. In non-interactive mode it also
+needs SBOX_PURGE_CONFIRM=yes. base cannot be removed. An app that another
+installed app needs cannot be removed until that other app is gone.
+EOF
+}
+
+usage_update() {
+  cat <<'EOF'
+Usage: sbox update [--check]
+
+--check compares this tree's VERSION with the newest GitHub release and
+changes nothing.
+
+Without --check, a release install will update sbox-pack, run its migrations,
+upgrade packages and recreate containers. That path is not available on a
+local test copy. Refresh a local copy from the checkout with:
+  sudo ./install.sh --local
+EOF
+}
+
+usage_adduser() {
+  cat <<'EOF'
+Usage: sbox adduser <name> [--uid N] [--dirs DIR,DIR] [--password-stdin]
+
+Create an FTP-only account. The account gets shell /usr/sbin/nologin, group
+ftponly (denied by sshd), and a home that vsftpd chroots. It is not in
+AllowUsers, not in the sudo group, and not in the web password file.
+
+The password is typed twice, or passed on stdin with --password-stdin.
+It is never a command argument.
+
+This command ships with the vsftpd app.
+EOF
+}
+
+cmd_list() {
+  sbox_apps_load
+  local tag master="(not configured)"
+  tag=$(sbox_installed_tag)
+  if [[ -f "${SBOX_CONF}" ]]; then
+    master=$(sbox_conf_get SBOX_MASTER || true)
+    [[ -n "${master}" ]] || master="(not configured)"
+  fi
+  printf 'sbox-pack %s\n' "${tag}"
+  printf 'master: %s\n' "${master}"
+  printf '%-16s %-16s %-8s %-8s %s\n' "APP" "STATUS" "TYPE" "DEFAULT" "LABEL"
+  local id status
+  for id in "${SBOX_APP_ORDER[@]}"; do
+    if sbox_marker_installed "${id}"; then
+      status=installed
+    else
+      status=available
+    fi
+    printf '%-16s %-16s %-8s %-8s %s\n' \
+      "${id}" "${status}" \
+      "$(sbox_app_field "${id}" type)" \
+      "$(sbox_app_field "${id}" default)" \
+      "$(sbox_app_field "${id}" label)"
+  done
+}
+
+cmd_install() {
+  local -a apps=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        usage_install
+        exit 0
+        ;;
+      --dry-run)
+        export SBOX_DRY_RUN=1
+        shift
+        ;;
+      --reinstall)
+        export SBOX_REINSTALL=1
+        shift
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        usage_error "unknown option: $1"
+        ;;
+      *)
+        apps+=("$1")
+        shift
+        ;;
+    esac
+  done
+  if [[ $# -gt 0 ]]; then
+    apps+=("$@")
+  fi
+  ((${#apps[@]} > 0)) || usage_error "sbox install needs at least one app. See sbox install --help"
+  sbox_require_root "sbox install"
+  sbox_assert_supported_os
+  master_user >/dev/null
+  sbox_install_apps "${apps[@]}"
+}
+
+cmd_remove() {
+  local app="" purge=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        usage_remove
+        exit 0
+        ;;
+      --dry-run)
+        export SBOX_DRY_RUN=1
+        shift
+        ;;
+      --purge)
+        purge=1
+        shift
+        ;;
+      -*)
+        usage_error "unknown option: $1"
+        ;;
+      *)
+        [[ -z "${app}" ]] || usage_error "sbox remove takes one app"
+        app=$1
+        shift
+        ;;
+    esac
+  done
+  [[ -n "${app}" ]] || usage_error "sbox remove needs an app. See sbox remove --help"
+  sbox_require_root "sbox remove"
+  sbox_assert_supported_os
+  sbox_remove_app "${app}" "${purge}"
+}
+
+cmd_update() {
+  local check=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        usage_update
+        exit 0
+        ;;
+      --check)
+        check=1
+        shift
+        ;;
+      *)
+        usage_error "unknown argument: $1"
+        ;;
+    esac
+  done
+  local tag
+  tag=$(sbox_installed_tag)
+  if [[ "${check}" == 1 ]]; then
+    if [[ "${tag}" == local ]]; then
+      printf 'installed: local\n'
+      printf 'This copy came from a checkout. sbox update follows release tags.\n'
+      printf 'Refresh the scripts with: sudo ./install.sh --local\n'
+      exit 0
+    fi
+    local json latest
+    if ! json=$(curl -fsSL --connect-timeout 15 --max-time 30 "https://api.github.com/repos/${SBOX_REPO}/releases/latest"); then
+      die "could not read the latest GitHub release."
+    fi
+    if [[ "${json}" =~ \"tag_name\":[[:space:]]*\"([^\"]+)\" ]]; then
+      latest=${BASH_REMATCH[1]}
+    else
+      die "the GitHub release response had no tag_name."
+    fi
+    printf 'installed: %s\nlatest: %s\n' "${tag}" "${latest}"
+    exit 0
+  fi
+  sbox_require_root "sbox update"
+  die "sbox update (self-update, migrations, package upgrade, container recreate) ships with the release tooling. On a local test copy, refresh the scripts with: sudo ./install.sh --local"
+}
+
+cmd_rollback() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -h | --help)
+        printf '%s\n' "Usage: sbox rollback"
+        printf '%s\n' "Swap /opt/sbox-pack with /opt/sbox-pack.prev and relink sbox. Package and container upgrades are not undone."
+        exit 0
+        ;;
+      --dry-run)
+        export SBOX_DRY_RUN=1
+        ;;
+      *)
+        usage_error "unknown argument: ${arg}"
+        ;;
+    esac
+  done
+  sbox_require_root "sbox rollback"
+  sbox_assert_supported_os
+  if [[ ! -d /opt/sbox-pack.prev/scripts ]]; then
+    die "no previous copy at /opt/sbox-pack.prev. Nothing was changed."
+  fi
+  if sbox_dry_run; then
+    log "Would swap /opt/sbox-pack with /opt/sbox-pack.prev."
+    return 0
+  fi
+  mv /opt/sbox-pack /opt/sbox-pack.rollback-tmp
+  mv /opt/sbox-pack.prev /opt/sbox-pack
+  mv /opt/sbox-pack.rollback-tmp /opt/sbox-pack.prev
+  ln -sfn /opt/sbox-pack/scripts/sbox /usr/local/sbin/sbox
+  log "Rolled back to $(sbox_installed_tag). Package and container upgrades were not undone. Another rollback swaps these two copies again."
+}
+
+cmd_not_yet() {
+  local name=$1
+  shift
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -h | --help)
+        case "${name}" in
+          adduser) usage_adduser ;;
+          deluser)
+            cat <<'EOF'
+Usage: sbox deluser <name> [--keep-home]
+
+Delete an FTP-only account. Refuses the master user. The home is removed
+unless --keep-home is set. This command ships with the vsftpd app.
+EOF
+            ;;
+          passwd)
+            cat <<'EOF'
+Usage: sbox passwd <name> [--password-stdin]
+
+Change an FTP-only user's password. Refuses the master user. The password is
+typed twice or read from stdin, never passed as an argument. This command
+ships with the vsftpd app.
+EOF
+            ;;
+          users)
+            cat <<'EOF'
+Usage: sbox users
+
+List FTP-only users, home permissions and the last FTP login. This command
+ships with the vsftpd app.
+EOF
+            ;;
+          fixperms)
+            cat <<'EOF'
+Usage: sbox fixperms <name>
+
+Give an FTP-only user's files back to that user: directories 2770, files 660.
+Does not follow symlinks. Refuses the master user. This command ships with
+the vsftpd app.
+EOF
+            ;;
+        esac
+        exit 0
+        ;;
+    esac
+  done
+  case "${name}" in
+    users) ;;
+    *)
+      sbox_require_root "sbox ${name}"
+      sbox_assert_supported_os
+      ;;
+  esac
+  die "sbox ${name} is for FTP-only accounts (no shell, no SSH, no sudo). It ships with the vsftpd app, which is not in this tree yet. No account was changed."
+}
+
+# Checklist after the first install. Installed apps start ticked. The result
+# is the desired set: ticked apps plus everything they need, plus base.
+cmd_tui() {
+  sbox_require_root "sbox"
+  sbox_assert_supported_os
+  master_user >/dev/null
+  local -a selected=() desired=() installed=() to_remove=() to_install=()
+  sbox_capture_lines selected ask_checklist manage
+  sbox_capture_lines desired sbox_apps_resolve "${selected[@]+"${selected[@]}"}"
+  sbox_capture_lines installed sbox_markers_list
+  local id want have
+  for id in "${installed[@]}"; do
+    have=0
+    for want in "${desired[@]+"${desired[@]}"}"; do
+      [[ "${want}" == "${id}" ]] && have=1
+    done
+    if [[ "${have}" == 0 ]]; then
+      # base and docker are not checklist rows. Leaving them unticked is not
+      # a request to remove them; sbox remove is the explicit path.
+      if [[ "$(sbox_app_field "${id}" tui)" == no ]]; then
+        continue
+      fi
+      to_remove+=("${id}")
+    fi
+  done
+  for id in "${desired[@]+"${desired[@]}"}"; do
+    if ! sbox_marker_installed "${id}"; then
+      to_install+=("${id}")
+    fi
+  done
+  if ((${#to_remove[@]} > 0)); then
+    log "Will remove: ${to_remove[*]}"
+    ask_yesno "Remove ${to_remove[*]}? Config and data are kept." || die "cancelled"
+    local -a ordered=()
+    sbox_capture_lines ordered sbox_apps_resolve "${to_remove[@]}"
+    local i
+    for ((i = ${#ordered[@]} - 1; i >= 0; i--)); do
+      id=${ordered[${i}]}
+      local drop=0
+      for want in "${to_remove[@]}"; do
+        [[ "${want}" == "${id}" ]] && drop=1
+      done
+      if [[ "${drop}" == 1 ]]; then
+        sbox_remove_app "${id}" 0
+      fi
+    done
+  fi
+  if ((${#to_install[@]} > 0)); then
+    sbox_install_apps "${to_install[@]}"
+  else
+    log "No new apps to install."
+  fi
+}
+
+main() {
+  local cmd=${1:-}
+  case "${cmd}" in
+    "" )
+      cmd_tui
+      ;;
+    -h | --help | help)
+      usage
+      ;;
+    list)
+      shift
+      if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        printf '%s\n' "Usage: sbox list"
+        exit 0
+      fi
+      [[ $# -eq 0 ]] || usage_error "sbox list takes no arguments"
+      cmd_list
+      ;;
+    install)
+      shift
+      cmd_install "$@"
+      ;;
+    remove)
+      shift
+      cmd_remove "$@"
+      ;;
+    update)
+      shift
+      cmd_update "$@"
+      ;;
+    rollback)
+      shift
+      cmd_rollback "$@"
+      ;;
+    adduser | deluser | passwd | users | fixperms)
+      local name=$1
+      shift
+      cmd_not_yet "${name}" "$@"
+      ;;
+    *)
+      usage_error "unknown command: ${cmd}. See sbox --help"
+      ;;
+  esac
+}
+
+main "$@"

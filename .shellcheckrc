@@ -1,0 +1,6 @@
+# shellcheck reads these when it follows `source=` directives.
+# `source=scripts/lib/common.sh` is resolved from the repo root (`.`)
+# and from the directory of the script being checked (`SCRIPTDIR`).
+external-sources=true
+source-path=SCRIPTDIR
+source-path=.

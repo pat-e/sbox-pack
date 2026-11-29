@@ -1,0 +1,6 @@
+// Installed by scripts/bootstrap.sh to /etc/apt/apt.conf.d/20auto-upgrades.
+// apt-daily.timer reads this. "1" turns on the daily package-list update and
+// unattended-upgrades. The package's own file is the same two lines; we ship
+// it so a provider image that left upgrades off is turned on from a known copy.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
