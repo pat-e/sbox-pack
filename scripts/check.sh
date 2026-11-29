@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# check.sh — the gate before every pull request.
+#
+# Runs, in order:
+#   1. bash -n and shellcheck -x on every shell script in the public tree
+#   2. scripts/tests/test-registry.sh: library and registry (no root, no network)
+#   3. scripts/tests/test-release.sh: release.sh in a scratch clone (needs git)
+#   4. scripts/tests/test-container.sh: install.sh dry runs in a throwaway
+#      debian:13 container. Skipped when Docker is not usable or with
+#      SBOX_CHECK_NO_DOCKER=1. SBOX_CHECK_FULL=1 adds one real install (slow,
+#      downloads packages inside the container).
+#   5. a private-data scan of every public file. The patterns are in
+#      private/scan-patterns.txt, which is gitignored: a public list of
+#      private names would publish exactly what it guards. Without that file
+#      the scan is skipped with a warning; SBOX_CHECK_REQUIRE_PRIVATE=1 makes
+#      that an error.
+#   6. a secret scan of every public file for key material, password hashes
+#      and API keys. It matches their shape, so docs may still name formats.
+#
+# "Public file" means what git would publish: tracked files plus untracked
+# files that .gitignore does not exclude.
+#
+# Exit codes: 0 ok, 1 a check failed.
+
+set -Eeuo pipefail
+
+script_path=$(readlink -f "${BASH_SOURCE[0]}")
+ROOT=$(cd "$(dirname "${script_path}")/.." && pwd)
+cd "${ROOT}"
+
+SHELLCHECK_VERSION=v0.11.0
+# sha256 of shellcheck-v0.11.0.linux.x86_64.tar.xz from the GitHub release.
+SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+PRIVATE_PATTERNS="${ROOT}/private/scan-patterns.txt"
+
+die() {
+  printf 'check: %s\n' "$*" >&2
+  exit 1
+}
+
+# What git would publish, NUL-separated. Deleted-but-tracked files are dropped.
+public_files() {
+  command -v git >/dev/null 2>&1 || die "git is required: it decides which files are public."
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "${ROOT} is not a git checkout."
+  local f
+  while IFS= read -r -d '' f; do
+    [[ -f "${f}" ]] && printf '%s\0' "${f}"
+  done < <(git ls-files -z --cached --others --exclude-standard)
+}
+
+# A pinned shellcheck, cached per user (not in /tmp, where another user could
+# plant a binary first). A shellcheck on PATH wins.
+shellcheck_bin() {
+  if command -v shellcheck >/dev/null 2>&1; then
+    command -v shellcheck
+    return 0
+  fi
+  local cache="${XDG_CACHE_HOME:-${HOME}/.cache}/sbox-pack/shellcheck-${SHELLCHECK_VERSION}"
+  if [[ -x "${cache}/shellcheck" ]]; then
+    printf '%s\n' "${cache}/shellcheck"
+    return 0
+  fi
+  [[ "$(uname -m)" == x86_64 ]] || die "shellcheck is not installed, and there is no pinned download for $(uname -m)."
+  local tmp url
+  tmp=$(mktemp -d)
+  url="https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+  if ! curl -fsSL -o "${tmp}/sc.tar.xz" "${url}"; then
+    rm -rf "${tmp}"
+    die "could not download shellcheck. Install it (e.g. apt install shellcheck)."
+  fi
+  if [[ "$(sha256sum "${tmp}/sc.tar.xz" | awk '{ print $1 }')" != "${SHELLCHECK_SHA256}" ]]; then
+    rm -rf "${tmp}"
+    die "the shellcheck download does not match its pinned sha256. Nothing was cached."
+  fi
+  tar -xJf "${tmp}/sc.tar.xz" -C "${tmp}" --strip-components=1
+  install -d -m 0700 "${cache}"
+  install -m 0755 "${tmp}/shellcheck" "${cache}/shellcheck"
+  rm -rf "${tmp}"
+  printf '%s\n' "${cache}/shellcheck"
+}
+
+# grep the given files; a match fails the check and is printed.
+scan() {
+  local label=$1
+  shift
+  local status
+  set +e
+  grep -n -I -E -i "$@"
+  status=$?
+  set -e
+  if ((status == 0)); then
+    die "${label}"
+  fi
+  if ((status > 1)); then
+    die "the ${label} scan could not run (grep status ${status})."
+  fi
+}
+
+mapfile -d '' -t PUBLIC < <(public_files)
+((${#PUBLIC[@]} > 0)) || die "no public files found"
+
+SCRIPTS=()
+for f in "${PUBLIC[@]}"; do
+  if [[ "${f}" == *.sh ]] || head -n 1 -- "${f}" | grep -Eq '^#!(/usr/bin/env bash|/bin/bash)'; then
+    SCRIPTS+=("${f}")
+  fi
+done
+((${#SCRIPTS[@]} > 0)) || die "no scripts found"
+
+printf 'bash -n (%s files)\n' "${#SCRIPTS[@]}"
+for f in "${SCRIPTS[@]}"; do
+  bash -n "${f}" || die "bash -n failed: ${f}"
+done
+
+SC=$(shellcheck_bin)
+printf 'shellcheck -x (%s)\n' "${SC}"
+"${SC}" -x "${SCRIPTS[@]}" || die "shellcheck failed"
+
+# A function whose last line is `[[ test ]] && cmd` returns 1 when the test
+# is false, and under set -e that stops the caller. shellcheck does not flag
+# it; this made install.sh exit silently once. Use `if` there instead.
+printf 'set -e function endings\n'
+bad_endings=$(awk '
+  /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { in_fn = 1; last = "" ; next }
+  in_fn && /^}/ {
+    if (last ~ /\]\][[:space:]]*&&/ && last !~ /&&[[:space:]]*(return|continue|break|exit|die|usage_error|fail)([[:space:]]|$)/)
+      printf "%s:%d: %s\n", FILENAME, FNR - 1, last
+    in_fn = 0
+    next
+  }
+  in_fn && !/^[[:space:]]*(#.*)?$/ { last = $0 }
+' "${SCRIPTS[@]}")
+[[ -z "${bad_endings}" ]] || die "functions ending in a bare && test (they fail under set -e):"$'\n'"${bad_endings}"
+
+printf 'registry tests\n'
+bash "${ROOT}/scripts/tests/test-registry.sh" || die "registry tests failed"
+
+printf 'release tests\n'
+bash "${ROOT}/scripts/tests/test-release.sh" || die "release tests failed"
+
+printf 'container tests\n'
+if [[ "${SBOX_CHECK_NO_DOCKER:-0}" == 1 ]]; then
+  printf '  skipped (SBOX_CHECK_NO_DOCKER=1)\n'
+else
+  container_args=()
+  if [[ "${SBOX_CHECK_FULL:-0}" == 1 ]]; then
+    container_args+=(--full)
+  fi
+  set +e
+  bash "${ROOT}/scripts/tests/test-container.sh" "${container_args[@]+"${container_args[@]}"}"
+  status=$?
+  set -e
+  case "${status}" in
+    0) ;;
+    77) printf '  skipped (Docker is not usable here)\n' ;;
+    *) die "container tests failed" ;;
+  esac
+fi
+
+printf 'private-data scan\n'
+if [[ -f "${PRIVATE_PATTERNS}" ]]; then
+  patterns=$(mktemp)
+  trap 'rm -f "${patterns}"' EXIT
+  grep -v -E '^[[:space:]]*(#|$)' "${PRIVATE_PATTERNS}" >"${patterns}" || true
+  if [[ -s "${patterns}" ]]; then
+    scan "public files contain private or server-specific text" -f "${patterns}" -- "${PUBLIC[@]}"
+  else
+    printf '  warning: %s has no patterns\n' "${PRIVATE_PATTERNS}"
+  fi
+elif [[ "${SBOX_CHECK_REQUIRE_PRIVATE:-0}" == 1 ]]; then
+  die "${PRIVATE_PATTERNS} is missing (SBOX_CHECK_REQUIRE_PRIVATE=1)."
+else
+  printf '  warning: skipped, %s is missing\n' "${PRIVATE_PATTERNS}"
+fi
+
+printf 'secret scan\n'
+SECRET_FILES=()
+for f in "${PUBLIC[@]}"; do
+  # This file holds the patterns themselves.
+  [[ "${f}" == scripts/check.sh ]] && continue
+  SECRET_FILES+=("${f}")
+done
+# The $ signs below are literal parts of the hash formats, not expansions.
+# shellcheck disable=SC2016
+scan "public files contain key material, a password hash or an API key" \
+  -e '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----' \
+  -e '\$apr1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}' \
+  -e '\$2[aby]\$[0-9]{2}\$[./0-9A-Za-z]{53}' \
+  -e '\$[56]\$[^$[:space:]]{1,16}\$[./0-9A-Za-z]{43}' \
+  -e '\$y\$[./0-9A-Za-z]+\$[./0-9A-Za-z]+\$[./0-9A-Za-z]{43}' \
+  -e '(PrivateKey|PresharedKey)[[:space:]]*=[[:space:]]*[A-Za-z0-9+/]{43}=' \
+  -e "(api[_-]?key)[\"'>[:space:]]*[:=]?[\"'[:space:]]*[0-9a-f]{32}" \
+  -e 'gh[pousr]_[A-Za-z0-9]{36}' \
+  -- "${SECRET_FILES[@]}"
+
+printf 'check: ok\n'

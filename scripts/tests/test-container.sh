@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# test-container.sh — run install.sh in throwaway debian:13 containers.
+#
+# Default (offline once the image is cached, a few seconds): dry runs of the
+# interactive and the non-interactive path, and the refusals (another OS,
+# another panel, a password in the answers file, --password-stdin without
+# --answers, an unpinned tag install, stage 2 run directly), each with its
+# exit status. Nothing is installed inside the container. This is the test
+# that runs install.sh as root under set -e, the way a server runs it.
+#
+# --full: additionally one real non-interactive --local install with the
+# password on stdin. It downloads packages from the Debian mirror and the
+# eza/PowerShell repositories inside the container (a few minutes), then
+# checks: the master user and its sudo group; sudo asks for its password and
+# no NOPASSWD rule exists; the password works for the account but appears
+# nowhere in the log, /etc/sbox-pack or /opt/sbox-pack; the parked copy under
+# /run is gone; apt trusts the two extra repositories; `sbox list` works for
+# a normal user; a second run only refreshes the scripts.
+#
+# Only public files (what git would publish) are mounted, read-only.
+# SBOX_TEST_IMAGE overrides the image (default debian:13).
+#
+# Exit codes: 0 ok, 1 a test failed, 2 usage, 77 skipped (no usable Docker).
+
+set -Eeuo pipefail
+
+script_path=$(readlink -f "${BASH_SOURCE[0]}")
+ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+IMAGE=${SBOX_TEST_IMAGE:-debian:13}
+
+FULL=0
+case "${1:-}" in
+  "") ;;
+  --full) FULL=1 ;;
+  -h | --help)
+    sed -n '2,24p' "${script_path}"
+    exit 0
+    ;;
+  *)
+    printf 'usage: test-container.sh [--full]\n' >&2
+    exit 2
+    ;;
+esac
+
+skip() {
+  printf '  %s\n' "$*" >&2
+  exit 77
+}
+
+command -v docker >/dev/null 2>&1 || skip "docker is not installed"
+docker info >/dev/null 2>&1 || skip "the Docker daemon is not reachable"
+if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
+  docker pull -q "${IMAGE}" >/dev/null 2>&1 || skip "cannot pull ${IMAGE}"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "${work}"' EXIT
+src="${work}/src"
+mkdir -p "${src}"
+if command -v git >/dev/null 2>&1 && git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  (
+    cd "${ROOT}"
+    git ls-files -z --cached --others --exclude-standard |
+      while IFS= read -r -d '' f; do
+        [[ -f "${f}" ]] && printf '%s\0' "${f}"
+      done |
+      tar --null -T - -cf -
+  ) | tar -xf - -C "${src}"
+else
+  tar -C "${ROOT}" --exclude=./.git --exclude=./private --exclude=./readme_bot.md -cf - . | tar -xf - -C "${src}"
+fi
+[[ ! -e "${src}/readme_bot.md" && ! -e "${src}/private" ]] || {
+  printf 'FAIL: private files in the container copy\n' >&2
+  exit 1
+}
+
+run_in_container() {
+  docker run --rm -i --network "$1" -v "${src}:/src:ro" "${IMAGE}" bash -s
+}
+
+# --- offline: dry runs and refusals -------------------------------------
+run_in_container none <<'INNER'
+set -u
+fail() { printf 'FAIL: %s\n' "$*"; exit 1; }
+ok() { printf 'ok: %s\n' "$*"; }
+# run CMD...: status in $st, stdout in /tmp/out, stderr in /tmp/err
+run() { "$@" >/tmp/out 2>/tmp/err; st=$?; }
+order() { awk '/^Install order:$/ { f = 1; next } f && /^  / { print $1; next } f { exit }' /tmp/err | paste -sd ' '; }
+
+run bash /src/install.sh --local --dry-run </dev/null
+[ "$st" -eq 0 ] || { cat /tmp/err; fail "interactive dry run: status $st"; }
+grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry run did not plan the master prompt"
+[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools sonarr prowlarr sabnzbd qbittorrent syncthing flaresolverr filebrowser filezilla jdownloader" ] || fail "default install order: $(order)"
+grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
+ok "interactive dry run (jellyfin off by default)"
+
+printf '%s\n' 'SBOX_MASTER="seed"' 'SBOX_APPS="nginx sonarr"' >/tmp/answers
+run bash /src/install.sh --local --dry-run --answers /tmp/answers </dev/null
+[ "$st" -eq 0 ] || { cat /tmp/err; fail "non-interactive dry run: status $st"; }
+grep -q 'Would create master user seed' /tmp/err || fail "non-interactive dry run did not plan user seed"
+[ "$(order)" = "base nginx docker sonarr" ] || fail "non-interactive install order: $(order)"
+ok "non-interactive dry run with quoted answers"
+
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_MASTER_PASSWORD=nope' >/tmp/bad-answers
+run bash /src/install.sh --local --dry-run --answers /tmp/bad-answers
+[ "$st" -eq 1 ] && grep -q 'must not contain SBOX_MASTER_PASSWORD' /tmp/err || fail "a password in the answers file: status $st"
+run bash /src/install.sh --local --password-stdin </dev/null
+[ "$st" -eq 2 ] || fail "--password-stdin without --answers: status $st"
+run bash /src/install.sh
+[ "$st" -eq 1 ] && grep -q -- '--local' /tmp/err || fail "unpinned tag install: status $st"
+SBOX_STAGE1=0 run bash /src/scripts/install-stage2.sh
+[ "$st" -eq 2 ] || fail "stage 2 run directly: status $st"
+ok "refusals: answers password, stdin without answers, unpinned tag, stage 2"
+
+cp /etc/os-release /tmp/os-release.real
+printf '%s\n' 'ID=ubuntu' 'VERSION_ID="24.04"' >/etc/os-release
+run bash /src/install.sh --local --dry-run
+cp /tmp/os-release.real /etc/os-release
+[ "$st" -eq 1 ] && grep -q 'installs only on a fresh Debian 13' /tmp/err || fail "another OS: status $st"
+mkdir /etc/swizzin
+run bash /src/install.sh --local --dry-run
+rmdir /etc/swizzin
+[ "$st" -eq 1 ] && grep -q 'found an existing installer' /tmp/err || fail "another panel: status $st"
+[ ! -e /opt/sbox-pack ] || fail "a refused run wrote /opt/sbox-pack"
+ok "refusals: another OS, another panel; nothing written"
+INNER
+
+[[ "${FULL}" == 1 ]] || exit 0
+
+# --- full: one real install -----------------------------------------------
+printf 'full install in %s (downloads packages)\n' "${IMAGE}"
+run_in_container bridge <<'INNER'
+set -u
+fail() { printf 'FAIL: %s\n' "$*"; exit 1; }
+ok() { printf 'ok: %s\n' "$*"; }
+
+# A random test password, only ever in this shell, a 0600 file and stdin.
+pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
+umask 077
+printf '%s\n' "${pw}" >/root/pw
+umask 022
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=' >/root/answers
+
+bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
+st=$?
+[ "$st" -eq 0 ] || { tail -n 30 /tmp/err; fail "install: status $st"; }
+ok "install finished"
+
+[ "$(id -u seed)" = 1000 ] || fail "seed is not uid 1000"
+id -nG seed | tr ' ' '\n' | grep -qx sudo || fail "seed is not in group sudo"
+sudo -l -U seed | grep -q '(ALL : ALL) ALL' || fail "seed has no sudo rule"
+if sudo -l -U seed | grep -q NOPASSWD; then fail "seed has a NOPASSWD rule"; fi
+if grep -rqs NOPASSWD /etc/sudoers /etc/sudoers.d; then fail "a NOPASSWD rule exists"; fi
+hash=$(getent shadow seed | cut -d: -f2)
+PW="${pw}" HASH="${hash}" perl -e 'exit(crypt($ENV{PW}, $ENV{HASH}) eq $ENV{HASH} ? 0 : 1)' || fail "the password does not work for seed"
+ok "master user: uid 1000, sudo with password, password set"
+
+if grep -rqsF -f /root/pw /var/log/sbox-pack /etc/sbox-pack /opt/sbox-pack /tmp/out /tmp/err; then fail "the password was written somewhere"; fi
+if ls -d /run/sbox-pack-pw.* >/dev/null 2>&1; then fail "the parked password is still under /run"; fi
+grep -qx 'SBOX_MASTER=seed' /etc/sbox-pack/sbox.conf || fail "sbox.conf has no master"
+ok "password: nowhere in logs, config or tree; parked copy removed"
+
+[ "$(stat -c %a /opt/sbox-pack)" = 755 ] || fail "/opt/sbox-pack is $(stat -c %a /opt/sbox-pack)"
+su seed -s /bin/bash -c 'sbox list' >/tmp/list 2>&1 || { cat /tmp/list; fail "sbox list as seed"; }
+grep -q 'master: seed' /tmp/list || fail "sbox list does not show the master"
+ok "sbox list works without sudo"
+
+command -v whiptail >/dev/null && command -v sudo >/dev/null && command -v curl >/dev/null || fail "base tools missing"
+apt-cache policy eza | grep -q 'deb.gierens.de' || fail "apt does not see the eza repository"
+apt-cache policy powershell | grep -q 'packages.microsoft.com' || fail "apt does not see the PowerShell repository"
+dpkg -s unattended-upgrades >/dev/null 2>&1 || fail "unattended-upgrades is not installed"
+grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades || fail "20auto-upgrades not installed"
+ok "bootstrap: base tools, eza and PowerShell sources trusted, unattended-upgrades"
+
+bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
+st=$?
+[ "$st" -eq 0 ] && grep -q 'already installed. Refreshing' /tmp/err2 || { cat /tmp/err2; fail "second run: status $st"; }
+[ -d /opt/sbox-pack.prev ] || fail "the second run kept no previous copy"
+[ "$(getent passwd | grep -c '^seed:')" = 1 ] || fail "the second run touched the user"
+ok "second run only refreshes"
+INNER
