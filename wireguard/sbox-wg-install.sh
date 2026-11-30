@@ -399,11 +399,67 @@ wg_user_copy() {
       mv -f "$1/.$2.tmp" "$1/$2"
     ' sh "${dir}" "${f}" <"${WG_STATE}/${f}"
   done
+  wg_user_extras
+}
+
+# ~/.wireguard/README.txt (the commands, and which peers have files there)
+# and ~/.wireguard/qr.sh (QR code of a config), next to the copies, where
+# one looks for them. Rewritten whenever the copies change; written as the
+# master user like the copies.
+wg_user_extras() {
+  local user dir name peers=""
+  user=$(master_user)
+  dir=$(wg_user_dir)
+  while IFS= read -r name; do
+    [[ -f "${WG_STATE}/${name}.conf" ]] && peers+="  ${name}: ${name}.conf, ${name}.vpn-client.env"$'\n'
+  done < <(wg_peer_names)
+  # shellcheck disable=SC2016 # $1 is expanded by the inner sh, as the master user
+  {
+    printf '%s\n' \
+      "WireGuard client files for this server: copies made by sbox-pack, for you." \
+      "They hold the peers' private keys: keep them to yourself." \
+      "" \
+      "QR code for the WireGuard app on a phone (\"Scan from QR code\"):" \
+      "  ~/.wireguard/qr.sh <peer>" \
+      "  (the same as: qrencode -t ansiutf8 < ~/.wireguard/<peer>.conf)" \
+      "" \
+      "Use on a computer: copy <peer>.conf off the server (scp, SFTP) and import it" \
+      "into the WireGuard app. <peer>.vpn-client.env holds the same as settings for a" \
+      "VPN client container (custom WireGuard provider)." \
+      "" \
+      "Peers with files here:"
+    if [[ -n "${peers}" ]]; then
+      printf '%s' "${peers}"
+    else
+      printf '%s\n' "  (none yet)"
+    fi
+    printf '%s\n' \
+      "" \
+      "More peers:       sudo sbox wg peer add <name>" \
+      "Remove a peer:    sudo sbox wg peer remove <name>" \
+      "Files missing?    sudo sbox wg peer sync" \
+      "Status:           sudo sbox wg --status"
+  } | runuser -u "${user}" -- sh -c '
+      set -eu
+      umask 077
+      mkdir -p "$1"
+      cat >"$1/.README.txt.tmp"
+      mv -f "$1/.README.txt.tmp" "$1/README.txt"
+    ' sh "${dir}"
+  # shellcheck disable=SC2016 # expanded by the inner sh, as the master user
+  runuser -u "${user}" -- sh -c '
+    set -eu
+    umask 077
+    cat >"$1/.qr.sh.tmp"
+    chmod 0700 "$1/.qr.sh.tmp"
+    mv -f "$1/.qr.sh.tmp" "$1/qr.sh"
+  ' sh "${dir}" <"${SBOX_ROOT}/wireguard/qr.sh"
 }
 
 wg_user_uncopy() {
   local name=$1
   runuser -u "$(master_user)" -- rm -f -- "$(wg_user_dir)/${name}.conf" "$(wg_user_dir)/${name}.vpn-client.env"
+  wg_user_extras
 }
 
 peer_sync() {
@@ -418,7 +474,8 @@ peer_sync() {
       n=$((n + 1))
     fi
   done < <(wg_peer_names)
-  log "Copied the client files of ${n} peer(s) to $(wg_user_dir) (imported peers have none on this server)."
+  wg_user_extras
+  log "Copied the client files of ${n} peer(s) to $(wg_user_dir), with README.txt and qr.sh (imported peers have no client files on this server)."
 }
 
 peer_add() {
@@ -477,7 +534,7 @@ peer_add() {
 
   wg_render_conf
   wg_apply_live
-  sbox_note "Peer ${name}: ${addr}. Client config: ~/.wireguard/${name}.conf, VPN client env: ~/.wireguard/${name}.vpn-client.env (yours, 0600; they hold the peer's private key). QR code: qrencode -t ansiutf8 < ~/.wireguard/${name}.conf"
+  sbox_note "Peer ${name}: ${addr}. Client config: ~/.wireguard/${name}.conf, VPN client env: ~/.wireguard/${name}.vpn-client.env (yours, 0600; they hold the peer's private key). QR code: ~/.wireguard/qr.sh ${name} (see ~/.wireguard/README.txt)"
   log "The VPN client env file is (private and preshared key not shown):"
   grep -v -e '^WIREGUARD_PRIVATE_KEY=' -e '^WIREGUARD_PRESHARED_KEY=' -e '^#' "${env}" | sed 's/^/  /' >&2
   log "  WIREGUARD_PRIVATE_KEY=... and WIREGUARD_PRESHARED_KEY=... : see ${env}"

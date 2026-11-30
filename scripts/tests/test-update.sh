@@ -2,8 +2,9 @@
 # test-update.sh — `sbox update` end to end, without GitHub:
 #   - two scratch releases of the public files: A, and B with a migration
 #     (scripts/release.sh, like test-release.sh)
-#   - served by a small web server inside a debian:13 container, which
-#     SBOX_RAW_URL / SBOX_GITHUB_API point at
+#   - served inside a debian:13 container: as a git repository (file://,
+#     SBOX_GIT_URL) and by a small web server for single files and the tag
+#     list fallback (SBOX_RAW_URL / SBOX_GITHUB_API)
 #   - install A with its own install.sh, then:
 #       sbox update --check names B
 #       a tampered file in B stops the update; A stays, nothing is left over
@@ -81,6 +82,8 @@ for t in "${A}" "${B}"; do
   mkdir -p "${srv}/raw/pat-e/sbox-pack/${t}"
   g archive "${t}" | tar -xf - -C "${srv}/raw/pat-e/sbox-pack/${t}"
 done
+# The repository itself, which sbox-pack fetches releases from with git.
+git clone -q --bare "${repo}" "${srv}/repo.git"
 mkdir -p "${srv}/api/repos/pat-e/sbox-pack"
 printf '[{"name": "%s"}, {"name": "%s"}, {"name": "v0.8.0-rc.1"}]\n' "${B}" "${A}" >"${srv}/api/repos/pat-e/sbox-pack/tags"
 chmod -R a+rX "${srv}"
@@ -91,12 +94,15 @@ set -u
 fail() { printf 'FAIL: %s\n' "$*"; exit 1; }
 ok() { printf 'ok: %s\n' "$*"; }
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq python3 curl ca-certificates >/dev/null 2>&1 || fail "apt"
+apt-get update -qq >/dev/null && apt-get install -y -qq python3 curl ca-certificates git >/dev/null 2>&1 || fail "apt"
 cp -a /releases /tmp/srv
+# git refuses a repository owned by someone else (the host's uid).
+chown -R root:root /tmp/srv
 python3 -m http.server 8099 --bind 127.0.0.1 --directory /tmp/srv >/dev/null 2>&1 &
 for i in $(seq 50); do curl -fs -o /dev/null http://127.0.0.1:8099/api/repos/pat-e/sbox-pack/tags && break; sleep 0.2; done
-export SBOX_RAW_URL=http://127.0.0.1:8099/raw SBOX_GITHUB_API=http://127.0.0.1:8099/api
+export SBOX_RAW_URL=http://127.0.0.1:8099/raw SBOX_GITHUB_API=http://127.0.0.1:8099/api SBOX_GIT_URL=file:///tmp/srv/repo.git
 rel=/tmp/srv/raw/pat-e/sbox-pack
+gitrepo=/tmp/srv/repo.git
 
 pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077; printf '%s\n' "${pw}" >/root/pw; umask 022
@@ -110,16 +116,33 @@ sbox update --check >/tmp/check.out 2>&1 || { cat /tmp/check.out; fail "sbox upd
 grep -q "^installed: ${A}$" /tmp/check.out && grep -q "^newest: *${B}$" /tmp/check.out || { cat /tmp/check.out; fail "--check does not name ${B}"; }
 ok "sbox update --check: ${A} -> ${B}"
 
+# A tampered release on the git server (and the same file tampered for the
+# one-by-one fallback): the git copy is refused as a whole, the file by its
+# checksum.
+orig=$(git --git-dir="${gitrepo}" rev-parse "refs/tags/${B}")
+git clone -q "${gitrepo}" /tmp/w && (
+  cd /tmp/w && git checkout -q "${B}" && printf 'tampered\n' >>scripts/sbox &&
+    git -c user.name=t -c user.email=t@example.invalid commit -qam tampered && git tag -f "${B}" >/dev/null && git push -qf origin "refs/tags/${B}"
+) || fail "could not prepare the tampered tag"
 printf 'tampered\n' >>"${rel}/${B}/scripts/sbox"
 sbox update >/tmp/bad.out 2>&1 && fail "a tampered release was installed"
+grep -q "could not take ${B} from git" /tmp/bad.out || { tail -n 8 /tmp/bad.out; fail "the tampered git copy was not refused"; }
 grep -q 'checksum mismatch for scripts/sbox' /tmp/bad.out || { tail -n 5 /tmp/bad.out; fail "no checksum error"; }
 [ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] || fail "the tampered update changed the tree"
 if ls -d /opt/sbox-pack.staging.* >/dev/null 2>&1; then fail "a staging directory was left behind"; fi
+[ ! -e "/var/cache/sbox-pack/releases/${B}" ] || fail "the tampered release stayed in the cache"
 [ ! -e /var/lib/sbox-pack/update-test-migration.log ] || fail "the migration ran from a refused release"
+git --git-dir="${gitrepo}" update-ref "refs/tags/${B}" "${orig}"
 cp -a "/releases/raw/pat-e/sbox-pack/${B}/scripts/sbox" "${rel}/${B}/scripts/sbox"
-ok "a tampered file stops the update: ${A} stays, nothing left over"
+rm -f "/var/cache/sbox-pack/releases/.${B}.failed"
+ok "a tampered release (git and file by file) stops the update: ${A} stays, nothing cached or left over"
 
 sbox update >/tmp/up.out 2>&1 || { tail -n 30 /tmp/up.out; fail "sbox update"; }
+grep -q "Fetching ${B} with git (file:///tmp/srv/repo.git)" /tmp/up.out && ! grep -q '^Fetching scripts/' /tmp/up.out || { grep -E 'git|^Fetching' /tmp/up.out | head; fail "the update did not take the release from git"; }
+[ -f "/var/cache/sbox-pack/releases/${B}/scripts/install/sonarr.sh" ] || fail "the cache does not hold the whole release"
+[ "$(stat -c %a /var/cache/sbox-pack/releases /var/cache/sbox-pack/git | sort -u)" = 700 ] || fail "cache modes"
+ok "the release came from the local git copy (whole, checked; one fetch)"
+grep -q "^Checked [0-9]* files of ${B} against its SHA256SUMS" /tmp/up.out || fail "no checked-files summary"
 [ "$(cat /opt/sbox-pack/VERSION)" = "${B}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${A}" ] || fail "trees after update: $(cat /opt/sbox-pack/VERSION) / $(cat /opt/sbox-pack.prev/VERSION 2>&1)"
 [ "$(readlink /usr/local/sbin/sbox)" = /opt/sbox-pack/scripts/sbox ] || fail "sbox link"
 [ "$(cat /var/lib/sbox-pack/update-test-migration.log)" = "${B}" ] || fail "migration log: $(cat /var/lib/sbox-pack/update-test-migration.log 2>&1)"
@@ -144,15 +167,18 @@ ok "sbox rollback: back to ${A}"
 
 # A newer release's install.sh on a server with an older sbox-pack (the
 # first VM test ran exactly this): it offers the update instead of refusing.
+# With the git server out of reach this goes file by file (the fallback).
+rm -rf "/var/cache/sbox-pack/releases/${B}"
 curl -fsSL -o /root/install-b.sh "${SBOX_RAW_URL}/pat-e/sbox-pack/${B}/install.sh"
 bash /root/install-b.sh </dev/null >/tmp/ib.out 2>&1 && fail "install.sh updated without a confirmation"
 grep -q "sbox-pack ${A} is installed. To update it to ${B}" /tmp/ib.out || { cat /tmp/ib.out; fail "no update offer"; }
 [ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] || fail "the unconfirmed run changed the tree"
-SBOX_UPDATE=yes bash /root/install-b.sh </dev/null >/tmp/ib2.out 2>&1 || { tail -n 30 /tmp/ib2.out; fail "install.sh update"; }
+SBOX_GIT_URL=file:///nonexistent/repo.git SBOX_UPDATE=yes bash /root/install-b.sh </dev/null >/tmp/ib2.out 2>&1 || { tail -n 30 /tmp/ib2.out; fail "install.sh update"; }
 [ "$(cat /opt/sbox-pack/VERSION)" = "${B}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${A}" ] || fail "install.sh update: $(cat /opt/sbox-pack/VERSION)"
 [ "$(wc -l </var/lib/sbox-pack/update-test-migration.log)" -eq 1 ] || fail "the migration ran again"
 if ls -d /opt/sbox-pack.staging.* >/dev/null 2>&1; then fail "install.sh left a staging directory"; fi
 grep -q 'sbox update done' /tmp/ib2.out || fail "the new tree did not finish the update"
+grep -q "could not take ${B} from git" /tmp/ib2.out && grep -q '^Fetching scripts/sbox\.' /tmp/ib2.out || { grep -E 'git|^Fetching' /tmp/ib2.out | head; fail "no file-by-file fallback without the git server"; }
 bash /root/install-b.sh </dev/null >/tmp/ib3.out 2>&1 && fail "same version reinstalled"
 grep -q "sbox-pack ${B} is already installed" /tmp/ib3.out || { cat /tmp/ib3.out; fail "same version message"; }
 ok "a newer install.sh on an installed server: asks, then updates in place (${A} kept), refuses the same version"

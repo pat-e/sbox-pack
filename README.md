@@ -47,7 +47,7 @@ Running the installer on a server that already has an **older** sbox-pack offers
 
 What the installer does:
 1. Checks for Debian 13, amd64, root, and that no other panel or installer is present. It changes nothing if a check fails.
-2. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo), the eza and PowerShell apt sources, and unattended security upgrades.
+2. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo, git), the eza and PowerShell apt sources, and unattended security upgrades.
 3. Opens the TUI.
 4. At the very end, asks `Reboot now? [Y/n]`. A fresh boot starts every service with its final settings. Unattended installs reboot only with `SBOX_REBOOT=yes` in the answers file.
 
@@ -114,7 +114,7 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 ## How updates work
 
 `sudo sbox update` does these things, in this order:
-1. **Self-update:** downloads the newest release of sbox-pack and checks every file against that release's checksums, as a fresh install does. The previous version stays in `/opt/sbox-pack.prev`, so `sudo sbox rollback` goes back.
+1. **Self-update:** fetches the newest release of sbox-pack with git into a local copy (`/var/cache/sbox-pack`, root only; only what changed is transferred) and checks every file against that release's checksums, as a fresh install does. Apps installed later take their files from that copy, without downloading again. The repository can live on any git server: set `SBOX_GIT_URL=https://git.example.com/you/sbox-pack.git` in `/etc/sbox-pack/sbox.conf`. If git cannot reach it, the files are downloaded one by one instead. The previous version stays in `/opt/sbox-pack.prev`, so `sudo sbox rollback` goes back.
    - A server on a final version (`vX.Y.Z`) only takes final versions.
    - A server on a test version (`vX.Y.Z-rc.N`) also takes newer test versions.
    - `--check` only shows the installed and the newest version.

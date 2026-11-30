@@ -574,7 +574,11 @@ uw=/home/seed/.wireguard
 cmp -s $uw/seed.conf /etc/sbox-pack/wireguard/seed.conf || fail "~/.wireguard/seed.conf differs from the root copy"
 if grep -rqF -- "$(cat /etc/wireguard/wg1000.key)" $uw; then fail "the server key is in ~/.wireguard"; fi
 su seed -s /bin/sh -c "qrencode -t ansiutf8 < $uw/seed.conf" >/dev/null || fail "seed cannot make a QR code from its copy"
+su seed -s /bin/sh -c "$uw/qr.sh" >/tmp/qr.out 2>&1 && grep -q 'as a QR code' /tmp/qr.out || { cat /tmp/qr.out; fail "~/.wireguard/qr.sh"; }
+[ "$(stat -c '%a %U' $uw/qr.sh $uw/README.txt | paste -sd,)" = "700 seed,600 seed" ] && grep -q '^  seed: seed.conf' $uw/README.txt && grep -q 'qr.sh <peer>' $uw/README.txt || fail "~/.wireguard/README.txt or qr.sh: $(cat $uw/README.txt 2>&1)"
 sbox wg peer add tablet >/dev/null 2>&1 && [ -f $uw/tablet.conf ] || fail "peer add made no copy in ~/.wireguard"
+grep -q '^  tablet: tablet.conf' $uw/README.txt || fail "README.txt does not list the new peer"
+su seed -s /bin/sh -c "$uw/qr.sh" >/tmp/qr.out 2>&1; grep -q 'Peers here: seed tablet' /tmp/qr.out || { cat /tmp/qr.out; fail "qr.sh without a name and two peers"; }
 sbox wg peer remove tablet >/dev/null 2>&1 && [ ! -e $uw/tablet.conf ] || fail "peer remove left the copy"
 rm -f $uw/seed.conf && sbox wg peer sync >/dev/null 2>&1 && cmp -s $uw/seed.conf /etc/sbox-pack/wireguard/seed.conf || fail "sbox wg peer sync"
 ln -s /etc/shadow $uw/evil.conf && cp /etc/sbox-pack/wireguard/seed.conf /etc/sbox-pack/wireguard/evil.conf && printf 'PUBLIC_KEY=x\nADDRESS=10.100.0.99\n' >/etc/sbox-pack/wireguard/peers/evil.peer
