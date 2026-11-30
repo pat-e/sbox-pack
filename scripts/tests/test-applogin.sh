@@ -86,6 +86,9 @@ docker run --rm -v /home/seed/docker/filebrowser/database:/database --entrypoint
 for f in .sbox-users.json .sbox-users-in.json users.backup.json; do [ ! -e "/home/seed/docker/filebrowser/database/$f" ] || fail "FileBrowser's $f was left behind"; done
 grep -q 'Sonarr login: seed with the master password' /home/seed/install_log.txt || fail "no login note"
 grep -A3 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
+grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
+sid=$(curl -s -i --data-urlencode username=seed --data-urlencode "password=${pw}" -H 'Referer: http://127.0.0.1:10767' http://127.0.0.1:10767/api/v2/auth/login | sed -n 's/^set-cookie: \([^;]*\).*/\1/Ip' | head -n 1)
+curl -s -b "${sid}" http://127.0.0.1:10767/api/v2/app/defaultSavePath | grep -qx '/home/seed/torrents/qbittorrent' || fail "qBittorrent reports another default save path: $(curl -s -b "${sid}" http://127.0.0.1:10767/api/v2/app/defaultSavePath)"
 ok "qBittorrent, FileBrowser (admin gone), Syncthing, Sonarr, Prowlarr, qui: master login works, a wrong password is refused"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"

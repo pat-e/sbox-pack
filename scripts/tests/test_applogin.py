@@ -42,6 +42,33 @@ class QbittorrentTest(unittest.TestCase):
         self.assertTrue(out.startswith('[Preferences]\nWebUI\\Username=seed\nWebUI\\Password_PBKDF2="H"\nX=1'))
 
 
+class QbittorrentSavePathTest(unittest.TestCase):
+    HOME = "/home/seed/torrents/qbittorrent"
+
+    def test_image_default_and_tilde_are_replaced(self) -> None:
+        for value in ("/downloads/", "/config/Downloads", "/config/Downloads/~/torrents/qbittorrent", ""):
+            conf = f"[BitTorrent]\nSession\\DefaultSavePath={value}\nSession\\Port=6881\n"
+            out, changed = applogin.qbittorrent_save_path(conf, self.HOME)
+            self.assertTrue(changed, value)
+            self.assertIn(f"Session\\DefaultSavePath={self.HOME}\n", out)
+            self.assertIn(f"Session\\TempPath={self.HOME}/incomplete\n", out)
+            self.assertIn("Session\\Port=6881", out)
+
+    def test_users_choice_is_kept(self) -> None:
+        conf = "[BitTorrent]\nSession\\DefaultSavePath=/home/seed/films\nSession\\TempPath=/home/seed/tmp\n"
+        out, changed = applogin.qbittorrent_save_path(conf, self.HOME)
+        self.assertFalse(changed)
+        self.assertEqual(out, conf)
+        again, changed = applogin.qbittorrent_save_path(applogin.qbittorrent_save_path(
+            "[BitTorrent]\nSession\\DefaultSavePath=/downloads/\n", self.HOME)[0], self.HOME)
+        self.assertFalse(changed)  # idempotent
+
+    def test_before_first_start(self) -> None:
+        out, changed = applogin.qbittorrent_save_path("[Preferences]\nDownloads\\SavePath=/downloads/\n", self.HOME)
+        self.assertTrue(changed)
+        self.assertIn(f"Downloads\\SavePath={self.HOME}", out)
+
+
 class OtherAppsTest(unittest.TestCase):
     def test_syncthing_gui_user(self) -> None:
         xml = '<configuration version="51"><gui enabled="true"><address>0.0.0.0:8384</address>' \
