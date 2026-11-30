@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Seeded by sbox-pack's jellyfin app before the first start (only when
+     ~/docker/jellyfin/network.xml does not exist). Jellyfin keeps its own
+     defaults for every other setting and rewrites this file. -->
+<NetworkConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <BaseUrl>/jellyfin</BaseUrl>
+</NetworkConfiguration>
