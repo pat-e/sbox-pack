@@ -3,8 +3,9 @@
 #
 # Deletes "table inet sbox" (Docker's and fail2ban's tables stay) and
 # disables nftables.service. /etc/nftables.conf and the unit drop-in stay
-# unless --purge, which puts Debian's original nftables.conf back from its
-# oldest .bak-DATE copy and removes the drop-in. The nftables package stays.
+# unless --purge, which hands nftables.conf back to the nftables package
+# (Debian's own file again; a hand-edited one is copied to ~/backup first)
+# and removes the drop-in. The nftables package stays.
 #
 # Usage: nftables.sh [--purge] [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -35,11 +36,8 @@ if nft list table inet sbox >/dev/null 2>&1; then
 fi
 sbox_systemctl disable nftables.service
 if ((purge)); then
-  original=$(find "$(dirname "${SBOX_NFT_CONF}")" -maxdepth 1 -name "$(basename "${SBOX_NFT_CONF}").bak-*" | sort | head -n 1)
-  if [[ -n "${original}" ]]; then
-    sbox_run install -m 0644 -o root -g root "${original}" "${SBOX_NFT_CONF}"
-    log "Put Debian's nftables.conf back from ${original}. It starts with 'flush ruleset'; do not load it while Docker runs."
-  fi
+  sbox_restore_debian_file "${SBOX_NFT_CONF}" nftables
+  log "Debian's nftables.conf starts with 'flush ruleset'; do not load it while Docker runs."
   sbox_run rm -f -- "${SBOX_NFT_DROPIN}"
   sbox_systemctl daemon-reload
 fi

@@ -76,7 +76,7 @@ scenario() {
     cp "${dir}/etc/nftables.conf" "${dir}/loaded"
   fi
   # shellcheck disable=SC2016 # the inner bash expands these
-  env -i PATH="${bin}:/usr/bin:/bin" HOME="${dir}" STUB_LOG="${dir}/log" STUB_DIR="${dir}" \
+  env -i PATH="${bin}:/usr/bin:/bin" HOME="${dir}" STUB_LOG="${dir}/log" STUB_DIR="${dir}" SBOX_FILES_DB="${dir}/files.sha256" SBOX_EDITS_DIR="${dir}/backup" \
     SBOX_ROOT="${ROOT}" SBOX_CONF="${dir}/sbox.conf" SBOX_LOG="${dir}/install.log" \
     SBOX_PENDING="${dir}/pending" SBOX_MARKERS="${dir}/markers" SBOX_STATE="${dir}/state" \
     SBOX_NFT_CONF="${dir}/etc/nftables.conf" SBOX_NFT_DROPIN="${dir}/etc/nftables.service.d/10-sbox.conf" \
@@ -95,7 +95,9 @@ scenario keep debian no WHIPTAIL_ANSWER=0 || fail "keep: $(cat "$(d keep)/out")"
 grep -q 'tcp dport { 80, 443, 2222 } accept' "$(d keep)/etc/nftables.conf" || fail "keep: rules lack 80, 443 and the SSH port: $(grep dport "$(d keep)/etc/nftables.conf")"
 grep -q '# no udp ports' "$(d keep)/etc/nftables.conf" || fail "keep: an empty UDP list must become a comment"
 if grep -Eq '^[[:space:]]*flush[[:space:]]+ruleset' "$(d keep)/etc/nftables.conf"; then fail "keep: our file flushes the ruleset"; fi
-ls "$(d keep)"/etc/nftables.conf.bak-* >/dev/null 2>&1 || fail "keep: Debian's file was not backed up"
+if ls "$(d keep)"/etc/nftables.conf.bak-* >/dev/null 2>&1; then fail "keep: a .bak copy was made"; fi
+grep -q '^#flush ruleset$' "$(d keep)/etc/nftables.conf" || fail "keep: Debian's original is not at the end, commented"
+grep -q "  $(d keep)/etc/nftables.conf$" "$(d keep)/files.sha256" || fail "keep: the kept nftables.conf was not recorded"
 [[ -f "$(d keep)/etc/nftables.service.d/10-sbox.conf" ]] || fail "keep: unit drop-in missing"
 grep -q -- '--on-active=120s' "$(d keep)/log" || fail "keep: revert not armed for 120 s"
 [[ "$(grep -n systemd-run "$(d keep)/log" | cut -d: -f1)" -lt "$(grep -n 'nft -f' "$(d keep)/log" | cut -d: -f1)" ]] || fail "keep: the revert must be armed before the rules load"
@@ -142,7 +144,7 @@ dir=$(d same)
 # Second pass: render equals the installed file now.
 cp "${dir}/etc/nftables.conf" "${dir}/loaded"
 # shellcheck disable=SC2016 # the inner bash expands these
-env -i PATH="${bin}:/usr/bin:/bin" HOME="${dir}" STUB_LOG="${dir}/log2" STUB_DIR="${dir}" SBOX_ROOT="${ROOT}" \
+env -i PATH="${bin}:/usr/bin:/bin" HOME="${dir}" STUB_LOG="${dir}/log2" STUB_DIR="${dir}" SBOX_FILES_DB="${dir}/files.sha256" SBOX_EDITS_DIR="${dir}/backup" SBOX_ROOT="${ROOT}" \
   SBOX_CONF="${dir}/sbox.conf" SBOX_LOG="${dir}/install.log" SBOX_PENDING="${dir}/pending" SBOX_MARKERS="${dir}/markers" \
   SBOX_STATE="${dir}/state" SBOX_NFT_CONF="${dir}/etc/nftables.conf" SBOX_NFT_DROPIN="${dir}/etc/nftables.service.d/10-sbox.conf" \
   SBOX_NFT_FRAGMENTS="${dir}/nftables.d" \

@@ -373,28 +373,111 @@ sbox_installed_tag() {
 }
 
 # ---------------------------------------------------------------------------
-# Files. backup_file keeps the first backup of the day, so a second run does
-# not overwrite the original with the copy this installer already edited.
+# Files. sbox-pack installs whole files and keeps no .bak copies next to
+# them (maintainer's decision, 2026-11-30). Where a file replaces one of
+# Debian's, Debian's original settings are in it as comment lines right above
+# sbox-pack's ("#setting=value"): moving the # switches back.
+#
+# Hand edits are not lost silently: /var/lib/sbox-pack/files.sha256 records
+# the checksum of every file sbox-pack installed. Before it replaces such a
+# file, a file that no longer matches (edited by hand) is copied to the
+# master user's ~/backup/<date>/<full path> and a notice says how to compare.
+# Then the file is overwritten.
 # ---------------------------------------------------------------------------
 
-backup_file() {
-  local f=$1
-  if [[ ! -e "${f}" && ! -L "${f}" ]]; then
-    return 0
+SBOX_FILES_DB="${SBOX_FILES_DB:-/var/lib/sbox-pack/files.sha256}"
+
+# Files that are scratch copies, not installed configuration: the staging
+# folder, and renders a caller marks with SBOX_FILE_TRACK=0.
+_sbox_file_tracked() {
+  [[ "${SBOX_FILE_TRACK:-1}" != 0 ]] || return 1
+  case "$1" in
+    "${SBOX_PENDING:-/etc/sbox-pack/pending}"/*) return 1 ;;
+  esac
+  return 0
+}
+
+# The recorded checksum of a file, or failure when sbox-pack never installed it.
+_sbox_file_recorded() {
+  [[ -f "${SBOX_FILES_DB}" ]] || return 1
+  awk -v p="$1" '$2 == p { print $1; found = 1 } END { exit !found }' "${SBOX_FILES_DB}"
+}
+
+# Record the checksum of a file sbox-pack just installed.
+sbox_file_record() {
+  local f=$1 sum tmp
+  _sbox_file_tracked "${f}" || return 0
+  sbox_dry_run && return 0
+  [[ -f "${f}" ]] || return 0
+  sum=$(sha256sum -- "${f}" | cut -d' ' -f1)
+  install -d -m 0755 "$(dirname "${SBOX_FILES_DB}")"
+  tmp=$(mktemp "${SBOX_FILES_DB}.XXXXXX")
+  if [[ -f "${SBOX_FILES_DB}" ]]; then
+    awk -v p="${f}" '$2 != p' "${SBOX_FILES_DB}" >"${tmp}"
   fi
-  local bak day
+  printf '%s  %s\n' "${sum}" "${f}" >>"${tmp}"
+  chmod 0644 "${tmp}"
+  mv -f -- "${tmp}" "${SBOX_FILES_DB}"
+}
+
+# Forget a file (it was removed, or handed back to its Debian package).
+sbox_file_forget() {
+  local f=$1 tmp
+  [[ -f "${SBOX_FILES_DB}" ]] || return 0
+  sbox_dry_run && return 0
+  tmp=$(mktemp "${SBOX_FILES_DB}.XXXXXX")
+  awk -v p="${f}" '$2 != p' "${SBOX_FILES_DB}" >"${tmp}"
+  chmod 0644 "${tmp}"
+  mv -f -- "${tmp}" "${SBOX_FILES_DB}"
+}
+
+# Call before replacing a file: copies a hand-edited version to ~/backup.
+sbox_keep_edits() {
+  local f=$1 rec cur user="" home=/root group=root day dest
+  [[ -f "${f}" ]] || return 0
+  _sbox_file_tracked "${f}" || return 0
+  rec=$(_sbox_file_recorded "${f}") || return 0
+  cur=$(sha256sum -- "${f}" | cut -d' ' -f1)
+  [[ "${cur}" != "${rec}" ]] || return 0
+  if user=$(master_user 2>/dev/null) && [[ -n "${user}" ]] && home=$(getent passwd "${user}" | cut -d: -f6) && [[ -d "${home}" ]]; then
+    group=$(id -gn "${user}")
+  else
+    user=root home=/root group=root
+  fi
   day=$(date +%Y-%m-%d)
-  bak="${f}.bak-${day}"
-  if [[ -e "${bak}" || -L "${bak}" ]]; then
-    log "Keeping the existing backup ${bak}."
-    return 0
-  fi
+  local d="${SBOX_EDITS_DIR:-${home}/backup}"
+  dest="${d}/${day}${f}"
+  [[ ! -e "${dest}" ]] || dest="${dest}.$(date +%H%M%S)"
   if sbox_dry_run; then
-    log "Would back up ${f} to ${bak}."
+    log "Would copy your edited ${f} to ${dest} before replacing it."
     return 0
   fi
-  cp -a -- "${f}" "${bak}"
-  log "Backed up ${f} to ${bak}."
+  # The backup tree belongs to the master user and only they can read it:
+  # a config file may hold something private.
+  [[ ! -L "${d}" ]] || die "refusing ${d}: it is a symlink"
+  local sub="${d}/${day}" part parts=()
+  install -d -m 0700 -o "${user}" -g "${group}" "${d}" "${sub}"
+  IFS=/ read -ra parts <<<"$(dirname -- "${f#/}")"
+  for part in "${parts[@]}"; do
+    [[ -n "${part}" && "${part}" != . ]] || continue
+    sub="${sub}/${part}"
+    install -d -m 0700 -o "${user}" -g "${group}" "${sub}"
+  done
+  install -m 0600 -o "${user}" -g "${group}" "${f}" "${dest}"
+  warn "You had changed ${f}. sbox-pack replaces it with its version; yours is saved as ${dest}. Compare: diff -u ${dest} ${f}"
+}
+
+# Hand a file back to its Debian package: the package's own version is
+# installed again (dpkg restores a missing conffile with --force-confmiss;
+# other package files come back with --reinstall anyway).
+sbox_restore_debian_file() {
+  local f=$1 pkg=$2
+  sbox_keep_edits "${f}"
+  sbox_run rm -f -- "${f}"
+  sbox_file_forget "${f}"
+  sbox_run env DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y \
+    -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" -o Dpkg::Options::=--force-confmiss "${pkg}"
+  log "Debian's ${f} is back (package ${pkg})."
 }
 
 # Install a whole file from the repo. Callers pass a template path. This
@@ -404,14 +487,16 @@ sbox_install_file() {
   [[ -f "${src}" ]] || die "template not found: ${src}"
   if [[ -f "${dest}" ]] && cmp -s "${src}" "${dest}"; then
     log "Unchanged: ${dest}"
+    _sbox_file_recorded "${dest}" >/dev/null || sbox_file_record "${dest}"
     return 0
   fi
-  backup_file "${dest}"
+  sbox_keep_edits "${dest}"
   if sbox_dry_run; then
     log "Would install ${src} to ${dest}."
     return 0
   fi
   install -D -m "${mode}" -o root -g root "${src}" "${dest}"
+  sbox_file_record "${dest}"
   log "Installed ${dest}."
 }
 
@@ -1269,7 +1354,6 @@ sbox_install_keyring() {
     rm -rf "${work}"
     return 0
   fi
-  backup_file "${dest}"
   install -m 0644 -o root -g root "${work}/key.gpg" "${dest}"
   rm -rf "${work}"
   log "Installed ${dest}."
@@ -1327,7 +1411,6 @@ sbox_compose_profiles_add() {
   if [[ ! -f "${file}" ]] && [[ -z "${SBOX_COMPOSE_ENV:-}" ]]; then
     die "Compose env file does not exist yet: ${file}. Install the docker app first."
   fi
-  backup_file "${file}"
   sbox_conf_set COMPOSE_PROFILES "${joined}" "${file}"
   log "Added ${app} to COMPOSE_PROFILES."
 }
@@ -1355,7 +1438,6 @@ sbox_compose_profiles_remove() {
       printf '%s' "${next[*]}"
     )
   fi
-  backup_file "${file}"
   sbox_conf_set COMPOSE_PROFILES "${joined}" "${file}"
   log "Removed ${app} from COMPOSE_PROFILES."
 }
@@ -1575,7 +1657,7 @@ sbox_systemctl() {
 }
 
 # Render a template: every @KEY@ becomes its value, then the result is
-# installed like a shipped file (backup of the old one, mode, root:root). A
+# installed like a shipped file (hand edits to ~/backup, mode, root:root). A
 # value may not contain a newline or "@", and a placeholder without a value
 # is an error, so a half-rendered file never reaches the system.
 sbox_render_template() {
@@ -1705,7 +1787,7 @@ sbox_ssh_apply_pending() {
   fi
 
   if [[ -f "${target}" ]]; then
-    backup_file "${target}"
+    sbox_keep_edits "${target}"
     cp -p -- "${target}" "${prev}"
   else
     rm -f -- "${prev}"
@@ -1788,6 +1870,7 @@ Choose Keep only if that login worked. Undo, or no answer within ${SBOX_SSH_REVE
     sbox_conf_set SBOX_SSH_PORT "${port}"
     log "Kept the SSH settings. Log in with: ssh -p ${port} ${master}@${ip:-<host>}"
     SBOX_SSH_RESULT=kept
+    sbox_file_record "${target}"
   else
     systemctl stop "${SBOX_SSH_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
     systemctl start "${SBOX_SSH_REVERT_UNIT}.service" || true
@@ -2258,7 +2341,7 @@ sbox_firewall_refresh() {
   # Keep the current file for the revert. Loading it again is only safe
   # when it is ours: Debian's default starts with "flush ruleset".
   local prev="${SBOX_PENDING}/nftables.conf.previous" reload_prev restore was_enabled=1
-  backup_file "${SBOX_NFT_CONF}"
+  sbox_keep_edits "${SBOX_NFT_CONF}"
   if [[ -f "${SBOX_NFT_CONF}" ]]; then
     cp -p -- "${SBOX_NFT_CONF}" "${prev}"
     restore="install -m 0644 -o root -g root '${prev}' '${SBOX_NFT_CONF}'"
@@ -2329,6 +2412,7 @@ Choose Keep only if that worked. Undo, or no answer within ${SBOX_FW_REVERT_SECO
     rm -f -- "${staged}" "${prev}"
     log "Firewall rules loaded: open $(sbox_firewall_ports | paste -sd' ' -)."
     SBOX_FW_RESULT=kept
+    sbox_file_record "${SBOX_NFT_CONF}"
   else
     systemctl stop "${SBOX_FW_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
     systemctl start "${SBOX_FW_REVERT_UNIT}.service" || true

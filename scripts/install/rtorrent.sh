@@ -62,9 +62,9 @@ done
 # file exists yet: they are the user's from the first start on.
 work=$(mktemp -d)
 trap 'rm -rf -- "${work}"' EXIT
-sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/rtorrent.rc" "${work}/rtorrent.rc" 0644 \
+SBOX_FILE_TRACK=0 sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/rtorrent.rc" "${work}/rtorrent.rc" 0644 \
   "HOME=${home}" "PIECES_MEM=${pieces}"
-sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/user-config.php" "${work}/config.php" 0644 \
+SBOX_FILE_TRACK=0 sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/user-config.php" "${work}/config.php" 0644 \
   "HOME=${home}" "MASTER=${user}"
 sbox_master_seed "${work}/rtorrent.rc" "${dir}/rtorrent/data/rtorrent/.rtorrent.rc"
 sbox_master_seed "${work}/config.php" "${dir}/rtorrent/data/rutorrent/conf/users/${user}/config.php"

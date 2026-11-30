@@ -3,8 +3,8 @@
 #
 # install-stage2.sh runs this before the master user and the checklist. It is
 # safe to run again: package installs are no-ops when already present, and
-# shipped files are replaced only when their contents differ (the previous
-# file is kept as <file>.bak-YYYY-MM-DD).
+# shipped files are replaced only when their contents differ (no .bak copies;
+# a copy edited by hand goes to the master user's ~/backup first).
 #
 # Usage: bootstrap.sh [--dry-run] [--only base-tools|sources|unattended-upgrades]
 #

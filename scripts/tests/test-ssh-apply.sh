@@ -71,7 +71,7 @@ scenario() {
   printf '%s\n' 'SBOX_MASTER=seed' >"${dir}/sbox.conf"
   printf '%s\n' 'Port 2222' 'AllowUsers seed' 'PermitRootLogin no' >"${dir}/pending/sshd-10-sbox.conf"
   # shellcheck disable=SC2016 # the inner bash expands these
-  env -i PATH="${bin}:/usr/bin:/bin" HOME="${dir}" STUB_LOG="${dir}/log" STUB_DIR="${dir}" \
+  env -i PATH="${bin}:/usr/bin:/bin" HOME="${dir}" STUB_LOG="${dir}/log" STUB_DIR="${dir}" SBOX_FILES_DB="${dir}/files.sha256" SBOX_EDITS_DIR="${dir}/backup" \
     SBOX_ROOT="${ROOT}" SBOX_CONF="${dir}/sbox.conf" SBOX_LOG="${dir}/install.log" \
     SBOX_PENDING="${dir}/pending" SBOX_SSHD_DROPIN="${dir}/ssh/10-sbox.conf" \
     SBOX_STATE="${dir}/state" SBOX_MARKERS="${dir}/markers" "$@" \

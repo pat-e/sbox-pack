@@ -183,7 +183,7 @@ ok "bootstrap: base tools, eza and PowerShell sources trusted, unattended-upgrad
 [ -x /usr/local/sbin/sbox-alert ] || fail "sbox-alert is not installed"
 [ -f /etc/systemd/system/sbox-health.timer ] && [ -f /etc/systemd/system/sbox-health.service ] || fail "health units missing"
 grep -q -- '-M exec /usr/local/sbin/sbox-alert' /etc/smartd.conf || fail "smartd.conf not installed"
-ls /etc/smartd.conf.bak-* >/dev/null 2>&1 || fail "Debian's smartd.conf was not backed up"
+grep -q '^#DEVICESCAN -d removable -n standby -m root' /etc/smartd.conf || fail "smartd.conf lacks Debian's line, commented"
 [ ! -e /etc/mdadm/mdadm.conf.d/sbox.conf ] || fail "mdadm config written without RAID arrays"
 staged=/etc/sbox-pack/pending/sshd-10-sbox.conf
 [ -f "$staged" ] || fail "the sshd drop-in was not staged"
@@ -397,7 +397,7 @@ getent group ftponly >/dev/null || fail "group ftponly is missing"
 for want in local_umask=007 chroot_local_user=YES force_local_logins_ssl=YES force_local_data_ssl=YES pasv_min_port=40000 pasv_max_port=40100 anonymous_enable=NO "rsa_cert_file=/etc/nginx/ssl/$host/fullchain.pem"; do
   grep -qx "$want" /etc/vsftpd.conf || fail "vsftpd.conf lacks $want"
 done
-ls /etc/vsftpd.conf.bak-* >/dev/null 2>&1 || fail "Debian's vsftpd.conf was not backed up"
+grep -qx '#ssl_enable=NO' /etc/vsftpd.conf && grep -qx 'ssl_enable=YES' /etc/vsftpd.conf || fail "vsftpd.conf lacks Debian's settings, commented"
 mkdir -p /var/run/vsftpd/empty
 vsftpd /etc/vsftpd.conf >/tmp/vsftpd.out 2>&1 &
 vs_pid=$!
@@ -504,8 +504,8 @@ ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client
 [ -f /var/lib/sbox-pack/installed/cli-tools ] || fail "cli-tools is not marked installed"
 for exe in glances btop htop eza pwsh sensors; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
 if dpkg-query -W -f '${Status}' python3-docker 2>/dev/null | grep -q 'ok installed'; then fail "python3-docker was installed with glances"; fi
-ls /etc/glances/glances.conf.bak-* >/dev/null 2>&1 || fail "Debian's glances.conf was not backed up"
-grep -A3 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' || fail "glances containers plugin is not off"
+grep -B1 -x 'disable=True' /etc/glances/glances.conf | grep -qx '#disable=False' || fail "glances.conf lacks Debian's line, commented"
+grep -A6 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' || fail "glances containers plugin is not off"
 timeout 60 glances -C /etc/glances/glances.conf --stdout load --stop-after 1 >/tmp/gl.out 2>&1 || { cat /tmp/gl.out; fail "glances does not run with the config"; }
 pwsh -NoProfile -Command '$PSVersionTable.PSVersion.Major' | grep -Eq '^[0-9]+$' || fail "pwsh does not run"
 ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, eza, pwsh, sensors"
@@ -516,7 +516,7 @@ latest_rc=$(curl -fsSL https://api.github.com/repos/rclone/rclone/releases/lates
 rclone version | head -n 1 | grep -qx "rclone ${latest_rc}" || fail "rclone is $(rclone version | head -n 1), newest is ${latest_rc}"
 grep -q "rclone-${latest_rc}-linux-amd64.deb: sha256:.* matches GitHub's digest" /tmp/err || fail "no digest check for rclone in the install log"
 command -v fusermount3 >/dev/null || fail "fuse3 is missing (rclone mount)"
-grep -qx 'user_allow_other' /etc/fuse.conf && ls /etc/fuse.conf.bak-* >/dev/null 2>&1 || fail "/etc/fuse.conf: user_allow_other on, Debian's copy kept"
+grep -B1 -x 'user_allow_other' /etc/fuse.conf | grep -qx '#user_allow_other' || fail "/etc/fuse.conf: user_allow_other on, Debian's line kept above it"
 sbox update rclone --check >/tmp/rcu.out 2>&1 && grep -Eq "^rclone +installed ${latest_rc} +newest ${latest_rc}" /tmp/rcu.out || { cat /tmp/rcu.out; fail "sbox update rclone --check"; }
 sbox update rclone >/tmp/rcu.out 2>&1 && grep -q "is current" /tmp/rcu.out || { cat /tmp/rcu.out; fail "sbox update rclone (nothing to do)"; }
 ok "rclone: newest release ${latest_rc} from GitHub (digest checked), fuse3 with user_allow_other, sbox update rclone"
@@ -611,6 +611,22 @@ PATH=/tmp/stubbin:$PATH sbox remove rtorrent >/tmp/rt2.out 2>&1 || { cat /tmp/rt
 grep -q 'compose stop rtorrent' /tmp/docker.log || fail "remove: container not stopped"
 rm -rf /tmp/stubbin /tmp/docker.log /tmp/ht.bak
 ok "rtorrent (container): compose service with public 61963, seeds with the home paths, 0600 copies of the login that follow it, nginx files, 401, remove"
+
+# No .bak copies anywhere; a hand edit is copied to ~/backup/<date>/<path>
+# before sbox-pack replaces the file, with a notice.
+if find /etc /home/seed -name '*.bak-20*' 2>/dev/null | grep -q .; then fail "a .bak copy exists: $(find /etc /home/seed -name '*.bak-20*' | head -n 3)"; fi
+grep -q '  /etc/vsftpd.conf$' /var/lib/sbox-pack/files.sha256 || fail "vsftpd.conf is not recorded in files.sha256"
+printf '%s\n' '# my own edit' >>/etc/vsftpd.conf
+# The app script alone: a full `sbox install --reinstall` would ask base's questions again.
+bash /opt/sbox-pack/scripts/install/vsftpd.sh >/tmp/edit.out 2>&1 || { tail -n 20 /tmp/edit.out; fail "reinstall vsftpd"; }
+saved=/home/seed/backup/$(date +%Y-%m-%d)/etc/vsftpd.conf
+[ -f "$saved" ] && grep -q '^# my own edit$' "$saved" || fail "the edited vsftpd.conf was not saved to ~/backup: $(ls -R /home/seed/backup 2>&1 | head)"
+[ "$(stat -c '%a %U' "$saved")" = "600 seed" ] && [ "$(stat -c '%a %U' /home/seed/backup)" = "700 seed" ] || fail "~/backup permissions: $(stat -c '%a %U %n' /home/seed/backup "$saved")"
+if grep -q '^# my own edit$' /etc/vsftpd.conf; then fail "vsftpd.conf was not replaced"; fi
+grep -q "You had changed /etc/vsftpd.conf" /tmp/edit.out && grep -q "diff -u $saved /etc/vsftpd.conf" /tmp/edit.out || { cat /tmp/edit.out; fail "no notice about the saved edit"; }
+bash /opt/sbox-pack/scripts/install/vsftpd.sh >/tmp/edit2.out 2>&1
+if grep -q "You had changed" /tmp/edit2.out; then fail "an unchanged file was reported as edited"; fi
+ok "edits: no .bak files; a hand-edited vsftpd.conf is saved to ~/backup/<date>/etc/ (0600, ~/backup 0700) with a notice, then replaced"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
