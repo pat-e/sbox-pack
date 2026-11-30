@@ -31,8 +31,8 @@ set -Eeuo pipefail
 
 # release.sh substitutes these two lines in the release commit only. main
 # keeps the placeholders, and while they remain only --local will run.
-SBOX_REF_PINNED="__SBOX_REF__"
-SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
+SBOX_REF_PINNED="v0.1.0-rc.5"
+SBOX_SUMS_PINNED="f50c70ea62115221165338785a7562d58d66dd66cb2a28aca225a270d822e6e9"
 SBOX_REPO="pat-e/sbox-pack"
 
 # Downloaded from the pinned tag and checked against its SHA256SUMS before
