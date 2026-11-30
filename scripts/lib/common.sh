@@ -1912,6 +1912,29 @@ _sbox_bcrypt() {
   printf '%s\n' "${_pwb}" | htpasswd -niB -C 10 "$(master_user)" | cut -d: -f2- | head -n 1
 }
 
+# qBittorrent's default save path: ~/torrents/qbittorrent as a full path
+# (the folder is mounted at the same path; qBittorrent does not expand "~").
+# Only replaces the image's defaults or a "~" path, never the user's choice.
+# The container rewrites its file when it stops, so it is stopped first, and
+# only when a change is due. sbox_app_login does it in its own stop window.
+sbox_qbt_save_path() {
+  local conf
+  conf="$(sbox_docker_dir)/qbittorrent/qBittorrent/qBittorrent.conf"
+  [[ -f "${conf}" ]] || return 0
+  if ! _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent" --check; then
+    log "qBittorrent's save path is already set; kept."
+    return 0
+  fi
+  if sbox_dry_run; then
+    log "Would set qBittorrent's default save path to $(sbox_master_home)/torrents/qbittorrent."
+    return 0
+  fi
+  sbox_compose stop qbittorrent
+  _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent"
+  sbox_compose start qbittorrent
+  log "qBittorrent's default save path is $(sbox_master_home)/torrents/qbittorrent."
+}
+
 # sbox_app_login <app> [fresh]: set that app's own login to the master user.
 # fresh: right after the first start (FileBrowser then deletes its admin
 # with the random password).
@@ -1933,6 +1956,7 @@ sbox_app_login() {
       _sbox_wait_file "${conf}" 120 || die "qBittorrent did not create ${conf}."
       sbox_compose stop qbittorrent
       printf '%s\n' "${pw}" | _sbox_applogin qbittorrent-conf "${conf}" "${user}"
+      _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent"
       sbox_compose start qbittorrent
       ;;
     syncthing)

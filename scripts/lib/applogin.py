@@ -9,6 +9,11 @@ on stdin, never as an argument (arguments are visible in the process list).
 Subcommands (the containers that read these files are stopped meanwhile):
   qbittorrent-conf CONF USER          the WebUI user and PBKDF2 password hash
                                       in qBittorrent.conf (stdin: password)
+  qbittorrent-savepath CONF PATH [--check]
+                                      default save path PATH (incomplete:
+                                      PATH/incomplete) unless the user set
+                                      other paths; --check: exit 0 when a
+                                      change is due, 3 when not
   syncthing-conf CONFIG_XML USER      <gui><user>/<password> (stdin: bcrypt)
   filebrowser-users IN OUT USER       the master's entry for `filebrowser users
                                       import --overwrite` (stdin: bcrypt)
@@ -18,7 +23,7 @@ Subcommands (the containers that read these files are stopped meanwhile):
   jellyfin-wizard BASE USER           Jellyfin's first-start wizard with USER
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
-Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (jellyfin-wizard).
+Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
@@ -105,6 +110,60 @@ def qbittorrent_conf(text: str, user: str, value: str) -> str:
     if not placed:
         out.extend(["", target, *ours])
     return "\n".join(out) + "\n"
+
+
+# qBittorrent's save paths that are not a choice of the user: the image's
+# defaults (no such mount here) and anything with "~" (qBittorrent does not
+# expand it: "~/x" becomes /config/Downloads/~/x).
+QBT_DEFAULT_PATHS = {"", "/downloads", "/downloads/incomplete", "/downloads/temp",
+                     "/config/Downloads", "/config/Downloads/temp", "/config/Downloads/incomplete"}
+
+
+def qbt_path_is_default(value: str) -> bool:
+    return value.rstrip("/") in QBT_DEFAULT_PATHS or "~" in value
+
+
+def qbittorrent_save_path(text: str, path: str) -> tuple[str, bool]:
+    """Default save path PATH and incomplete path PATH/incomplete, unless the
+    user chose other paths. After qBittorrent 5's first start the keys are
+    [BitTorrent] Session\\DefaultSavePath / Session\\TempPath; before it,
+    [Preferences] Downloads\\SavePath / Downloads\\TempPath."""
+    lines = text.splitlines()
+    migrated = any(line.strip() == "[BitTorrent]" for line in lines) or not any(
+        line.strip() == "[Preferences]" for line in lines)
+    section = "[BitTorrent]" if migrated else "[Preferences]"
+    prefix = "Session\\" if migrated else "Downloads\\"
+    wanted = {f"{prefix}{'DefaultSavePath' if migrated else 'SavePath'}": path, f"{prefix}TempPath": f"{path}/incomplete"}
+    current: dict[str, str] = {}
+    sec = None
+    for line in lines:
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            sec = st
+        elif sec == section and "=" in st:
+            k, v = st.split("=", 1)
+            current[k] = v
+    todo = {k: v for k, v in wanted.items() if qbt_path_is_default(current.get(k, "")) and current.get(k) != v}
+    if not todo:
+        return text, False
+    out: list[str] = []
+    sec = None
+    placed = False
+    for line in lines:
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            sec = st
+            out.append(line)
+            if sec == section and not placed:
+                out.extend(f"{k}={v}" for k, v in todo.items())
+                placed = True
+            continue
+        if sec == section and "=" in st and st.split("=", 1)[0] in todo:
+            continue
+        out.append(line)
+    if not placed:
+        out.extend(["", section, *(f"{k}={v}" for k, v in todo.items())])
+    return "\n".join(out) + "\n", True
 
 
 def syncthing_conf(text: str, user: str, bcrypt: str) -> str:
@@ -196,6 +255,14 @@ def main(argv: list[str]) -> int:
         conf = Path(args[0])
         text = conf.read_text(encoding="utf-8") if conf.exists() else ""
         write_atomic(conf, qbittorrent_conf(text, args[1], qbt_hash(secret_from_stdin())))
+    elif cmd == "qbittorrent-savepath" and len(args) in (2, 3) and args[2:] in ([], ["--check"]):
+        conf = Path(args[0])
+        text = conf.read_text(encoding="utf-8") if conf.exists() else ""
+        new_text, changed = qbittorrent_save_path(text, args[1])
+        if args[2:] == ["--check"]:
+            return 0 if changed else 3
+        if changed:
+            write_atomic(conf, new_text)
     elif cmd == "syncthing-conf" and len(args) == 2:
         conf = Path(args[0])
         write_atomic(conf, syncthing_conf(conf.read_text(encoding="utf-8"), args[1], secret_from_stdin()))

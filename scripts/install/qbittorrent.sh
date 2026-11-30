@@ -38,4 +38,4 @@ sbox_docker_app_install qbittorrent \
   "${home}/torrents/qbittorrent"
 sbox_app_login qbittorrent fresh
 sbox_note "qbittorrent app done: https://$(sbox_web_host)/qbittorrent/"
-sbox_note "Set the default save path to ~/torrents/qbittorrent (Options > Downloads)."
+sbox_note "Downloads go to ${home}/torrents/qbittorrent (the default save path; in qBittorrent always give full paths, it does not understand ~)."
