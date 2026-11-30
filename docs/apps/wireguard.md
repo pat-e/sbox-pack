@@ -25,12 +25,16 @@ can keep its config. The exit is IPv4-only.
 | `/etc/sbox-pack/wireguard/peers/<name>.peer`, `.psk` | 0600 root | a peer's public key and address; its preshared key |
 | `/etc/sbox-pack/wireguard/<name>.conf` | 0600 root | the peer's client config (holds the peer's private key) |
 | `/etc/sbox-pack/wireguard/<name>.vpn-client.env` | 0600 root | the same as environment variables for a VPN client container with a custom WireGuard provider (`VPN_SERVICE_PROVIDER=custom`, `WIREGUARD_*`) |
+| `~/.wireguard/<name>.conf`, `<name>.vpn-client.env` | 0600 master (dir 0700) | the master user's own copies of the two files above, as Swizzin keeps them (never the server key) |
 | `/etc/sbox-pack/nftables.d/wireguard.nft` | 0644 | forward chain and NAT, part of the firewall's `table inet sbox` |
 | `/etc/sysctl.d/90-sbox-forward.conf` | 0644 | `net.ipv4.ip_forward = 1` |
 
-No key is ever printed or passed as a command argument. Copy a client config
-off the server with `sudo cat`, or show it as a QR code with
-`sudo sbox wg peer show <name> --qr`.
+No key is ever printed or passed as a command argument. Your own copies in
+`~/.wireguard/` need no sudo: copy a client config off the server (scp, SFTP),
+or show it as a QR code with `qrencode -t ansiutf8 < ~/.wireguard/<name>.conf`
+(or `sudo sbox wg peer show <name> --qr`). The copies are written as the master
+user; `peer add`/`remove` keep them in step, `sudo sbox wg peer sync` re-creates
+them. The server's private key stays in `/etc/wireguard` (root only).
 
 ## Forwarding and NAT
 
@@ -58,7 +62,8 @@ the chain above decides. `sudo sbox wg --status` warns if the policy is DROP.
 sudo sbox wg peer add <name> [--dns IP]   # next free address, new keys + preshared key
 sudo sbox wg peer list                    # address, last handshake, transfer
 sudo sbox wg peer show <name> [--qr]      # file paths; --qr prints the client config as a QR code
-sudo sbox wg peer remove <name>
+sudo sbox wg peer remove <name>           # also its copies in ~/.wireguard
+sudo sbox wg peer sync                    # re-create the copies in ~/.wireguard
 sudo sbox wg --status                     # interface, peers, forwarding, NAT, Docker
 ```
 

@@ -568,7 +568,20 @@ sbox wg peer remove phone >/dev/null 2>&1 && [ ! -e /etc/sbox-pack/wireguard/pho
 if grep -q 'Name = phone' "$wgc"; then fail "the removed peer is still in wg1000.conf"; fi
 if sbox wg peer add 'Bad Name' >/dev/null 2>&1; then fail "peer add took a bad name"; fi
 sbox wg --status >/tmp/wg3 2>&1 && grep -q 'forward chain loaded' /tmp/wg3 || { cat /tmp/wg3; fail "sbox wg --status"; }
-ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client config + VPN client env, no key in logs, peer add/list/show/remove, --status"
+# The master's own copies in ~/.wireguard (as Swizzin keeps them), never the server key.
+uw=/home/seed/.wireguard
+[ "$(stat -c '%a %U' $uw $uw/seed.conf $uw/seed.vpn-client.env | sort -u | paste -sd,)" = "600 seed,700 seed" ] || fail "~/.wireguard modes: $(stat -c '%a %U %n' $uw $uw/* 2>&1)"
+cmp -s $uw/seed.conf /etc/sbox-pack/wireguard/seed.conf || fail "~/.wireguard/seed.conf differs from the root copy"
+if grep -rqF -- "$(cat /etc/wireguard/wg1000.key)" $uw; then fail "the server key is in ~/.wireguard"; fi
+su seed -s /bin/sh -c "qrencode -t ansiutf8 < $uw/seed.conf" >/dev/null || fail "seed cannot make a QR code from its copy"
+sbox wg peer add tablet >/dev/null 2>&1 && [ -f $uw/tablet.conf ] || fail "peer add made no copy in ~/.wireguard"
+sbox wg peer remove tablet >/dev/null 2>&1 && [ ! -e $uw/tablet.conf ] || fail "peer remove left the copy"
+rm -f $uw/seed.conf && sbox wg peer sync >/dev/null 2>&1 && cmp -s $uw/seed.conf /etc/sbox-pack/wireguard/seed.conf || fail "sbox wg peer sync"
+ln -s /etc/shadow $uw/evil.conf && cp /etc/sbox-pack/wireguard/seed.conf /etc/sbox-pack/wireguard/evil.conf && printf 'PUBLIC_KEY=x\nADDRESS=10.100.0.99\n' >/etc/sbox-pack/wireguard/peers/evil.peer
+sbox wg peer sync >/dev/null 2>&1
+[ ! -L $uw/evil.conf ] && ! grep -q PrivateKey /etc/shadow || fail "a planted link in ~/.wireguard made root write elsewhere"
+rm -f $uw/evil.conf /etc/sbox-pack/wireguard/evil.conf /etc/sbox-pack/wireguard/peers/evil.peer
+ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client config + VPN client env, no key in logs, peer add/list/show/remove, --status; master's copies in ~/.wireguard (0600/0700, no server key, sync, link-safe)"
 
 # cli-tools app: the five tools, glances without its recommends (no
 # python3-docker), Debian's glances.conf kept, containers plugin off.

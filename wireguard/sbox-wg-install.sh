@@ -28,12 +28,15 @@
 # peer add <name> [--dns IP]    next free address, new keys and a preshared
 #                               key; writes the peer's client config and a
 #                               VPN client env file, both 0600 root, in
-#                               /etc/sbox-pack/wireguard/
+#                               /etc/sbox-pack/wireguard/, and the master
+#                               user's own copies in ~/.wireguard/
 # peer list                     peers, addresses, last handshake, transfer
 # peer show <name> [--qr]       where the peer's files are; --qr shows the
 #                               client config as a QR code (it holds the
 #                               peer's private key)
-# peer remove <name>            the peer and its files
+# peer remove <name>            the peer and its files (copies included)
+# peer sync                     re-create the master's copies in ~/.wireguard
+#                               of every peer's client files
 # --status                      interface, peers, forwarding, NAT, Docker
 #
 # Key material is never printed and never passed as a command argument.
@@ -368,6 +371,56 @@ wg_endpoint_ip() {
   fi
 }
 
+# The master user's own copies of the client files (maintainer's wish,
+# 2026-11-30, as Swizzin keeps them): ~/.wireguard/<peer>.conf and
+# <peer>.vpn-client.env, 0600 in a 0700 directory, owned by the master, so
+# `qrencode -t ansiutf8 < ~/.wireguard/<peer>.conf` or copying a config off
+# the server needs no sudo. Unlike Swizzin, the server's private key never
+# goes there: it stays in /etc/wireguard (root). The root copies in
+# /etc/sbox-pack/wireguard stay the source. Written as the master user, so a
+# link planted in the home cannot make root write anywhere else.
+wg_user_dir() {
+  printf '%s/.wireguard\n' "$(sbox_master_home)"
+}
+
+wg_user_copy() {
+  local name=$1 user dir f
+  user=$(master_user)
+  dir=$(wg_user_dir)
+  for f in "${name}.conf" "${name}.vpn-client.env"; do
+    [[ -f "${WG_STATE}/${f}" ]] || continue
+    # shellcheck disable=SC2016 # expanded by the inner sh, as the master user
+    runuser -u "${user}" -- sh -c '
+      set -eu
+      umask 077
+      mkdir -p "$1"
+      chmod 0700 "$1"
+      cat >"$1/.$2.tmp"
+      mv -f "$1/.$2.tmp" "$1/$2"
+    ' sh "${dir}" "${f}" <"${WG_STATE}/${f}"
+  done
+}
+
+wg_user_uncopy() {
+  local name=$1
+  runuser -u "$(master_user)" -- rm -f -- "$(wg_user_dir)/${name}.conf" "$(wg_user_dir)/${name}.vpn-client.env"
+}
+
+peer_sync() {
+  local name n=0
+  if sbox_dry_run; then
+    log "Would copy every peer's client files to $(wg_user_dir)."
+    return 0
+  fi
+  while IFS= read -r name; do
+    if [[ -f "${WG_STATE}/${name}.conf" ]]; then
+      wg_user_copy "${name}"
+      n=$((n + 1))
+    fi
+  done < <(wg_peer_names)
+  log "Copied the client files of ${n} peer(s) to $(wg_user_dir) (imported peers have none on this server)."
+}
+
 peer_add() {
   local name=$1 dns=$2 addr ckey pub psk conf env ep_ip
   wg_name_ok "${name}" || usage_error "a peer name is 1-32 of a-z, 0-9, - and _, not ${name}"
@@ -420,10 +473,11 @@ peer_add() {
       "WIREGUARD_ADDRESSES=${addr}/32"
   } | wg_write_secret "${env}"
   rm -f -- "${ckey}"
+  wg_user_copy "${name}"
 
   wg_render_conf
   wg_apply_live
-  sbox_note "Peer ${name}: ${addr}. Client config: ${conf}. VPN client env: ${env} (both 0600 root; they hold the peer's private key)."
+  sbox_note "Peer ${name}: ${addr}. Client config: ~/.wireguard/${name}.conf, VPN client env: ~/.wireguard/${name}.vpn-client.env (yours, 0600; they hold the peer's private key). QR code: qrencode -t ansiutf8 < ~/.wireguard/${name}.conf"
   log "The VPN client env file is (private and preshared key not shown):"
   grep -v -e '^WIREGUARD_PRIVATE_KEY=' -e '^WIREGUARD_PRESHARED_KEY=' -e '^#' "${env}" | sed 's/^/  /' >&2
   log "  WIREGUARD_PRIVATE_KEY=... and WIREGUARD_PRESHARED_KEY=... : see ${env}"
@@ -440,6 +494,7 @@ peer_remove() {
   for f in "${WG_PEERS}/${name}.peer" "${WG_PEERS}/${name}.psk" "${WG_STATE}/${name}.conf" "${WG_STATE}/${name}.vpn-client.env"; do
     rm -f -- "${f}"
   done
+  wg_user_uncopy "${name}"
   wg_render_conf
   wg_apply_live
   log "Peer ${name} removed."
@@ -482,7 +537,7 @@ peer_show() {
   conf="${WG_STATE}/${name}.conf"
   printf 'peer %s: address %s, public key %s\n' "${name}" "$(wg_peer_get "${name}" ADDRESS)" "$(wg_peer_get "${name}" PUBLIC_KEY)"
   if [[ -f "${conf}" ]]; then
-    printf 'client config:  %s\nVPN client env: %s\n' "${conf}" "${WG_STATE}/${name}.vpn-client.env"
+    printf 'client config:  %s\nVPN client env: %s\nyour copies:    %s/%s.conf, .vpn-client.env\n' "${conf}" "${WG_STATE}/${name}.vpn-client.env" "$(wg_user_dir)" "${name}"
     if ((qr)); then
       warn "The QR code holds the peer's private key. Do not show it to anyone else."
       qrencode -t ansiutf8 <"${conf}"
@@ -707,7 +762,11 @@ main() {
           [[ "${2:-}" != --dry-run ]] || export SBOX_DRY_RUN=1
           peer_remove "$1"
           ;;
-        *) usage_error "usage: sbox wg peer add|list|show|remove ..." ;;
+        sync)
+          [[ "${1:-}" != --dry-run ]] || export SBOX_DRY_RUN=1
+          peer_sync
+          ;;
+        *) usage_error "usage: sbox wg peer add|list|show|remove|sync ..." ;;
       esac
       ;;
     --status | status)

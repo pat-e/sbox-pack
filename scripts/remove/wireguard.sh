@@ -39,6 +39,17 @@ sbox_systemctl disable --now wg-quick@wg1000.service
 sbox_run rm -f -- "${SBOX_NFT_FRAGMENTS}/wireguard.nft" /etc/sysctl.d/90-sbox-forward.conf
 if ((purge)); then
   sbox_run rm -f -- /etc/wireguard/wg1000.conf /etc/wireguard/wg1000.key
+  # The master's copies in ~/.wireguard of peers made here go too; other
+  # files there stay, and the directory only when it is empty.
+  if ! sbox_dry_run && [[ -d /etc/sbox-pack/wireguard ]]; then
+    user=$(master_user)
+    home=$(sbox_master_home)
+    for f in /etc/sbox-pack/wireguard/*.conf /etc/sbox-pack/wireguard/*.vpn-client.env; do
+      [[ -f "${f}" ]] || continue
+      runuser -u "${user}" -- rm -f -- "${home}/.wireguard/$(basename "${f}")"
+    done
+    runuser -u "${user}" -- rmdir -- "${home}/.wireguard" 2>/dev/null || true
+  fi
   sbox_run rm -rf -- /etc/sbox-pack/wireguard
   log "WireGuard removed with its keys and peers. Peers that still have the old config cannot connect to a new install."
 else
