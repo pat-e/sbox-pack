@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# sbox-wait-dns — run by docker.service before Docker starts (ExecStartPre in
+# /etc/systemd/system/docker.service.d/10-sbox-wait-dns.conf, from the docker
+# app).
+#
+# Docker gives every container the DNS servers that /etc/resolv.conf names
+# when the container starts, and keeps them. On a server that gets its
+# address by DHCP (dhcpcd), Docker can start at boot before the DHCPv4 lease
+# has written the IPv4 server. Then the file names no server (Docker falls
+# back to 127.0.0.1 and ::1, where nothing answers) or only the IPv6 one
+# from the router advertisement (unreachable from Docker's IPv4-only
+# networks), and every name lookup in every container fails until Docker
+# restarts. This waits until resolv.conf names an IPv4 server, for at most
+# SBOX_WAIT_DNS_SECONDS (default 60), and never fails: Docker starts either
+# way. A local resolver (127.0.0.53 of systemd-resolved, an unbound on
+# 127.0.0.1) counts as an IPv4 server.
+#
+# Usage: sbox-wait-dns [-h|--help]
+# Exit codes: 0 (always, so Docker is never held back for good), 2 usage.
+
+set -Eeuo pipefail
+
+case "${1:-}" in
+  "") ;;
+  -h | --help)
+    sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  *)
+    printf 'sbox-wait-dns: unknown argument: %s\n' "$1" >&2
+    exit 2
+    ;;
+esac
+
+file=${SBOX_RESOLV_CONF:-/etc/resolv.conf}
+secs=${SBOX_WAIT_DNS_SECONDS:-60}
+
+has_ipv4_server() {
+  awk '$1 == "nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { found = 1 } END { exit !found }' "${file}" 2>/dev/null
+}
+
+waited=0
+while ! has_ipv4_server; do
+  if ((waited >= secs)); then
+    printf 'sbox-wait-dns: no IPv4 DNS server in %s after %ss; Docker starts anyway. If containers cannot resolve names: systemctl restart docker\n' "${file}" "${secs}"
+    exit 0
+  fi
+  if ((waited == 0)); then
+    printf 'sbox-wait-dns: waiting for an IPv4 DNS server in %s (DHCP) before Docker starts\n' "${file}"
+  fi
+  sleep 1
+  waited=$((waited + 1))
+done
+if ((waited > 0)); then
+  printf 'sbox-wait-dns: %s names an IPv4 DNS server after %ss\n' "${file}" "${waited}"
+fi
+exit 0
