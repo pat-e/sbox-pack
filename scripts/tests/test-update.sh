@@ -57,6 +57,9 @@ g config user.name "update test"
 g config user.email "update-test@example.invalid"
 g config commit.gpgsign false
 g config tag.gpgSign false
+# A predates the real migrations, so the update has to run them.
+mkdir -p "${work}/held"
+mv "${repo}"/scripts/migrations/[0-9][0-9][0-9][0-9]-*.sh "${work}/held/"
 g add -A
 g commit -q -m "scratch A"
 A=v0.9.0-rc.1
@@ -68,6 +71,7 @@ cat >"${repo}/scripts/migrations/0001-update-test.sh" <<'MIG'
 set -Eeuo pipefail
 printf '%s\n' "$(cat /opt/sbox-pack/VERSION)" >>/var/lib/sbox-pack/update-test-migration.log
 MIG
+mv "${work}"/held/*.sh "${repo}/scripts/migrations/"
 g add -A
 g commit -q -m "scratch B: a migration"
 bash "${repo}/scripts/release.sh" --skip-check "${B}" >/dev/null 2>&1 || fail "release ${B}"
@@ -120,6 +124,7 @@ sbox update >/tmp/up.out 2>&1 || { tail -n 30 /tmp/up.out; fail "sbox update"; }
 [ "$(readlink /usr/local/sbin/sbox)" = /opt/sbox-pack/scripts/sbox ] || fail "sbox link"
 [ "$(cat /var/lib/sbox-pack/update-test-migration.log)" = "${B}" ] || fail "migration log: $(cat /var/lib/sbox-pack/update-test-migration.log 2>&1)"
 [ -f /var/lib/sbox-pack/migrations/0001-update-test.sh ] || fail "no migration marker"
+[ -f /var/lib/sbox-pack/migrations/0001-docker-wait-dns.sh ] || fail "the real migration 0001-docker-wait-dns.sh did not run (it is a no-op without docker)"
 (cd /opt/sbox-pack && sha256sum --quiet -c <(grep -E "  ($(find . -type f ! -name SHA256SUMS -printf '%P\n' | sed 's/[.]/[.]/g' | paste -sd'|'))$" SHA256SUMS)) || fail "the new tree does not match its SHA256SUMS"
 [ -f /opt/sbox-pack/scripts/install/base.sh ] && [ -f /opt/sbox-pack/scripts/lib/common.sh ] || fail "the new tree lacks core or base files"
 [ ! -e /opt/sbox-pack/scripts/install/sonarr.sh ] || fail "the update fetched an app that is not installed"

@@ -437,6 +437,7 @@ su seed -s /bin/bash -c 'cd ~/docker && docker compose config --quiet' || fail "
 [ "$(readlink /usr/local/sbin/sbox-compose)" = /opt/sbox-pack/scripts/sbox-compose ] || fail "sbox-compose is not linked"
 sbox-compose diff | grep -q . && fail "sbox-compose diff is not empty right after install"
 grep -qx "SBOX_HOSTNAME=$(hostname -f 2>/dev/null || hostname)" /home/seed/docker/.env || fail "~/docker/.env: SBOX_HOSTNAME is not the server's name: $(grep SBOX_HOSTNAME /home/seed/docker/.env)"
+grep -qx 'ExecStartPre=-/opt/sbox-pack/scripts/sbox-wait-dns' /etc/systemd/system/docker.service.d/10-sbox-wait-dns.conf && [ -x /opt/sbox-pack/scripts/sbox-wait-dns ] || fail "docker.service does not wait for DNS"
 ok "docker: Docker's key only, trixie source, docker-ce + plugins (no docker.io), daemon.json, seed in group docker, ~/docker 0750 with .env and a valid compose file"
 
 # vsftpd app and the FTP-only accounts. No systemd, so vsftpd is started by

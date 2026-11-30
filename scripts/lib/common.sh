@@ -1481,6 +1481,21 @@ sbox_install_keyring() {
 # or when a test points SBOX_COMPOSE_ENV at a scratch file.
 # ---------------------------------------------------------------------------
 
+# docker.service waits for an IPv4 DNS server before it starts (the drop-in
+# docker/docker.service.d-sbox.conf runs scripts/sbox-wait-dns). Installed by
+# the docker app and by migration 0001; effective at the next Docker start.
+SBOX_DOCKER_DROPIN="${SBOX_DOCKER_DROPIN:-/etc/systemd/system/docker.service.d/10-sbox-wait-dns.conf}"
+
+sbox_docker_wait_dns_install() {
+  local before=""
+  [[ -f "${SBOX_DOCKER_DROPIN}" ]] && before=$(sha256sum "${SBOX_DOCKER_DROPIN}")
+  sbox_run install -d -m 0755 "$(dirname "${SBOX_DOCKER_DROPIN}")"
+  sbox_install_file "$(sbox_root)/docker/docker.service.d-sbox.conf" "${SBOX_DOCKER_DROPIN}" 0644
+  if [[ "$(sha256sum "${SBOX_DOCKER_DROPIN}" 2>/dev/null)" != "${before}" ]] && sbox_systemd_running && ! sbox_dry_run; then
+    systemctl daemon-reload
+  fi
+}
+
 # The hostname every container gets (SBOX_HOSTNAME in ~/docker/.env,
 # maintainer's decision 2026-11-30): the server's own name as the install
 # recorded it, else hostname -f. Linux allows 64 characters for a hostname;

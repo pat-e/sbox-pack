@@ -47,7 +47,7 @@ if ((purge)); then
   for f in "${dir}/docker-compose.yml" "${dir}/.env"; do
     [[ ! -L "${f}" ]] || die "refusing to delete ${f}: it is a symlink"
   done
-  sbox_run rm -f -- /etc/docker/daemon.json /etc/apt/sources.list.d/sbox-docker.sources \
+  sbox_run rm -f -- /etc/docker/daemon.json /etc/apt/sources.list.d/sbox-docker.sources "${SBOX_DOCKER_DROPIN}" \
     /etc/apt/keyrings/docker.gpg /usr/local/sbin/sbox-compose \
     "${dir}/docker-compose.yml" "${dir}/.env"
 fi

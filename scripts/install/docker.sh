@@ -91,6 +91,8 @@ if ! cmp -s "${SBOX_ROOT}/docker/daemon.json" /etc/docker/daemon.json 2>/dev/nul
   daemon_changed=1
 fi
 sbox_install_file "${SBOX_ROOT}/docker/daemon.json" /etc/docker/daemon.json 0644
+# Before the package starts dockerd: wait for an IPv4 DNS server at boot.
+sbox_docker_wait_dns_install
 sbox_pkg_update || die "apt-get update failed after adding Docker's repository."
 pkg_install "${DOCKER_PACKAGES[@]}" || die "installing docker-ce failed."
 sbox_systemctl enable --now containerd.service docker.service
