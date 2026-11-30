@@ -615,7 +615,7 @@ dw() { curl -sk --netrc-file /root/dash.netrc -H "Host: $host" "$@"; }
 hdr=$(dw -D - -o /tmp/panel.html $D/)
 printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q '<title>sbox dashboard</title>' /tmp/panel.html || fail "/panel/ with the login: $(printf '%s' "$hdr" | head -n 1)"
 printf '%s' "$hdr" | grep -qi "^content-security-policy: default-src 'none'; script-src 'sha256-" || fail "no CSP on /panel/"
-dw $D/api/overview | python3 -c 'import json, sys; o = json.load(sys.stdin); u = [s["unit"] for s in o["services"]]; assert "vsftpd.service" in u and "rtorrent@seed.service" not in u and "wg-quick@wg1000.service" in u and o["memory"]["total"] > 0, u' || fail "overview API"
+dw $D/api/overview | python3 -c 'import json, sys; o = json.load(sys.stdin); u = [s["unit"] for s in o["services"]]; assert "vsftpd.service" in u and "rtorrent@seed.service" not in u and "wg-quick@wg1000.service" in u and o["memory"]["total"] > 0, u; assert [l["path"] for l in o["links"]] == ["/speedtest/"], o["links"]' || fail "overview API (services, app links)"
 post() { dw -s -o /tmp/post.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
 [ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://evil.example" -d '{"unit":"vsftpd.service","action":"restart"}' $D/api/action)" = 403 ] || fail "foreign Origin accepted"
 [ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"ssh.service","action":"stop"}' $D/api/action)" = 403 ] || fail "non-whitelisted unit accepted"
@@ -633,6 +633,7 @@ PATH=/tmp/stubbin:$PATH sbox install rtorrent >/tmp/rt.out 2>&1 || { tail -n 20 
 grep -q 'compose up -d rtorrent' /tmp/docker.log || fail "the container was not started: $(cat /tmp/docker.log)"
 grep -q '^  rtorrent:$' /home/seed/docker/docker-compose.yml && grep -q '"61963:61963" # public:' /home/seed/docker/docker-compose.yml || fail "compose file lacks the rtorrent service"
 grep -q '^COMPOSE_PROFILES=.*rtorrent' /home/seed/docker/.env || fail "rtorrent profile not enabled"
+grep -A2 '^\[\[links\]\]' /etc/sbox-dash/config.toml | grep -qx 'path = "/rutorrent/"' || fail "the dashboard has no ruTorrent link after install: $(grep -A3 links /etc/sbox-dash/config.toml)"
 rc=/home/seed/docker/rtorrent/data/rtorrent/.rtorrent.rc
 grep -qx 'directory.default.set = /home/seed/torrents/rtorrent/' $rc && grep -qx 'dht.mode.set = disable' $rc && grep -qx 'protocol.pex.set = no' $rc && grep -Eqx 'pieces.memory.max.set = [0-9]+M' $rc || fail ".rtorrent.rc seed: $(cat $rc)"
 grep -q "^\$topDirectory = '/home/seed/torrents/';" /home/seed/docker/rtorrent/data/rutorrent/conf/users/seed/config.php || fail "ruTorrent user config"

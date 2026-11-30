@@ -54,3 +54,31 @@ actions = ["start", "stop", "restart", "enable", "disable"]
 name = "vnstat.service"
 label = "vnStat"
 actions = ["start", "stop", "restart", "enable", "disable"]
+
+# The "Apps" menu: one link per installed app with a web UI (sbox_dash_links
+# in common.sh). path is the nginx location on this host; container, when
+# set, gives the link a running/stopped dot from docker-status.json.
+[[links]]
+label = "OpenSpeedTest"
+path = "/speedtest/"
+container = ""
+
+[[links]]
+label = "Prowlarr"
+path = "/prowlarr/"
+container = "prowlarr"
+
+[[links]]
+label = "ruTorrent"
+path = "/rutorrent/"
+container = "rtorrent"
+
+[[links]]
+label = "SABnzbd"
+path = "/sabnzbd/"
+container = "sabnzbd"
+
+[[links]]
+label = "Sonarr"
+path = "/sonarr/"
+container = "sonarr"
