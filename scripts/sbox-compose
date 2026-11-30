@@ -114,6 +114,7 @@ cmd_install() {
   fi
   [[ -d "${dir}" && ! -L "${dir}" ]] || die "${dir} is missing (or a symlink). Install the docker app first."
   [[ ! -L "${target}" ]] || die "refusing to write ${target}: it is a symlink"
+  sbox_compose_env_ensure
   tmp=$(mktemp "${dir}/.docker-compose.XXXXXX.yml")
   if ! render >"${tmp}"; then
     rm -f -- "${tmp}"

@@ -151,13 +151,15 @@ for f in "${real[@]}"; do
   app=$(basename "${f}" .yml)
   grep -q "^  ${app}:$" <<<"${real_out}" || fail "real render lacks ${app}"
   grep -q "^    container_name: ${app}$" "${f}" || fail "${f}: container_name must be ${app} (the dashboard and the hints use it)"
+  # shellcheck disable=SC2016 # the literal compose variable, not a shell one
+  grep -qF '    hostname: ${SBOX_HOSTNAME}' "${f}" || fail "${f}: needs hostname: \${SBOX_HOSTNAME} (every container carries the server's name)"
 done
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   rd="${work}/real"
   mkdir -p "${rd}"
   printf '%s\n' "${real_out}" >"${rd}/docker-compose.yml"
   profiles=$(for f in "${real[@]}"; do basename "${f}" .yml; done | paste -sd, -)
-  printf '%s\n' PUID=1000 PGID=1000 UMASK=002 TZ=Etc/UTC SBOX_HOME=/home/example "COMPOSE_PROFILES=${profiles}" >"${rd}/.env"
+  printf '%s\n' PUID=1000 PGID=1000 UMASK=002 TZ=Etc/UTC SBOX_HOME=/home/example SBOX_HOSTNAME=sbox.example.com "COMPOSE_PROFILES=${profiles}" >"${rd}/.env"
   cfg=$(cd "${rd}" && docker compose config 2>&1) || fail "docker compose config rejects docker/compose.d: ${cfg}"
   [[ "$(cd "${rd}" && docker compose config --services | wc -l)" == "${#real[@]}" ]] || fail "not every service is enabled by its profile"
   ok "docker/compose.d: ${#real[@]} services render and pass docker compose config with all profiles"
@@ -193,6 +195,7 @@ helper() {
 helper 'sbox_docker_app_install alpha "'"${work}"'/home/alpha-data"' || fail "install: $(cat "${work}/out")"
 [[ -d "${dk}/alpha" && -d "${work}/home/alpha-data" ]] || fail "install: directories not created"
 grep -q '^  alpha:$' "${dk}/docker-compose.yml" || fail "install: compose file not written"
+grep -q '^SBOX_HOSTNAME=..*' "${dk}/.env" || fail "install: an old .env did not get SBOX_HOSTNAME: $(cat "${dk}/.env")"
 [[ "$(awk -F= '$1 == "COMPOSE_PROFILES" { print $2 }' "${dk}/.env")" == beta,alpha ]] || fail "install: profile not added: $(cat "${dk}/.env")"
 grep -q "^runuser -u seed -- docker compose -f .* config --quiet (cwd ${dk})$" "${work}/log" || fail "install: the new file was not validated as seed: $(cat "${work}/log")"
 grep -q "^runuser -u seed -- docker compose up -d alpha (cwd ${dk})$" "${work}/log" || fail "install: not started as seed in ~/docker: $(cat "${work}/log")"

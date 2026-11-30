@@ -6,6 +6,7 @@ services:
   filezilla:
     image: jlesage/filezilla:latest
     container_name: filezilla
+    hostname: ${SBOX_HOSTNAME}
     profiles: ["filezilla"]
     restart: unless-stopped
     environment:

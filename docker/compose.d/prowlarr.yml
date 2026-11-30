@@ -4,6 +4,7 @@ services:
   prowlarr:
     image: lscr.io/linuxserver/prowlarr:latest
     container_name: prowlarr
+    hostname: ${SBOX_HOSTNAME}
     profiles: ["prowlarr"]
     restart: unless-stopped
     environment:

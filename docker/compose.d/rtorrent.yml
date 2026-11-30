@@ -25,6 +25,7 @@ services:
   rtorrent:
     image: crazymax/rtorrent-rutorrent:5.3.25-0.16.28
     container_name: rtorrent
+    hostname: ${SBOX_HOSTNAME}
     profiles: ["rtorrent"]
     restart: unless-stopped
     # rTorrent saves its session on SIGINT; many torrents need more than 10 s.

@@ -119,7 +119,7 @@ if [[ -e "${dir}/.env" || -L "${dir}/.env" ]]; then
   log "Keeping ${dir}/.env."
 else
   sbox_render_template "${SBOX_ROOT}/docker/.env.example" "${dir}/.env" 0600 \
-    "PUID=$(id -u "${user}")" "PGID=$(id -g "${user}")" "TZ=${tz}" "HOME=${home}"
+    "PUID=$(id -u "${user}")" "PGID=$(id -g "${user}")" "TZ=${tz}" "HOME=${home}" "HOSTNAME=$(sbox_container_hostname)"
   sbox_run chown "${user}:${group}" "${dir}/.env"
 fi
 sbox_run ln -sfn "${SBOX_ROOT}/scripts/sbox-compose" /usr/local/sbin/sbox-compose

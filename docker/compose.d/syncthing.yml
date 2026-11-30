@@ -6,6 +6,7 @@ services:
   syncthing:
     image: lscr.io/linuxserver/syncthing:latest
     container_name: syncthing
+    hostname: ${SBOX_HOSTNAME}
     profiles: ["syncthing"]
     restart: unless-stopped
     environment:
