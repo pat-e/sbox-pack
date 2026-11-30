@@ -105,6 +105,22 @@ grep -q 'Would create master user seed' /tmp/err || fail "non-interactive dry ru
 [ "$(order)" = "base nginx docker sonarr" ] || fail "non-interactive install order: $(order)"
 ok "non-interactive dry run with quoted answers"
 
+# An existing login user (the Debian installer always creates one) can be
+# taken over; a system or nologin account cannot.
+useradd --create-home --shell /bin/bash firstuser
+useradd --create-home --shell /usr/sbin/nologin nologinuser
+printf '%s\n' 'SBOX_MASTER=firstuser' 'SBOX_APPS=' >/tmp/adopt-answers
+run bash /src/install.sh --local --dry-run --answers /tmp/adopt-answers </dev/null
+[ "$st" -eq 0 ] && grep -q 'Would use the existing user firstuser' /tmp/err || { cat /tmp/err; fail "existing login user as master: status $st"; }
+printf '%s\n' 'SBOX_MASTER=nologinuser' 'SBOX_APPS=' >/tmp/adopt-answers
+run bash /src/install.sh --local --dry-run --answers /tmp/adopt-answers </dev/null
+[ "$st" -eq 1 ] && grep -q 'has no login shell' /tmp/err || { cat /tmp/err; fail "nologin user as master: status $st"; }
+printf '%s\n' 'SBOX_MASTER=daemon' 'SBOX_APPS=' >/tmp/adopt-answers
+run bash /src/install.sh --local --dry-run --answers /tmp/adopt-answers </dev/null
+[ "$st" -eq 1 ] || fail "system account as master: status $st"
+userdel -r firstuser 2>/dev/null; userdel -r nologinuser 2>/dev/null
+ok "existing login user offered as master; nologin and system accounts refused"
+
 printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_MASTER_PASSWORD=nope' >/tmp/bad-answers
 run bash /src/install.sh --local --dry-run --answers /tmp/bad-answers
 [ "$st" -eq 1 ] && grep -q 'must not contain SBOX_MASTER_PASSWORD' /tmp/err || fail "a password in the answers file: status $st"
@@ -168,6 +184,27 @@ if grep -rqsF -f /root/pw /var/log/sbox-pack /etc/sbox-pack /opt/sbox-pack /tmp/
 if ls -d /run/sbox-pack-pw.* >/dev/null 2>&1; then fail "the parked password is still under /run"; fi
 grep -qx 'SBOX_MASTER=seed' /etc/sbox-pack/sbox.conf || fail "sbox.conf has no master"
 ok "password: nowhere in logs, config or tree; parked copy removed"
+
+# Taking over an existing account, as with the Debian installer's first
+# user: home and files stay, sudo with password, the new password works.
+useradd --create-home --shell /bin/bash firstuser
+printf 'mine\n' >/home/firstuser/keep
+chown firstuser: /home/firstuser/keep
+SBOX_CONF=/tmp/adopt.conf PW="${pw}" bash -c '
+  set -Eeuo pipefail
+  source /opt/sbox-pack/scripts/lib/common.sh
+  pw=${PW}
+  sbox_create_master_user firstuser pw
+' >/tmp/adopt.out 2>&1 || { cat /tmp/adopt.out; fail "taking over firstuser"; }
+grep -q 'Using the existing user firstuser' /tmp/adopt.out || fail "no notice when taking over firstuser"
+id -nG firstuser | tr ' ' '\n' | grep -qx sudo || fail "firstuser is not in group sudo"
+[ "$(cat /home/firstuser/keep)" = mine ] || fail "firstuser's files changed"
+hash=$(getent shadow firstuser | cut -d: -f2)
+PW="${pw}" HASH="${hash}" perl -e 'exit(crypt($ENV{PW}, $ENV{HASH}) eq $ENV{HASH} ? 0 : 1)' || fail "the master password does not work for firstuser"
+grep -qx 'SBOX_MASTER=firstuser' /tmp/adopt.conf || fail "the conf has no master firstuser"
+if grep -qF -f /root/pw /tmp/adopt.out /tmp/adopt.conf; then fail "the password was written while taking over firstuser"; fi
+userdel -r firstuser 2>/dev/null
+ok "existing login user taken over as master: files kept, sudo with password, password set"
 
 [ "$(stat -c %a /opt/sbox-pack)" = 755 ] || fail "/opt/sbox-pack is $(stat -c %a /opt/sbox-pack)"
 su seed -s /bin/bash -c 'sbox list' >/tmp/list 2>&1 || { cat /tmp/list; fail "sbox list as seed"; }

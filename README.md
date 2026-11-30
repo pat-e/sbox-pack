@@ -52,6 +52,7 @@ What the installer does:
 
 1. **Master user**: username and password (entered twice).
    - It is created as a normal login user in group `sudo`, and sudo **asks for the password** (no NOPASSWD).
+   - **An existing login user can be used**, such as the first user the Debian installer makes you create (it is offered as the default). After a yes/no notice, that user keeps its home, files and SSH keys, joins group `sudo` and gets the master password as its login password (type its current password to keep it).
    - It is the only user allowed over SSH and the only FTP user not chrooted.
    - Its password is also used for the web apps' basic auth.
 2. **App checklist**: only the apps you tick are downloaded and installed. Some apps ask their own questions while they install (hostname for Let's Encrypt, fail2ban ignore list, WireGuard keys, …). The answers stay on your server.
