@@ -108,11 +108,17 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 
 ## How updates work
 
-`sudo sbox update` does four things, in this order:
-1. **Self-update:** fetches the newest release tag of sbox-pack. The previous version is kept for `sbox rollback`.
+`sudo sbox update` does these things, in this order:
+1. **Self-update:** downloads the newest release of sbox-pack and checks every file against that release's checksums, as a fresh install does. The previous version stays in `/opt/sbox-pack.prev`, so `sudo sbox rollback` goes back.
+   - A server on a final version (`vX.Y.Z`) only takes final versions.
+   - A server on a test version (`vX.Y.Z-rc.N`) also takes newer test versions.
+   - `--check` only shows the installed and the newest version.
+   - `--to <tag>` picks a newer release.
 2. **Migrations:** applies changes to sbox-pack's own config files, each one exactly once.
-3. **Packages:** `apt-get full-upgrade`.
-4. **Containers:** `docker compose pull && docker compose up -d` for the enabled apps.
+3. **Packages:** `apt-get full-upgrade`. Config files you or sbox-pack changed are kept.
+4. **App hooks:** apps with an update step of their own (rclone).
+5. **Containers:** re-renders the compose file, then `docker compose pull && docker compose up -d` for the enabled apps, and removes old images.
+6. **Refresh:** firewall, fail2ban and the dashboard, as after every `sbox install`.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.
 The exception is rclone: Debian 13's package is from 2022, so the `rclone` app installs the official

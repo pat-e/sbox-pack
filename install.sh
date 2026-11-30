@@ -39,6 +39,10 @@ set -Eeuo pipefail
 SBOX_REF_PINNED="__SBOX_REF__"
 SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
 SBOX_REPO="pat-e/sbox-pack"
+# Where releases come from. Only the update test points these at a local
+# server (scripts/tests/test-update.sh).
+SBOX_RAW_URL="${SBOX_RAW_URL:-https://raw.githubusercontent.com}"
+SBOX_GITHUB_API="${SBOX_GITHUB_API:-https://api.github.com}"
 
 # Downloaded from the pinned tag and checked against its SHA256SUMS before
 # stage 2 runs. Apps' files are fetched later, and only for selected apps.
@@ -534,14 +538,14 @@ fetch_release() {
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to check a release. Nothing was changed."
   make_staging
   log "Fetching SHA256SUMS for ${ref}."
-  download_to "https://raw.githubusercontent.com/${SBOX_REPO}/${ref}/SHA256SUMS" "${CLEAN_DIR}/SHA256SUMS"
+  download_to "${SBOX_RAW_URL}/${SBOX_REPO}/${ref}/SHA256SUMS" "${CLEAN_DIR}/SHA256SUMS"
   actual=$(sha256sum "${CLEAN_DIR}/SHA256SUMS" | awk '{ print $1 }')
   if [[ "${actual,,}" != "${SBOX_SUMS_PINNED,,}" ]]; then
     die "SHA256SUMS does not match the pin in install.sh. Nothing was installed."
   fi
   chmod 0644 "${CLEAN_DIR}/SHA256SUMS"
   for rel in "${CORE_FILES[@]}"; do
-    url="https://raw.githubusercontent.com/${SBOX_REPO}/${ref}/${rel}"
+    url="${SBOX_RAW_URL}/${SBOX_REPO}/${ref}/${rel}"
     log "Fetching ${rel}."
     download_to "${url}" "${CLEAN_DIR}/${rel}"
     verify_core_file "${rel}" "${CLEAN_DIR}/${rel}" "${CLEAN_DIR}/SHA256SUMS"
@@ -612,14 +616,14 @@ follow_newest() {
     log "Looking up the newest sbox-pack release."
     json=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 30 \
       -H 'Accept: application/vnd.github+json' \
-      "https://api.github.com/repos/${SBOX_REPO}/tags?per_page=100") ||
+      "${SBOX_GITHUB_API}/repos/${SBOX_REPO}/tags?per_page=100") ||
       die "could not ask GitHub for the release tags of ${SBOX_REPO}. Nothing was changed."
     tag=$(tag_names <<<"${json}" | newest_tag) || die "${SBOX_REPO} has no release tag yet. Nothing was changed."
   fi
   dir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-pack-install.XXXXXX")
   CLEAN_DIR=${dir}
   trap on_exit EXIT
-  download_to "https://raw.githubusercontent.com/${SBOX_REPO}/${tag}/install.sh" "${dir}/install.sh"
+  download_to "${SBOX_RAW_URL}/${SBOX_REPO}/${tag}/install.sh" "${dir}/install.sh"
   # Not a security check (the tag's copy does those), just a clear error
   # instead of a confusing one if the file is not a release's install.sh.
   grep -qx "SBOX_REF_PINNED=\"${tag}\"" "${dir}/install.sh" ||

@@ -269,12 +269,17 @@ mkdir -p "${SBOX_RUN_DIR}"
 unset SBOX_RUN_DIR
 ok "password hand-off"
 
-tags='[{"name": "v1.10.0"}, {"name":"v1.9.3"}, {"name": "v2.0.0-rc.1"}, {"name": "v1.2.0+test"}, {"name": "main"}]'
-[[ "$(sbox_latest_release_tag <<<"${tags}")" == v1.10.0 ]] || fail "latest tag: $(sbox_latest_release_tag <<<"${tags}")"
-if sbox_latest_release_tag <<<'[]' >/dev/null; then
-  fail "no tags should be an error"
-fi
-ok "latest release tag"
+# sbox update's choice of release: a final release only follows finals; a
+# pre-release also takes newer pre-releases; rc sorts before its final.
+pick() { printf '%s\n' "${@:2}" | sbox_update_target "$1"; }
+[[ "$(pick v1.9.3 v1.10.0 v1.9.3 v2.0.0-rc.1 v1.2.0+test main)" == v1.10.0 ]] || fail "final follows finals: $(pick v1.9.3 v1.10.0 v2.0.0-rc.1)"
+[[ "$(pick v0.1.0-rc.6 v0.1.0-rc.5 v0.1.0-rc.10 v0.1.0-rc.9)" == v0.1.0-rc.10 ]] || fail "rc follows rcs"
+[[ "$(pick v0.1.0-rc.10 v0.1.0 v0.1.0-rc.11)" == v0.1.0 ]] || fail "the final wins over its rcs"
+[[ "$(pick v0.2.0-rc.1 v0.1.0 v0.1.5)" == v0.2.0-rc.1 ]] || fail "never back to an older final"
+[[ "$(pick v1.0.0)" == v1.0.0 ]] || fail "no tags: stay"
+sbox_tag_newer v0.1.0 v0.1.0-rc.9 || fail "v0.1.0 is newer than its rc"
+if sbox_tag_newer v0.1.0-rc.9 v0.1.0 || sbox_tag_newer v1.0.0 v1.0.0; then fail "sbox_tag_newer"; fi
+ok "update target: finals, pre-releases, ordering"
 
 # install.sh stage 1. Run in a fresh bash with set -e, the way install.sh
 # runs: a function whose last command is a failed test would stop it.

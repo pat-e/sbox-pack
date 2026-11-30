@@ -27,7 +27,7 @@ Usage: sbox <command> [options]
   sbox list                    show apps and whether they are installed
   sbox install <app>...        install apps (and anything they need)
   sbox remove <app> [--purge]  remove an app; keep its config unless --purge
-  sbox update [--check]        show the newest release, or update this install
+  sbox update [--check]        update sbox-pack, packages and containers (--check: only show)
   sbox update rclone           newest rclone release (--check)
   sbox rollback                switch back to /opt/sbox-pack.prev
   sbox adduser <name>          create an FTP-only user (no shell, no SSH, no sudo)
@@ -74,19 +74,32 @@ EOF
 
 usage_update() {
   cat <<'EOF'
-Usage: sbox update [--check]
-       sbox update <app> [--check] [...]
+Usage: sudo sbox update [--check] [--to TAG] [--dry-run]
+       sudo sbox update <app> [--check] [...]
+
+sbox update brings this server up to date, in this order:
+  1. sbox-pack itself: the newest release, downloaded and checked against
+     the release's checksums like a fresh install. The current version stays
+     in /opt/sbox-pack.prev, so `sudo sbox rollback` goes back.
+  2. the release's migrations (changes to sbox-pack's own config), once
+  3. Debian packages (apt-get full-upgrade; changed config files are kept)
+  4. apps with an update hook of their own (rclone)
+  5. the Docker apps: compose file re-rendered, images pulled, containers
+     recreated, old images pruned
+  6. the usual refresh (firewall, fail2ban, dashboard)
+
+Which release: the newest final version (vX.Y.Z). A server that runs a test
+version (vX.Y.Z-rc.N) also takes newer test versions.
+
+--check     show the installed and the newest release; change nothing
+--to TAG    update to this release (must be newer than the installed one)
+--dry-run   show what would happen
 
 sbox update rclone [--check] installs rclone's newest GitHub release when the
 installed one is older (sbox update rclone --help: --version for a pin).
 
---check compares this tree's VERSION with the newest release tag on GitHub and
-changes nothing.
-
-Without --check, a release install will update sbox-pack, run its migrations,
-upgrade packages and recreate containers. That path is not available on a
-local test copy. Refresh a local copy from the checkout with:
-  sudo ./install.sh --local
+A copy installed from a checkout (install.sh --local) is not updated; refresh
+it from the checkout with: sudo ./install.sh --local
 EOF
 }
 
@@ -241,7 +254,7 @@ cmd_wg() {
 }
 
 cmd_update() {
-  local check=0
+  local check=0 to="" cont=0
   # sbox update <app> [options]: that app's own update script, for apps that
   # follow their creators' releases (rclone). It works on a local copy
   # too, and its options (--check, ...) are its own.
@@ -264,33 +277,87 @@ cmd_update() {
         check=1
         shift
         ;;
+      --to)
+        [[ $# -ge 2 ]] || usage_error "--to needs a tag"
+        to=$2
+        shift 2
+        ;;
+      --dry-run)
+        export SBOX_DRY_RUN=1
+        shift
+        ;;
+      --continue)
+        # Internal: the second half, run by the NEW tree after the swap.
+        cont=1
+        shift
+        ;;
       *)
         usage_error "unknown argument: $1"
         ;;
     esac
   done
-  local tag
+  if [[ "${cont}" == 1 ]]; then
+    sbox_require_root "sbox update"
+    sbox_update_rest "${SBOX_ROOT}.prev/SHA256SUMS"
+    log "sbox update done: sbox-pack $(sbox_installed_tag), packages and containers are up to date."
+    return 0
+  fi
+  local tag target
   tag=$(sbox_installed_tag)
+  if [[ "${tag}" == local ]]; then
+    printf 'installed: local\n'
+    printf 'This copy came from a checkout. sbox update follows release tags.\n'
+    printf 'Refresh the scripts with: sudo ./install.sh --local\n'
+    [[ "${check}" == 1 ]] && exit 0
+    exit 1
+  fi
+  if [[ -n "${to}" ]]; then
+    sbox_ref_valid "${to}" || usage_error "--to needs a release tag (vX.Y.Z), not ${to}"
+    sbox_tag_newer "${to}" "${tag}" || die "${to} is not newer than the installed ${tag}. To go back to the previous version: sudo sbox rollback"
+    target=${to}
+  else
+    target=$(sbox_release_tags | sbox_update_target "${tag}")
+  fi
   if [[ "${check}" == 1 ]]; then
-    if [[ "${tag}" == local ]]; then
-      printf 'installed: local\n'
-      printf 'This copy came from a checkout. sbox update follows release tags.\n'
-      printf 'Refresh the scripts with: sudo ./install.sh --local\n'
-      exit 0
+    printf 'installed: %s\nnewest:    %s\n' "${tag}" "${target}"
+    if [[ "${target}" != "${tag}" ]]; then
+      printf 'Update with: sudo sbox update\n'
+    else
+      printf 'sbox-pack is up to date (sudo sbox update still upgrades packages and containers).\n'
     fi
-    # Releases are annotated git tags; a GitHub "Release" page is optional,
-    # so read the tags, not /releases/latest (a 404 without such a page).
-    local json latest
-    if ! json=$(curl -fsSL --connect-timeout 15 --max-time 30 "https://api.github.com/repos/${SBOX_REPO}/tags?per_page=100"); then
-      die "could not read the tags of ${SBOX_REPO} from GitHub."
-    fi
-    latest=$(sbox_latest_release_tag <<<"${json}") || latest=""
-    [[ -n "${latest}" ]] || die "${SBOX_REPO} has no release tag (vX.Y.Z) yet."
-    printf 'installed: %s\nlatest: %s\n' "${tag}" "${latest}"
     exit 0
   fi
   sbox_require_root "sbox update"
-  die "sbox update (self-update, migrations, package upgrade, container recreate) ships with the release tooling. On a local test copy, refresh the scripts with: sudo ./install.sh --local"
+  sbox_assert_supported_os
+  master_user >/dev/null
+  # One update at a time; the lock is held until this process (and the new
+  # sbox it hands over to) ends.
+  install -d -m 0755 /run/sbox-pack
+  exec 9>/run/sbox-pack/update.lock
+  flock -n 9 || die "another sbox update is running."
+  if [[ "${target}" == "${tag}" ]]; then
+    log "sbox-pack ${tag} is the newest release. Updating packages and containers."
+    sbox_dry_run || sbox_notes_begin "sbox update (packages and containers)"
+    # The current SHA256SUMS lists every migration this tree has: none runs.
+    sbox_update_rest "${SBOX_ROOT}/SHA256SUMS"
+    log "sbox update done: packages and containers are up to date."
+    return 0
+  fi
+  if sbox_dry_run; then
+    log "Would update sbox-pack ${tag} -> ${target} (checked download, ${tag} kept for sbox rollback), run its migrations, upgrade packages, run update hooks and refresh the Docker apps."
+    return 0
+  fi
+  sbox_notes_begin "sbox update ${tag} -> ${target}"
+  log "Updating sbox-pack ${tag} -> ${target}."
+  SBOX_UPDATE_STAGE=$(mktemp -d "${SBOX_ROOT}.staging.XXXXXX")
+  chmod 0755 "${SBOX_UPDATE_STAGE}"
+  trap '[[ -z "${SBOX_UPDATE_STAGE:-}" ]] || rm -rf -- "${SBOX_UPDATE_STAGE}" "${SBOX_UPDATE_STAGE}.meta"' EXIT
+  sbox_stage_release "${target}" "${SBOX_UPDATE_STAGE}"
+  sbox_commit_tree "${SBOX_UPDATE_STAGE}"
+  SBOX_UPDATE_STAGE=""
+  sbox_note "sbox-pack updated from ${tag} to ${target}. Back to ${tag}: sudo sbox rollback"
+  # The rest runs with the new release's code.
+  exec bash "${SBOX_ROOT}/scripts/sbox" update --continue
 }
 
 cmd_rollback() {

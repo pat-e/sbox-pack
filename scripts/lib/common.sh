@@ -12,6 +12,10 @@ SBOX_COMMON_LOADED=1
 set -Eeuo pipefail
 
 SBOX_REPO="pat-e/sbox-pack"
+# Where releases are downloaded from. Only the update test points these at a
+# local server; sudo's env_reset keeps a user's environment out of them.
+SBOX_RAW_URL="${SBOX_RAW_URL:-https://raw.githubusercontent.com}"
+SBOX_GITHUB_API="${SBOX_GITHUB_API:-https://api.github.com}"
 SBOX_CONF="${SBOX_CONF:-/etc/sbox-pack/sbox.conf}"
 SBOX_STATE="${SBOX_STATE:-/var/lib/sbox-pack}"
 SBOX_MARKERS="${SBOX_MARKERS:-/var/lib/sbox-pack/installed}"
@@ -1216,7 +1220,7 @@ sbox_fetch() {
   fi
   sbox_ref_valid "${tag}" || die "installed VERSION is not a release tag: ${tag}"
   local url tmp
-  url="https://raw.githubusercontent.com/${SBOX_REPO}/${tag}/${rel}"
+  url="${SBOX_RAW_URL}/${SBOX_REPO}/${tag}/${rel}"
   tmp=$(mktemp)
   log "Fetching ${rel}."
   if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "${tmp}" "${url}"; then
@@ -1229,14 +1233,16 @@ sbox_fetch() {
     log "Would install ${rel}."
     return 0
   fi
-  local mode=0644
-  case "${rel}" in
-    *.sh | scripts/sbox | scripts/sbox-* | letsencrypt/sbox-deploy | nftables/sbox-nft-apply)
-      mode=0755
-      ;;
-  esac
-  install -D -m "${mode}" -o root -g root "${tmp}" "${dest}"
+  install -D -m "$(sbox_file_mode "${rel}")" -o root -g root "${tmp}" "${dest}"
   rm -f "${tmp}"
+}
+
+# Programs in the tree are 0755, everything else 0644.
+sbox_file_mode() {
+  case "$1" in
+    *.sh | scripts/sbox | scripts/sbox-* | letsencrypt/sbox-deploy | nftables/sbox-nft-apply) printf '0755\n' ;;
+    *) printf '0644\n' ;;
+  esac
 }
 
 sbox_verify_sha256() {
@@ -1734,14 +1740,198 @@ sbox_load_answers() {
   done <"${file}"
 }
 
-# The newest stable release tag (vX.Y.Z, no -rc/+test suffix) in a GitHub
-# tags API response on stdin. Release candidates and test tags are not
-# offered as an update.
-sbox_latest_release_tag() {
-  grep -oE '"name"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+"' |
-    grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' |
-    sort -V |
-    tail -n 1
+# ---------------------------------------------------------------------------
+# sbox update: follow the release tags of sbox-pack itself.
+#
+# 1. sbox_update_target picks the release: the newest final vX.Y.Z; a box
+#    that runs a pre-release (vX.Y.Z-rc.N) also takes newer pre-releases.
+# 2. sbox_stage_release downloads that release into a staging directory and
+#    checks it exactly like install.sh: the tag's install.sh carries the
+#    hash of the tag's SHA256SUMS, and every file is checked against that.
+#    Downloaded: the core files (the tag's own CORE_FILES list), the files of
+#    every installed app (the tag's own apps.conf), the files of the current
+#    tree that the tag still has (fetched later, e.g. Let's Encrypt), and
+#    the tag's migrations.
+# 3. sbox_commit_tree swaps it in; the current tree becomes
+#    /opt/sbox-pack.prev for `sbox rollback`.
+# 4. The NEW sbox then finishes (sbox update --continue): migrations,
+#    packages, update hooks, containers, the usual refresh.
+# ---------------------------------------------------------------------------
+
+# A sort key that puts vX.Y.Z-rc.N before vX.Y.Z (sort -V alone does not).
+sbox_tag_key() {
+  local t=${1#v} core
+  core=${t%%[-+]*}
+  if [[ "${t}" == "${core}" ]]; then
+    printf '%s.1\n' "${core}"
+  else
+    printf '%s.0.%s\n' "${core}" "${t:${#core}+1}"
+  fi
+}
+
+# True when tag $1 is a newer release than tag $2.
+sbox_tag_newer() {
+  [[ "$1" != "$2" ]] || return 1
+  local a b
+  a=$(sbox_tag_key "$1")
+  b=$(sbox_tag_key "$2")
+  [[ "$(printf '%s\n%s\n' "${b}" "${a}" | sort -V | tail -n 1)" == "${a}" && "${a}" != "${b}" ]]
+}
+
+sbox_tag_is_final() {
+  [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
+
+# Tag names of this repository, one per line (GitHub's tags API).
+sbox_release_tags() {
+  local json
+  json=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 30 \
+    -H 'Accept: application/vnd.github+json' "${SBOX_GITHUB_API}/repos/${SBOX_REPO}/tags?per_page=100") ||
+    die "could not read the release tags of ${SBOX_REPO} from GitHub."
+  grep -oE '"name":[[:space:]]*"[^"]*"' <<<"${json}" | sed -E 's/^"name":[[:space:]]*"(.*)"$/\1/'
+}
+
+# The release to update to from installed tag $1, given tag names on stdin;
+# prints $1 itself when nothing newer qualifies.
+sbox_update_target() {
+  local installed=$1 t best=$1
+  while IFS= read -r t; do
+    sbox_ref_valid "${t}" || continue
+    if ! sbox_tag_is_final "${t}" && sbox_tag_is_final "${installed}"; then
+      continue
+    fi
+    if sbox_tag_newer "${t}" "${best}"; then
+      best=${t}
+    fi
+  done
+  printf '%s\n' "${best}"
+}
+
+_sbox_download() {
+  local url=$1 dest=$2
+  install -d -m 0755 "$(dirname "${dest}")"
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "${dest}" "${url}" ||
+    die "download failed: ${url}"
+}
+
+# Download release $1 into the new directory $2 (see the steps above).
+sbox_stage_release() {
+  local tag=$1 stage=$2 base pin_ref pin_sums actual rel app files
+  base="${SBOX_RAW_URL}/${SBOX_REPO}/${tag}"
+  local meta="${stage}.meta"
+  install -d -m 0700 "${meta}"
+  log "Fetching install.sh and SHA256SUMS of ${tag}."
+  _sbox_download "${base}/install.sh" "${meta}/install.sh"
+  pin_ref=$(sed -n 's/^SBOX_REF_PINNED="\(.*\)"$/\1/p' "${meta}/install.sh")
+  pin_sums=$(sed -n 's/^SBOX_SUMS_PINNED="\(.*\)"$/\1/p' "${meta}/install.sh")
+  [[ "${pin_ref}" == "${tag}" ]] || die "the install.sh of ${tag} is pinned to '${pin_ref}', not ${tag}. Nothing was changed."
+  [[ "${pin_sums}" =~ ^[0-9a-fA-F]{64}$ ]] || die "the install.sh of ${tag} carries no SHA256SUMS pin. Nothing was changed."
+  _sbox_download "${base}/SHA256SUMS" "${stage}/SHA256SUMS"
+  actual=$(sha256sum "${stage}/SHA256SUMS" | awk '{ print $1 }')
+  [[ "${actual,,}" == "${pin_sums,,}" ]] || die "SHA256SUMS of ${tag} does not match the pin in its install.sh. Nothing was changed."
+  chmod 0644 "${stage}/SHA256SUMS"
+  # The tag's own core list; its apps.conf then names the apps' files.
+  awk '/^CORE_FILES=\(/ { f = 1; next } f && /^\)/ { exit } f { print $1 }' "${meta}/install.sh" >"${meta}/core"
+  grep -qx 'scripts/apps.conf' "${meta}/core" || die "the install.sh of ${tag} lists no core files. Nothing was changed."
+  while IFS= read -r rel; do
+    sbox_assert_relpath "${rel}"
+    _sbox_stage_file "${base}" "${stage}" "${rel}"
+  done <"${meta}/core"
+  : >"${meta}/want"
+  for app in $(sbox_markers_list); do
+    files=$(awk -F'|' -v id="${app}" '$1 == id { print $7; exit }' "${stage}/scripts/apps.conf")
+    [[ -n "${files}" ]] || die "${tag} no longer has the app ${app}, which is installed here. Nothing was changed."
+    [[ "${files}" == "-" ]] || tr ',' '\n' <<<"${files}" >>"${meta}/want"
+  done
+  # Files the current tree fetched later on (Let's Encrypt, ...), when the
+  # new release still has them; dropped ones go.
+  (cd "$(sbox_root)" && find . -type f ! -name SHA256SUMS ! -name VERSION -printf '%P\n') |
+    while IFS= read -r rel; do
+      if awk -v p="${rel}" '$2 == p { found = 1 } END { exit !found }' "${stage}/SHA256SUMS"; then
+        printf '%s\n' "${rel}"
+      fi
+    done >>"${meta}/want"
+  awk '$2 ~ /^scripts\/migrations\// { print $2 }' "${stage}/SHA256SUMS" >>"${meta}/want"
+  sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "${meta}/want" | grep -v '^$' | sort -u | grep -vxF -f "${meta}/core" >"${meta}/files" || true
+  while IFS= read -r rel; do
+    sbox_assert_relpath "${rel}"
+    _sbox_stage_file "${base}" "${stage}" "${rel}"
+  done <"${meta}/files"
+  [[ "$(head -n 1 "${stage}/VERSION" | tr -d '[:space:]')" == "${tag}" ]] || die "VERSION of ${tag} does not say ${tag}. Nothing was changed."
+  rm -rf -- "${meta}"
+}
+
+_sbox_stage_file() {
+  local base=$1 stage=$2 rel=$3 tmp
+  tmp="${stage}.meta/dl"
+  log "Fetching ${rel}."
+  _sbox_download "${base}/${rel}" "${tmp}"
+  sbox_verify_sha256 "${rel}" "${tmp}" "${stage}/SHA256SUMS"
+  install -D -m "$(sbox_file_mode "${rel}")" -o root -g root "${tmp}" "${stage}/${rel}"
+  rm -f -- "${tmp}"
+}
+
+# Swap the staged tree in; the current one becomes /opt/sbox-pack.prev.
+sbox_commit_tree() {
+  local stage=$1 root
+  root=$(sbox_root)
+  rm -rf -- "${root}.prev"
+  mv -- "${root}" "${root}.prev"
+  if ! mv -- "${stage}" "${root}"; then
+    mv -- "${root}.prev" "${root}" || true
+    die "could not move the new tree into ${root}. The previous one is back."
+  fi
+  ln -sfn "${root}/scripts/sbox" /usr/local/sbin/sbox
+}
+
+# Run each migration of this tree that the previous release did not have
+# (its SHA256SUMS does not list it), once. Markers keep a rerun after an
+# interruption from running one twice.
+sbox_run_migrations() {
+  local prev_sums=$1 f name dir="${SBOX_STATE}/migrations"
+  shopt -s nullglob
+  local -a all=("$(sbox_root)"/scripts/migrations/[0-9][0-9][0-9][0-9]-*.sh)
+  shopt -u nullglob
+  for f in "${all[@]+"${all[@]}"}"; do
+    name=$(basename "${f}")
+    [[ -f "${dir}/${name}" ]] && continue
+    if [[ -f "${prev_sums}" ]] && awk -v p="scripts/migrations/${name}" '$2 == p { found = 1 } END { exit !found }' "${prev_sums}"; then
+      continue
+    fi
+    log "Migration ${name}."
+    if sbox_dry_run; then
+      continue
+    fi
+    bash "${f}" || die "migration ${name} failed. Fix the cause and run sudo sbox update again; finished migrations are not repeated."
+    install -d -m 0755 "${dir}"
+    printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}"
+  done
+}
+
+# Everything after the self-update: run by the new tree.
+sbox_update_rest() {
+  local prev_sums=$1 app hook
+  sbox_run_migrations "${prev_sums}"
+  sbox_pkg_update
+  log "Upgrading Debian packages (config files you or sbox-pack changed are kept)."
+  sbox_run env DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y \
+    -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+  for app in $(sbox_markers_list); do
+    hook="$(sbox_root)/scripts/update/${app}.sh"
+    if [[ -f "${hook}" ]]; then
+      log "Update hook of ${app}."
+      bash "${hook}" || warn "the update hook of ${app} failed; the rest of the update goes on. Retry: sudo sbox update ${app}"
+    fi
+  done
+  if sbox_marker_installed docker; then
+    bash "$(sbox_root)/scripts/update-docker.sh"
+  fi
+  sbox_finish
+  # The dashboard runs from the tree, so a new release needs a restart.
+  if sbox_marker_installed dashboard && sbox_systemd_running && ! sbox_dry_run; then
+    systemctl try-restart sbox-dash.service || warn "could not restart sbox-dash.service"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -2044,8 +2234,6 @@ sbox_rtorrent_passwd_refresh() {
 # release asset (API field "digest"), compared before the file is used; the
 # download URL must be the release's own; tags must look like vX.Y.Z.
 # ---------------------------------------------------------------------------
-
-SBOX_GITHUB_API="${SBOX_GITHUB_API:-https://api.github.com}"
 
 sbox_github_tag_ok() {
   [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
