@@ -27,7 +27,7 @@ maintainer's explicit OK.
 | Location | Why |
 |---|---|
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt must fetch the token without a login |
-| `/filebrowser` | FileBrowser has its own login |
+| `/filebrowser/share/`, `/filebrowser/api/public/`, `/filebrowser/static/` | FileBrowser's public share links (only what was shared; a share can have a password of its own). The rest of FileBrowser is behind basic auth with single sign-on (proxy login, `X-Remote-User`) since 2026-11-30 |
 | `/jellyfin` | Jellyfin has its own login (apps and TVs cannot do basic auth). Its first-run wizard API (`~* ^/jellyfin/startup`) is behind basic auth: until the wizard is done, Jellyfin lets anyone create the admin account |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | API key / calendar clients; Sonarr answers 401 without the key |
 | `/prowlarr/api/` | API key; Prowlarr answers 401 without it |
