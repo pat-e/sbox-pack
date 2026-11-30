@@ -85,10 +85,10 @@ sbox update brings this server up to date, in this order:
   2. the release's migrations (changes to sbox-pack's own config), once
   3. Debian packages (apt-get full-upgrade; changed config files are kept)
   4. apps with an update hook of their own (rclone)
-  5. the Docker apps: ~/docker saved first as ~/backup/docker-before-update.7z
-     (one archive, replaced each time; --no-backup skips it), then the
-     compose file re-rendered, images pulled (all :latest), containers
-     recreated, old images pruned
+  5. the Docker apps: images pulled (all :latest); only an app with a new
+     image is stopped, saved as ~/backup/docker/<app>-before-update.7z (one
+     per app; --no-backup skips it) and started on the new image; the others
+     keep running; old images pruned
   6. the usual refresh (firewall, fail2ban, dashboard)
 
 Which release: the newest final version (vX.Y.Z). A server that runs a test
@@ -97,7 +97,7 @@ version (vX.Y.Z-rc.N) also takes newer test versions.
 --check     show the installed and the newest release; change nothing
 --to TAG    update to this release (must be newer than the installed one)
 --dry-run   show what would happen
---no-backup do not save ~/docker before the Docker update
+--no-backup do not save an app's ~/docker/<app> before its new image
 
 sbox update rclone [--check] installs rclone's newest GitHub release when the
 installed one is older (sbox update rclone --help: --version for a pin).

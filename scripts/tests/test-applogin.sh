@@ -134,19 +134,30 @@ bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null 
 wait_apps
 check_access
 ok "sbox logins: refuses a wrong master password, re-applies on all six; migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
-# The backup before a Docker update: one 7z of ~/docker, the master's, 0600,
-# complete and tested; a second run replaces it.
-for run in 1 2; do
-  bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_backup' >/tmp/bk.out 2>&1 || { cat /tmp/bk.out; fail "sbox_docker_backup (run ${run})"; }
-done
-b=/home/seed/backup/docker-before-update.7z
-[ "$(stat -c '%a %U' "$b")" = "600 seed" ] || fail "backup owner/mode: $(stat -c '%a %U' "$b")"
-[ "$(ls -A /home/seed/backup | grep -c 7z)" = 1 ] || fail "more than one backup: $(ls -A /home/seed/backup)"
-7z t "$b" >/dev/null || fail "the backup does not test clean"
-7z l "$b" | grep -q 'docker/sonarr/config.xml' && 7z l "$b" | grep -q 'docker/docker-compose.yml' || fail "the backup lacks files"
-[ -z "$(docker ps -q)" ] || fail "containers ran during the backup"
-(cd /home/seed/docker && runuser -u seed -- docker compose up -d >/dev/null 2>&1)
-ok "backup before a Docker update: one 7z of ~/docker (seed, 0600, tests clean), replaced on the next run, containers stopped meanwhile"
+# Docker update, one app at a time: only an app with a new image is stopped,
+# saved as ~/backup/docker/<app>-before-update.7z and started on the new
+# image; the others keep running. Sonarr gets a "new image" by retagging.
+started() { docker inspect -f '{{.State.StartedAt}}' "$1"; }
+upd() { bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_update_apps' >/tmp/upd.out 2>&1 || { tail -n 20 /tmp/upd.out; fail "sbox_docker_update_apps"; }; }
+for a in sonarr prowlarr qbittorrent; do eval "before_${a}=\$(started ${a})"; done
+upd
+grep -q 'No Docker app has a new image' /tmp/upd.out || { cat /tmp/upd.out; fail "an update without new images did something"; }
+[ "$(started sonarr)" = "${before_sonarr}" ] && [ ! -e /home/seed/backup/docker ] || fail "an app was restarted or saved without a new image"
+orig=$(docker image inspect -f '{{.Id}}' lscr.io/linuxserver/sonarr:latest)
+docker tag lscr.io/linuxserver/prowlarr:latest lscr.io/linuxserver/sonarr:latest
+upd
+grep -q 'sonarr: new image' /tmp/upd.out || { cat /tmp/upd.out; fail "the new sonarr image was not seen"; }
+[ "$(docker inspect -f '{{.Image}}' sonarr)" = "$(docker image inspect -f '{{.Id}}' lscr.io/linuxserver/sonarr:latest)" ] || fail "sonarr does not run the new image"
+[ "$(started prowlarr)" = "${before_prowlarr}" ] && [ "$(started qbittorrent)" = "${before_qbittorrent}" ] || fail "an app without a new image was restarted"
+b=/home/seed/backup/docker/sonarr-before-update.7z
+[ "$(stat -c '%a %U' "$b" /home/seed/backup/docker | paste -sd,)" = "600 seed,700 seed" ] || fail "backup owner/mode: $(stat -c '%a %U %n' "$b" /home/seed/backup/docker)"
+[ "$(ls -A /home/seed/backup/docker)" = "sonarr-before-update.7z" ] || fail "other backups were made: $(ls -A /home/seed/backup/docker)"
+7z t "$b" >/dev/null && 7z l "$b" | grep -q 'docker/sonarr/config.xml' || fail "the sonarr backup is broken or incomplete"
+if 7z l "$b" | grep -q 'docker/prowlarr/'; then fail "the sonarr backup holds other apps"; fi
+docker tag "${orig}" lscr.io/linuxserver/sonarr:latest
+upd
+[ "$(docker inspect -f '{{.Image}}' sonarr)" = "${orig}" ] || fail "sonarr is not back on its image"
+ok "Docker update per app: nothing stopped without a new image; only sonarr stopped, saved (one 7z, seed, 0600, tests clean) and started on its new image, prowlarr and qbittorrent kept running"
 printf 'all steps done\n'
 INNER
 out=$(docker run --rm --privileged -v /var/lib/docker -v /var/lib/containerd -v "${src}:/src:ro" "${IMAGE}" bash /src/.test-inner.sh </dev/null 2>&1) || status=$?

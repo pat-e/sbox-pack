@@ -122,7 +122,7 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 2. **Migrations:** applies changes to sbox-pack's own config files, each one exactly once.
 3. **Packages:** `apt-get full-upgrade`. Config files you or sbox-pack changed are kept.
 4. **App hooks:** apps with an update step of their own (rclone).
-5. **Containers:** first saves `~/docker` (all app settings) as `~/backup/docker-before-update.7z` (7-Zip, only the newest is kept; `--no-backup` skips it), then re-renders the compose file and runs `docker compose pull && docker compose up -d` for the enabled apps (every image follows `latest`; pin one in `~/docker/docker-compose.override.yml`), and removes old images.
+5. **Containers:** pulls the new images (every image follows `latest`; pin one in `~/docker/docker-compose.override.yml`). Only an app that got a new image is stopped, its settings saved as `~/backup/docker/<app>-before-update.7z` (7-Zip, one per app; `--no-backup` skips it) and started on the new image; every other app keeps running. Old images are removed.
 6. **Refresh:** firewall, fail2ban and the dashboard, as after every `sbox install`.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.

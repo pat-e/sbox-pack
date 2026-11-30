@@ -2,9 +2,11 @@
 # update-docker.sh — new images for the master user's ~/docker project.
 #
 # Re-renders docker-compose.yml (sbox-compose install), pulls the images of
-# the enabled apps (COMPOSE_PROFILES), recreates the containers whose image
-# or config changed, removes containers no longer in the file, and deletes
-# dangling images. sbox update runs it; by hand: sudo update-docker.sh.
+# the enabled apps (COMPOSE_PROFILES), then per app: only an app with a new
+# image is stopped, saved as ~/backup/docker/<app>-before-update.7z and
+# started on the new image (sbox_docker_update_apps); containers whose
+# settings changed are recreated, the rest keep running. Removes containers
+# no longer in the file and deletes dangling images. sbox update runs it; by hand: sudo update-docker.sh.
 # Compose runs as the master user.
 #
 # Usage: update-docker.sh [--dry-run]
@@ -35,6 +37,9 @@ if [[ -z "$(sbox_compose_profiles_get)" ]]; then
   exit 0
 fi
 sbox_compose pull
-sbox_compose up -d --remove-orphans
+sbox_docker_update_apps
+if ! sbox_dry_run; then
+  sbox_compose up -d --remove-orphans --no-recreate
+fi
 sbox_run docker image prune -f
 log "Docker apps are up to date."

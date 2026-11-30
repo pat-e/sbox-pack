@@ -67,8 +67,9 @@ takes the user out of the group again.
 - `restart: unless-stopped`; no systemd units for containers;
 - `PUID`/`PGID`/`TZ`/`UMASK` from `.env` (jlesage images: `USER_ID`/`GROUP_ID`);
 - `:latest` for every image (maintainer's decision, 2026-11-30). `sudo sbox
-  update` saves `~/docker` as `~/backup/docker-before-update.7z` before it
-  pulls (one archive, replaced each time).
+  update` pulls, then stops only the apps that got a new image, saves each one's
+  `~/docker/<app>` as `~/backup/docker/<app>-before-update.7z` (one per app,
+  replaced each time) and starts it on the new image; the others keep running.
 
 ## Pinning one app
 
@@ -103,18 +104,17 @@ official image. FileZilla is the maintainer's exception (jlesage).
 | jellyfin (optional) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |
 | rtorrent | `crazymax/rtorrent-rutorrent` (maintainer's choice: everything ruTorrent's plugins need in one image) | 127.0.0.1:8080 → `/rutorrent/`; 61963 tcp public; XMLRPC `http://rtorrent:8000/RPC2` on the Compose network only |
 
-## Restoring ~/docker
+## Restoring an app
 
-`sudo sbox update` saves `~/docker` (every app's settings and databases) as
-`~/backup/docker-before-update.7z` right before it pulls new images; only the
-newest archive is kept. If an app breaks after an update:
+Before an app gets a new image, `sudo sbox update` saves its `~/docker/<app>`
+as `~/backup/docker/<app>-before-update.7z`. If the app breaks after an
+update (Sonarr as the example):
 
 ```bash
-cd ~ && docker compose -f docker/docker-compose.yml down
-mv docker docker.broken
-7z x backup/docker-before-update.7z
-cd docker && docker compose up -d
+cd ~/docker && docker compose stop sonarr
+mv sonarr sonarr.broken
+cd ~ && 7z x backup/docker/sonarr-before-update.7z
 ```
 
-To stay on the old version afterwards, pin it in
-`docker-compose.override.yml` (see "Pinning one app").
+Then pin the old version in `docker-compose.override.yml` (see "Pinning one
+app") and start it: `cd ~/docker && docker compose up -d sonarr`.
