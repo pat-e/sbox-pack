@@ -1838,19 +1838,38 @@ sbox_bashrc_block() {
 }
 
 # ---------------------------------------------------------------------------
-# App logins (maintainer's decision, 2026-11-30): every app with a login of
-# its own gets the master user and password, so there is no random first
-# password to dig out of a log. nginx's web login stays in front; this is
-# the app's own lock behind it, not a replacement. Only hashes are written
-# (qBittorrent PBKDF2, bcrypt from htpasswd, the apps' own hashing behind
-# their APIs); the password travels on stdin, never as an argument. The
-# per-app work is in scripts/lib/applogin.py, run as the master user.
-# Install scripts call sbox_app_login <app> fresh after the first start;
-# `sudo sbox logins` re-applies it on installed apps (servers from before,
-# or after a login was changed in the app).
+# App logins (maintainer's decisions, 2026-11-30): one login for everything,
+# nginx's web login (the browser keeps it for the whole site), wherever an
+# app can trust it ("single sign-on"):
+#   Sonarr, Prowlarr   "External" authentication (their API still needs the
+#                      API key)
+#   FileBrowser        proxy authentication: nginx passes the logged-in user
+#                      in X-Remote-User (its public share links stay open)
+#   Syncthing          no GUI login of its own
+#   qBittorrent        login bypass only for the Docker gateway, where nginx's
+#                      requests arrive (other containers, like qui and Sonarr,
+#                      still log in: the master user and password)
+# Apps that cannot trust a proxy keep a login of their own with the master
+# user and password: qui, Jellyfin (and qBittorrent for the other apps).
+# Only hashes are written; the password travels on stdin, never as an
+# argument. The per-app work is in scripts/lib/applogin.py, run as the master
+# user. Install scripts call sbox_app_login <app> fresh after the first
+# start; `sudo sbox logins` re-applies it; migration 0005 brings servers
+# from before to single sign-on (sbox_app_sso needs no password).
 # ---------------------------------------------------------------------------
 
 SBOX_LOGIN_APPS="filebrowser jellyfin prowlarr qbittorrent qui sonarr syncthing"
+# The apps whose setup needs the master password (a login of their own).
+SBOX_LOGIN_PW_APPS="jellyfin qbittorrent qui"
+# The apps that trust nginx's web login.
+SBOX_SSO_APPS="filebrowser prowlarr qbittorrent sonarr syncthing"
+
+sbox_app_needs_password() {
+  case " ${SBOX_LOGIN_PW_APPS} " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
 
 sbox_app_has_login() {
   case " ${SBOX_LOGIN_APPS} " in
@@ -1935,13 +1954,94 @@ sbox_qbt_save_path() {
   log "qBittorrent's default save path is $(sbox_master_home)/torrents/qbittorrent."
 }
 
-# sbox_app_login <app> [fresh]: set that app's own login to the master user.
+# The Docker gateway of the Compose network: nginx's requests to a container
+# arrive from it (docker-proxy), other containers' from their own address.
+sbox_docker_gateway() {
+  local gw
+  gw=$(docker network inspect sbox_default -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' 2>/dev/null | awk '{ print $1 }')
+  [[ "${gw}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s\n' "${gw}"
+}
+
+# sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
+# (migration 0005 runs it). No-op for apps without single sign-on.
+sbox_app_sso() {
+  local app=$1 dir user hash label gw
+  case " ${SBOX_SSO_APPS} " in *" ${app} "*) ;; *) return 0 ;; esac
+  label=$(sbox_app_field "${app}" label)
+  if sbox_dry_run; then
+    log "Would let ${label} trust the web login (single sign-on)."
+    return 0
+  fi
+  dir=$(sbox_docker_dir)
+  user=$(master_user)
+  case "${app}" in
+    sonarr | prowlarr)
+      local port=8989 ver=v3
+      [[ "${app}" == prowlarr ]] && port=9696 ver=v1
+      _sbox_wait_url "http://127.0.0.1:${port}/${app}/ping" 180 || die "${label} did not start (http://127.0.0.1:${port}/${app}/ping)."
+      _sbox_wait_file "${dir}/${app}/config.xml" 30 "<ApiKey>" || die "${label} has no API key yet."
+      _sbox_applogin arr-external "http://127.0.0.1:${port}/${app}" "${dir}/${app}/config.xml" "${ver}"
+      sbox_compose restart "${app}"
+      ;;
+    syncthing)
+      local conf="${dir}/syncthing/config.xml"
+      _sbox_wait_file "${conf}" 120 "<gui" || die "Syncthing did not create ${conf}."
+      sbox_compose stop syncthing
+      _sbox_applogin syncthing-noauth "${conf}"
+      sbox_compose start syncthing
+      ;;
+    filebrowser)
+      local db="${dir}/filebrowser/database"
+      _sbox_wait_file "${db}/filebrowser.db" 120 || die "FileBrowser did not create its database."
+      # The master as an admin (proxy logins identify users by name; a
+      # password is never asked, so it gets a random one), then proxy auth.
+      hash=$(head -c 32 /dev/urandom | base64 | htpasswd -niB -C 10 "${user}" | cut -d: -f2- | head -n 1)
+      sbox_compose stop filebrowser
+      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json"
+      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
+        users export /database/.sbox-users-in.json -d /database/filebrowser.db >/dev/null
+      if ! grep -Eq "\"username\": *\"${user}\"" "${db}/.sbox-users-in.json"; then
+        printf '%s\n' "${hash}" | _sbox_applogin filebrowser-users "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${user}"
+        sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
+          users import /database/.sbox-users.json --overwrite -d /database/filebrowser.db >/dev/null
+      fi
+      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
+        config set --auth.method=proxy --auth.header=X-Remote-User -d /database/filebrowser.db >/dev/null
+      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${db}/users.backup.json"
+      sbox_compose start filebrowser
+      sbox_app_nginx_refresh filebrowser
+      ;;
+    qbittorrent)
+      local conf="${dir}/qbittorrent/qBittorrent/qBittorrent.conf"
+      _sbox_wait_file "${conf}" 120 || die "qBittorrent did not create ${conf}."
+      gw=$(sbox_docker_gateway) || die "could not read the Docker gateway of sbox_default."
+      sbox_compose stop qbittorrent
+      _sbox_applogin qbittorrent-bypass "${conf}" "${gw}/32"
+      sbox_compose start qbittorrent
+      ;;
+  esac
+  sbox_note "${label}: no second login; the web login is enough (single sign-on)."
+}
+
+# sbox_app_login <app> [fresh]: the app's login as decided above: single
+# sign-on where it can (sbox_app_sso), else the master user and password.
 # fresh: right after the first start (FileBrowser then deletes its admin
 # with the random password).
 sbox_app_login() {
-  local app=$1 mode=${2:-update} pw="" user dir hash label
+  local app=$1 mode=${2:-update} pw="" user dir label
   sbox_app_has_login "${app}" || return 0
   label=$(sbox_app_field "${app}" label)
+  if ! sbox_app_needs_password "${app}"; then
+    sbox_app_sso "${app}"
+    if [[ "${app}" == filebrowser && "${mode}" == fresh && "$(master_user)" != admin ]] && ! sbox_dry_run; then
+      sbox_compose stop filebrowser
+      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
+        users rm admin -d /database/filebrowser.db >/dev/null 2>&1 || true
+      sbox_compose start filebrowser
+    fi
+    return 0
+  fi
   if sbox_dry_run; then
     log "Would set the ${label} login to the master user."
     return 0
@@ -1958,43 +2058,10 @@ sbox_app_login() {
       printf '%s\n' "${pw}" | _sbox_applogin qbittorrent-conf "${conf}" "${user}"
       _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent"
       sbox_compose start qbittorrent
-      ;;
-    syncthing)
-      local conf="${dir}/syncthing/config.xml"
-      _sbox_wait_file "${conf}" 120 "<gui" || die "Syncthing did not create ${conf}."
-      hash=$(_sbox_bcrypt pw)
-      sbox_compose stop syncthing
-      printf '%s\n' "${hash}" | _sbox_applogin syncthing-conf "${conf}" "${user}"
-      sbox_compose start syncthing
-      ;;
-    filebrowser)
-      local db="${dir}/filebrowser/database"
-      _sbox_wait_file "${db}/filebrowser.db" 120 || die "FileBrowser did not create its database."
-      hash=$(_sbox_bcrypt pw)
-      sbox_compose stop filebrowser
-      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json"
-      sbox_compose run --rm --no-deps -T --entrypoint filebrowser filebrowser \
-        users export /database/.sbox-users-in.json -d /database/filebrowser.db >/dev/null
-      printf '%s\n' "${hash}" | _sbox_applogin filebrowser-users "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${user}"
-      # In /database: the import may leave a users.backup.json in its
-      # working directory.
-      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
-        users import /database/.sbox-users.json --overwrite -d /database/filebrowser.db >/dev/null
-      # After the first start the only other user is "admin" with a random
-      # password nobody has seen; the master (an admin too) replaces it.
-      if [[ "${mode}" == fresh && "${user}" != admin ]]; then
-        sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
-          users rm admin -d /database/filebrowser.db >/dev/null 2>&1 || true
-      fi
-      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${db}/users.backup.json"
-      sbox_compose start filebrowser
-      ;;
-    sonarr | prowlarr)
-      local port=8989 ver=v3
-      [[ "${app}" == prowlarr ]] && port=9696 ver=v1
-      _sbox_wait_url "http://127.0.0.1:${port}/${app}/ping" 180 || die "${label} did not start (http://127.0.0.1:${port}/${app}/ping)."
-      _sbox_wait_file "${dir}/${app}/config.xml" 30 "<ApiKey>" || die "${label} has no API key yet."
-      printf '%s\n' "${pw}" | _sbox_applogin arr-api "http://127.0.0.1:${port}/${app}" "${dir}/${app}/config.xml" "${ver}" "${user}"
+      pw=""
+      sbox_note "qBittorrent login for other apps (qui, Sonarr): ${user} with the master password."
+      sbox_app_sso qbittorrent
+      return 0
       ;;
     qui)
       local out status=0

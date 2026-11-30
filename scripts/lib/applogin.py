@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""App logins: set an app's own login to the master user (sbox_app_login).
+"""App logins: single sign-on behind nginx, or the master user's login
+(sbox_app_login, sbox_app_sso).
 
 sbox-pack runs this as the master user (runuser), so every file it writes in
 ~/docker stays the master's and a planted link cannot make root write
@@ -17,6 +18,10 @@ Subcommands (the containers that read these files are stopped meanwhile):
   syncthing-conf CONFIG_XML USER      <gui><user>/<password> (stdin: bcrypt)
   filebrowser-users IN OUT USER       the master's entry for `filebrowser users
                                       import --overwrite` (stdin: bcrypt)
+  syncthing-noauth CONFIG_XML         no GUI login of its own (single sign-on)
+  qbittorrent-bypass CONF CIDR        login bypass for CIDR only (the gateway)
+  arr-external BASE CONFIG_XML VER    Sonarr/Prowlarr trust the proxy's login
+                                      (the API still needs its key)
   arr-api BASE CONFIG_XML VER USER    Sonarr/Prowlarr: Forms login through
                                       their API, key from config.xml (stdin:
                                       password; the container is running)
@@ -179,6 +184,45 @@ def syncthing_conf(text: str, user: str, bcrypt: str) -> str:
     return ET.tostring(root, encoding="unicode") + "\n"
 
 
+def syncthing_noauth(text: str) -> str:
+    """No GUI login of Syncthing's own: nginx's web login is the login
+    (single sign-on, maintainer's decision 2026-11-30)."""
+    root = ET.fromstring(text)
+    gui = root.find("gui")
+    if gui is None:
+        raise SystemExit("applogin: config.xml has no <gui> section")
+    for tag in ("user", "password"):
+        for node in gui.findall(tag):
+            gui.remove(node)
+    return ET.tostring(root, encoding="unicode") + "\n"
+
+
+def qbittorrent_bypass(text: str, cidr: str) -> str:
+    """[WebUI] bypass of qBittorrent's login for CIDR only (the Docker
+    gateway nginx's requests arrive from); every other key stays."""
+    lines = text.splitlines()
+    ours = ["AuthSubnetWhitelistEnabled=true", f"AuthSubnetWhitelist={cidr}"]
+    drop = ("AuthSubnetWhitelistEnabled=", "AuthSubnetWhitelist=")
+    out: list[str] = []
+    section = None
+    placed = False
+    for line in lines:
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            section = st
+            out.append(line)
+            if section == "[WebUI]" and not placed:
+                out.extend(ours)
+                placed = True
+            continue
+        if section == "[WebUI]" and st.startswith(drop):
+            continue
+        out.append(line)
+    if not placed:
+        out.extend(["", "[WebUI]", *ours])
+    return "\n".join(out) + "\n"
+
+
 def filebrowser_users(users: list[dict[str, Any]], user: str, bcrypt: str) -> list[dict[str, Any]]:
     """The master user alone, for `filebrowser users import --overwrite`:
     the existing entry (same id) with the new hash, or a new admin (id 0)
@@ -220,6 +264,24 @@ def arr_api(base: str, config_xml: Path, ver: str, user: str, password: str) -> 
                 username=user, password=password, passwordConfirmation=password)
     code, new = http("PUT", f"{base}/api/{ver}/config/host/{host['id']}", host, headers=key)
     if code not in (200, 202) or not isinstance(new, dict) or new.get("username") != user:
+        raise SystemExit(f"applogin: PUT config/host answered {code}")
+
+
+def arr_external(base: str, config_xml: Path, ver: str) -> None:
+    """Sonarr/Prowlarr trust the login of the proxy in front of them
+    ("External"); their API still needs the API key."""
+    found = re.search(r"<ApiKey>([^<]+)</ApiKey>", config_xml.read_text(encoding="utf-8"))
+    if not found:
+        raise SystemExit(f"applogin: no API key in {config_xml}")
+    key = {"X-Api-Key": found.group(1)}
+    code, host = http("GET", f"{base}/api/{ver}/config/host", headers=key)
+    if code != 200 or not isinstance(host, dict):
+        raise SystemExit(f"applogin: GET config/host answered {code}")
+    host.update(authenticationMethod="external", authenticationRequired="enabled")
+    for k in ("password", "passwordConfirmation"):
+        host.pop(k, None)
+    code, new = http("PUT", f"{base}/api/{ver}/config/host/{host['id']}", host, headers=key)
+    if code not in (200, 202) or not isinstance(new, dict) or str(new.get("authenticationMethod")).lower() != "external":
         raise SystemExit(f"applogin: PUT config/host answered {code}")
 
 
@@ -269,6 +331,14 @@ def main(argv: list[str]) -> int:
     elif cmd == "filebrowser-users" and len(args) == 3:
         users = json.loads(Path(args[0]).read_text(encoding="utf-8")) or []
         write_atomic(Path(args[1]), json.dumps(filebrowser_users(users, args[2], secret_from_stdin())))
+    elif cmd == "syncthing-noauth" and len(args) == 1:
+        conf = Path(args[0])
+        write_atomic(conf, syncthing_noauth(conf.read_text(encoding="utf-8")))
+    elif cmd == "qbittorrent-bypass" and len(args) == 2 and re.fullmatch(r"[0-9.]+/32", args[1]):
+        conf = Path(args[0])
+        write_atomic(conf, qbittorrent_bypass(conf.read_text(encoding="utf-8"), args[1]))
+    elif cmd == "arr-external" and len(args) == 3:
+        arr_external(args[0], Path(args[1]), args[2])
     elif cmd == "arr-api" and len(args) == 4:
         arr_api(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "jellyfin-wizard" and len(args) == 2:
