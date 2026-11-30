@@ -2,7 +2,8 @@
 # choice, 2026-11-30, over the native build). One image with rTorrent,
 # ruTorrent, its own nginx and php-fpm, and what the plugins need (sox,
 # ffmpeg, mediainfo, unrar, mktorrent, dumptorrent, cloudscraper, GeoIP).
-# Pinned: <ruTorrent>-<rTorrent>; a new tag ships with an sbox-pack release.
+# Image: latest (maintainer's decision, 2026-11-30): `sudo sbox update`
+# saves ~/docker first; pin a version in docker-compose.override.yml.
 #
 # Ports:
 #   61963/tcp  peers. Public, published by Docker (so it bypasses nftables'
@@ -23,7 +24,7 @@
 # stays unused (kept in ~/docker/rtorrent so Docker makes no anonymous volume).
 services:
   rtorrent:
-    image: crazymax/rtorrent-rutorrent:5.3.25-0.16.28
+    image: crazymax/rtorrent-rutorrent:latest
     container_name: rtorrent
     hostname: ${SBOX_HOSTNAME}
     profiles: ["rtorrent"]

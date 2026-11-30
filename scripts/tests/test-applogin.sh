@@ -128,12 +128,25 @@ docker restart sonarr >/dev/null && wait_apps
 bash /opt/sbox-pack/scripts/migrations/0005-single-sign-on.sh </dev/null >/tmp/mig.out 2>&1 || { tail -n 20 /tmp/mig.out; fail "migration 0005"; }
 # Migration 0006 on an rc.20 FileBrowser (proxy login): its own login again.
 docker stop filebrowser >/dev/null
-docker run --rm --user "$(id -u seed):$(id -g seed)" -v /home/seed/docker/filebrowser/database:/database -w /database --entrypoint filebrowser filebrowser/filebrowser:v2 config set --auth.method=proxy --auth.header=X-Remote-User -d /database/filebrowser.db >/dev/null 2>&1
+docker run --rm --user "$(id -u seed):$(id -g seed)" -v /home/seed/docker/filebrowser/database:/database -w /database --entrypoint filebrowser filebrowser/filebrowser:latest config set --auth.method=proxy --auth.header=X-Remote-User -d /database/filebrowser.db >/dev/null 2>&1
 docker start filebrowser >/dev/null
 bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null >/tmp/mig6.out 2>&1 || { tail -n 20 /tmp/mig6.out; fail "migration 0006"; }
 wait_apps
 check_access
 ok "sbox logins: refuses a wrong master password, re-applies on all six; migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
+# The backup before a Docker update: one 7z of ~/docker, the master's, 0600,
+# complete and tested; a second run replaces it.
+for run in 1 2; do
+  bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_backup' >/tmp/bk.out 2>&1 || { cat /tmp/bk.out; fail "sbox_docker_backup (run ${run})"; }
+done
+b=/home/seed/backup/docker-before-update.7z
+[ "$(stat -c '%a %U' "$b")" = "600 seed" ] || fail "backup owner/mode: $(stat -c '%a %U' "$b")"
+[ "$(ls -A /home/seed/backup | grep -c 7z)" = 1 ] || fail "more than one backup: $(ls -A /home/seed/backup)"
+7z t "$b" >/dev/null || fail "the backup does not test clean"
+7z l "$b" | grep -q 'docker/sonarr/config.xml' && 7z l "$b" | grep -q 'docker/docker-compose.yml' || fail "the backup lacks files"
+[ -z "$(docker ps -q)" ] || fail "containers ran during the backup"
+(cd /home/seed/docker && runuser -u seed -- docker compose up -d >/dev/null 2>&1)
+ok "backup before a Docker update: one 7z of ~/docker (seed, 0600, tests clean), replaced on the next run, containers stopped meanwhile"
 printf 'all steps done\n'
 INNER
 out=$(docker run --rm --privileged -v /var/lib/docker -v /var/lib/containerd -v "${src}:/src:ro" "${IMAGE}" bash /src/.test-inner.sh </dev/null 2>&1) || status=$?

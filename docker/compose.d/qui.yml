@@ -1,11 +1,13 @@
 # qui (ghcr.io/autobrr/qui; no linuxserver.io image). A web UI for
-# qBittorrent: add the instance in qui as http://qbittorrent:10767. Pinned:
-# it keeps its own database. QUI__BASE_URL makes it answer under /qui/; the
+# qBittorrent: add the instance in qui as http://qbittorrent:10767. Image:
+# latest (maintainer's decision, 2026-11-30): `sudo sbox update` saves
+# ~/docker first; pin a version in docker-compose.override.yml.
+# QUI__BASE_URL makes it answer under /qui/; the
 # torrent directory is mounted at qBittorrent's path for cross-seed and
 # orphan scans.
 services:
   qui:
-    image: ghcr.io/autobrr/qui:v1.37.0
+    image: ghcr.io/autobrr/qui:latest
     container_name: qui
     hostname: ${SBOX_HOSTNAME}
     profiles: ["qui"]

@@ -7,7 +7,7 @@
 # prints a random admin password to the container log.
 services:
   filebrowser:
-    image: filebrowser/filebrowser:v2
+    image: filebrowser/filebrowser:latest
     container_name: filebrowser
     hostname: ${SBOX_HOSTNAME}
     profiles: ["filebrowser"]
