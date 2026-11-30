@@ -348,8 +348,27 @@ code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Orig
 code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://127.0.0.1' --data x=1 https://127.0.0.1/rutorrent/x)
 kill "$echo_pid"
 [ "$code" = 200 ] || fail "rtorrent.conf: a same-site POST answered $code"
+# sabnzbd.conf: SABnzbd builds some links from Host 127.0.0.1:65080
+# (the wizard's last link); nginx turns them, and such redirects, into /.
+python3 -c '
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.endswith("/go"):
+            self.send_response(302); self.send_header("Location", "http://127.0.0.1:65080/sabnzbd/"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        body = b"<a href=\"http://127.0.0.1:65080/sabnzbd\">go</a> <a href=\"http://127.0.0.1:65080/sabnzbd/config/folders\">f</a>"
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 65080), H).serve_forever()' &
+echo_pid=$!
+sleep 1
+page=$(curl -sk --netrc-file /root/netrc https://127.0.0.1/sabnzbd/wizard/two)
+loc=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{redirect_url}' https://127.0.0.1/sabnzbd/go)
+kill "$echo_pid"
+[ "$page" = '<a href="/sabnzbd">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd.conf did not rewrite the links: $page"
+[ "$loc" = "https://127.0.0.1/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
 rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused)"
+ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 80 -subj /CN=host.example.com \
