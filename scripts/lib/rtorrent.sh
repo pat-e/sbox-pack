@@ -212,3 +212,127 @@ sbox_ru_render_local_conf() {
 sbox_php_fpm_version() {
   php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;'
 }
+
+# ---------------------------------------------------------------------------
+# ~/.rtorrent.rc. Written from rtorrent/rtorrent.rc when there is none. An
+# existing one (e.g. copied over from an older server) is used as long as
+# rTorrent starts with it and answers on its socket; if it does not, it is
+# moved aside (~/.rtorrent.rc.sbox-old-<date>, never deleted) and a fresh one
+# is written (maintainer's decision, 2026-11-30). rTorrent stops at the first
+# command it does not know, and 0.16 renamed several that 0.9-0.15 configs
+# use (schedule2, network.port_range.set, encoding.add, ...).
+# ---------------------------------------------------------------------------
+
+SBOX_RT_SOCK_DIR="${SBOX_RT_SOCK_DIR:-/run/rtorrent}"
+
+# The peer port range (SBOX_RTORRENT_PORTS, default 4196-5696).
+sbox_rt_ports() {
+  local ports
+  ports=$(sbox_conf_get SBOX_RTORRENT_PORTS 2>/dev/null || true)
+  ports=${ports:-4196-5696}
+  [[ "${ports}" =~ ^[0-9]+-[0-9]+$ ]] || die "SBOX_RTORRENT_PORTS must be a range like 4196-5696, not ${ports}"
+  printf '%s\n' "${ports}"
+}
+
+# rTorrent's piece cache in MiB: an eighth of the RAM, 256 to 4096.
+sbox_rt_pieces_mem() {
+  local kb mib
+  kb=$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo 2>/dev/null || true)
+  mib=$((${kb:-2097152} / 1024 / 8))
+  ((mib >= 256)) || mib=256
+  ((mib <= 4096)) || mib=4096
+  printf '%s\n' "${mib}"
+}
+
+# Write sbox-pack's rc for the master user to $3 (owned by the user).
+sbox_rt_write_rc() {
+  local user=$1 home=$2 dest=$3
+  sbox_render_template "$(sbox_root)/rtorrent/rtorrent.rc" "${dest}" 0644 \
+    "MASTER=${user}" "HOME=${home}" "PORTS=$(sbox_rt_ports)" "PIECES_MEM=$(sbox_rt_pieces_mem)"
+  sbox_run chown "${user}:$(id -gn "${user}")" "${dest}"
+}
+
+# Asks rTorrent for its version over the SCGI socket $1 (XMLRPC
+# system.client_version); prints it, or fails.
+sbox_rt_ping() {
+  python3 -I -c '
+import socket, sys
+body = b"<?xml version=\"1.0\"?><methodCall><methodName>system.client_version</methodName></methodCall>"
+head = b"CONTENT_LENGTH\0%d\0SCGI\0001\0REQUEST_METHOD\0POST\0" % len(body)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(5)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b"%d:%s,%s" % (len(head), head, body))
+    data = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+except OSError:
+    sys.exit(1)
+if b"<string>" not in data:
+    sys.exit(1)
+print(data.split(b"<string>", 1)[1].split(b"</string>", 1)[0].decode("ascii", "replace"))
+' "$1"
+}
+
+# (Re)start rtorrent@<user> and wait up to 30 s until it answers.
+sbox_rt_restart() {
+  local user=$1 deadline
+  systemctl reset-failed "rtorrent@${user}.service" >/dev/null 2>&1 || true
+  systemctl restart "rtorrent@${user}.service" || true
+  deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
+    if sbox_rt_ping "${SBOX_RT_SOCK_DIR}/${user}.sock" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# The last lines rTorrent wrote since epoch $2 (why it did not start).
+sbox_rt_failure_reason() {
+  journalctl -u "rtorrent@$1.service" --since "@$2" -o cat --no-pager 2>/dev/null | tail -n 12
+}
+
+# Start rTorrent and make sure it works, replacing a broken ~/.rtorrent.rc.
+sbox_rt_ensure_running() {
+  local user=$1 home=$2 rc="$2/.rtorrent.rc" since tmpd fresh old reason
+  if sbox_dry_run; then
+    log "Would start rtorrent@${user} and, if rTorrent does not answer with ${rc}, move that aside and write a fresh one."
+    return 0
+  fi
+  since=$(date +%s)
+  if sbox_rt_restart "${user}"; then
+    log "rTorrent $(sbox_rt_ping "${SBOX_RT_SOCK_DIR}/${user}.sock") is running with ${rc}."
+    return 0
+  fi
+  reason=$(sbox_rt_failure_reason "${user}" "${since}")
+  tmpd=$(mktemp -d)
+  fresh="${tmpd}/rtorrent.rc"
+  sbox_rt_write_rc "${user}" "${home}" "${fresh}" >/dev/null 2>&1
+  if [[ -f "${rc}" ]] && cmp -s "${fresh}" "${rc}"; then
+    rm -rf -- "${tmpd}"
+    die "rTorrent does not start, although ${rc} is sbox-pack's own. rTorrent said:
+${reason:-(nothing)}
+Back to the previous build: sudo sbox update rtorrent --rollback"
+  fi
+  rm -rf -- "${tmpd}"
+  old="${rc}.sbox-old-$(date +%Y-%m-%d-%H%M%S)"
+  warn "rTorrent does not start with ${rc}. It said:
+${reason:-(nothing)}
+Moving it to ${old} and writing a fresh one from $(sbox_root)/rtorrent/rtorrent.rc."
+  if [[ -e "${rc}" || -L "${rc}" ]]; then
+    mv -- "${rc}" "${old}"
+  fi
+  sbox_rt_write_rc "${user}" "${home}" "${rc}"
+  since=$(date +%s)
+  if ! sbox_rt_restart "${user}"; then
+    die "rTorrent does not start with the fresh ${rc} either. It said:
+$(sbox_rt_failure_reason "${user}" "${since}")"
+  fi
+  log "rTorrent $(sbox_rt_ping "${SBOX_RT_SOCK_DIR}/${user}.sock") is running with the fresh ${rc}. Your old settings are in ${old}."
+}

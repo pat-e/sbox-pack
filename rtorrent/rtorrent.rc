@@ -1,6 +1,12 @@
-# ~/.rtorrent.rc, written by sbox-pack's rtorrent app once. From then on it is
-# yours: reinstalls and updates leave it alone. rTorrent reads it at start
-# (sudo systemctl restart rtorrent@@MASTER@).
+# ~/.rtorrent.rc, written by sbox-pack's rtorrent app. From then on it is
+# yours: reinstalls and updates keep it as long as rTorrent starts with it.
+# If rTorrent does not (e.g. after a release renamed a command), sbox-pack
+# moves it to ~/.rtorrent.rc.sbox-old-<date> and writes a fresh one.
+# rTorrent reads it at start: sudo systemctl restart rtorrent@@MASTER@
+#
+# Written for rTorrent 0.16 (commands renamed in 0.16 need
+# method.use_deprecated, so this file uses only current names). Sized for
+# a dedicated server on a 1 Gbit/s link.
 
 method.insert = cfg.home,     private|const|string, (cat, "@HOME@/")
 method.insert = cfg.download, private|const|string, (cat, (cfg.home), "torrents/rtorrent/")
@@ -17,26 +23,61 @@ system.umask.set = 0002
 # for it (rtorrent@.socket: /run/rtorrent/@MASTER@.sock, @MASTER@:www-data
 # 0660). Without systemd this line fails; start rTorrent through the unit.
 network.scgi.open_systemd =
+# ruTorrent asks for the whole torrent list in one XMLRPC call; the default
+# limit is too small for a few hundred torrents.
+network.xmlrpc.size_limit.set = 16M
 
-# Peers. The firewall opens this range (tcp and udp, SBOX_RTORRENT_PORTS).
+# --- Peers ---------------------------------------------------------------
+# The firewall opens this range (tcp and udp, SBOX_RTORRENT_PORTS).
 network.listen.port.range.set = @PORTS@
 network.listen.port.random.set = yes
+# Accept encrypted and plain peers, try encryption first, retry plain.
+protocol.encryption.set = allow_incoming,try_outgoing,enable_retry
+# No peer exchange (private trackers forbid it); DHT stays at rTorrent's
+# default (off).
 protocol.pex.set = no
 trackers.use_udp.set = yes
-pieces.hash.on_completion.set = yes
-throttle.min_peers.normal.set = 20
-throttle.max_peers.normal.set = 100
+
+# Per torrent: peers while downloading, peers while seeding, upload slots.
+throttle.min_peers.normal.set = 40
+throttle.max_peers.normal.set = 200
+throttle.min_peers.seed.set = 10
+throttle.max_peers.seed.set = 100
+throttle.max_uploads.set = 50
+# All torrents together.
+throttle.max_uploads.global.set = 300
+throttle.max_downloads.global.set = 300
+# No speed limit (0 = unlimited).
 throttle.global_down.max_rate.set_kb = 0
 throttle.global_up.max_rate.set_kb = 0
 
+# --- Sockets, memory -----------------------------------------------------
+# No file or socket limits here: rTorrent 0.16's socket manager sizes them
+# from the open-file limit (rtorrent@.service: LimitNOFILE=65536), and the
+# old network.max_open_files / network.max_open_sockets / network.http.max_open
+# are gone. See github.com/rakshasa/rtorrent/wiki, "Socket Manager and
+# Resource Allocation".
+network.http.dns_cache_timeout.set = 25
+# Larger socket buffers keep a 1 Gbit/s link busy with fewer peers.
+network.send_buffer.size.set = 4M
+network.receive_buffer.size.set = 4M
+# Piece cache: an eighth of this server's RAM when the file was written.
+pieces.memory.max.set = @PIECES_MEM@M
+# Check finished downloads before seeding them.
+pieces.hash.on_completion.set = yes
+
+# --- Schedules -----------------------------------------------------------
 # Torrent files dropped into ~/rwatch start on their own.
 schedule = watch_start, 10, 10, ((load.start, (cat, (cfg.watch), "*.torrent")))
 schedule = session_save, 300, 300, ((session.save))
+# Stop downloading when less than 2 GB are free in the download directory.
+schedule = low_diskspace, 5, 60, ((close_low_diskspace, 2000M))
 
 # rTorrent 0.15.5 could crash right after a torrent was added; replacing the
 # scrape-on-insert handler with nothing avoided it. Uncomment if you see that.
 #method.set_key = event.download.inserted, 1_send_scrape
 
+# --- Log -----------------------------------------------------------------
 log.open_file = "rtorrent", (cat, (cfg.logs), "rtorrent.log")
 # rTorrent 0.16 logs by group, not by level: errors and torrent events.
 log.add_output = "errors", "rtorrent"

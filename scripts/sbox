@@ -216,6 +216,9 @@ cmd_remove() {
   sbox_require_root "sbox remove"
   sbox_assert_supported_os
   sbox_remove_app "${app}" "${purge}"
+  # Close the app's ports and drop its fail2ban jails now, not at the next
+  # install run.
+  sbox_finish
 }
 
 cmd_update() {

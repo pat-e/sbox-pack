@@ -485,6 +485,59 @@ grep -Eq "^rTorrent +installed ${rt_tag} +newest ${rt_tag}" /tmp/upd.out || fail
 pkill -f 'rtorrent -o system.daemon.set=true'; pkill -f systemd-socket-activate; rm -f /root/web.netrc
 ok "rTorrent via the socket: XMLRPC at /seed and ruTorrent (PHP, httprpc) behind basic auth, conf/ denied, CSRF on, env_check.php passes, update --check"
 
+# ~/.rtorrent.rc that rTorrent 0.16 cannot use is moved aside and replaced;
+# one that works is kept. sbox_rt_restart and sbox_rt_failure_reason are
+# swapped for the socket-activate stand-in (no systemd here).
+cat >/root/rt-stub.sh <<'EOS'
+sbox_rt_restart() {
+  pkill -f 'rtorrent -o system.daemon.set=true' || true
+  pkill -f systemd-socket-activate || true
+  sleep 1
+  rm -f /run/rtorrent/seed.sock /home/seed/.sessions/rtorrent.lock
+  ( cd /home/seed && exec systemd-socket-activate -l /run/rtorrent/seed.sock \
+      setpriv --reuid=seed --regid=seed --init-groups env HOME=/home/seed /usr/local/bin/rtorrent -o system.daemon.set=true ) >/tmp/rt.out 2>&1 &
+  for i in $(seq 50); do [ -S /run/rtorrent/seed.sock ] && break; sleep 0.2; done
+  chown seed:www-data /run/rtorrent/seed.sock && chmod 0660 /run/rtorrent/seed.sock
+  for i in $(seq 8); do sbox_rt_ping /run/rtorrent/seed.sock >/dev/null 2>&1 && return 0; sleep 0.5; done
+  return 1
+}
+sbox_rt_failure_reason() { cat /tmp/rt.out; }
+EOS
+ensure() { bash -c 'set -Eeuo pipefail; . /opt/sbox-pack/scripts/lib/common.sh; . /opt/sbox-pack/scripts/lib/rtorrent.sh; . /root/rt-stub.sh; sbox_rt_ensure_running seed /home/seed'; }
+rc=/home/seed/.rtorrent.rc
+cp -p "$rc" /root/rc.fresh
+grep -qx 'pieces.memory.max.set = [0-9]*M' "$rc" || fail "no piece cache size in the rc"
+# A Swizzin/0.15-era rc: names rTorrent 0.16 no longer knows.
+printf '%s\n' 'directory.default.set = /home/seed/torrents/rtorrent' 'encoding.add = UTF-8' \
+  'network.port_range.set = 4196-5696' 'network.scgi.open_local = /var/run/seed/.rtorrent.sock' \
+  'schedule2 = watch_directory,5,5,load.start=/home/seed/rwatch/*.torrent' 'session.path.set = /home/seed/.sessions/' >"$rc"
+chown seed:seed "$rc"
+ensure >/tmp/rc1 2>&1 || { cat /tmp/rc1; fail "a 0.15-era rc was not replaced"; }
+old=$(ls /home/seed/.rtorrent.rc.sbox-old-* 2>/dev/null | head -n 1)
+[ -n "$old" ] && grep -q 'encoding.add' "$old" || fail "the old rc was not kept aside"
+cmp -s "$rc" /root/rc.fresh || fail "the replacement is not sbox-pack's rc"
+[ "$(stat -c %U "$rc")" = seed ] || fail "the fresh rc is not seed's"
+grep -q 'does not start with' /tmp/rc1 && grep -q 'running with the fresh' /tmp/rc1 || { cat /tmp/rc1; fail "replacement messages"; }
+# A working rc of the user's own is kept.
+printf '%s\n' '# my own setting' 'throttle.max_uploads.global.set = 123' >>"$rc"
+rm -f /home/seed/.rtorrent.rc.sbox-old-*
+ensure >/tmp/rc2 2>&1 || { cat /tmp/rc2; fail "a working rc"; }
+grep -qx 'throttle.max_uploads.global.set = 123' "$rc" && ! ls /home/seed/.rtorrent.rc.sbox-old-* >/dev/null 2>&1 || fail "a working rc was replaced"
+# One that starts but never answers on the socket (no open_systemd line).
+grep -v '^network.scgi.open_systemd' /root/rc.fresh >"$rc" && chown seed:seed "$rc"
+ensure >/tmp/rc3 2>&1 || { cat /tmp/rc3; fail "an rc without the socket line"; }
+grep -q '^network.scgi.open_systemd' "$rc" || fail "an rc without the socket line was kept"
+pkill -f 'rtorrent -o system.daemon.set=true'; pkill -f systemd-socket-activate
+# First install: an rc already in the home is not used at all, even a
+# working one. (Same tags installed, so nothing is rebuilt.)
+printf '%s\n' '# copied from the old server' 'throttle.max_uploads.global.set = 77' >"$rc" && chown seed:seed "$rc"
+rm -f /home/seed/.rtorrent.rc.sbox-old-* /var/lib/sbox-pack/installed/rtorrent
+sbox install rtorrent >/tmp/rc4 2>&1 || { tail -n 20 /tmp/rc4; fail "sbox install rtorrent with an rc in the home"; }
+cmp -s "$rc" /root/rc.fresh || fail "the first install used the existing rc"
+grep -q 'copied from the old server' /home/seed/.rtorrent.rc.sbox-old-* || fail "the existing rc was not set aside"
+rm -f /home/seed/.rtorrent.rc.sbox-old-*
+ok "~/.rtorrent.rc: the first install sets an existing one aside; later a 0.15-era one and one without the socket are replaced, a working one is kept"
+
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
 [ "$st" -eq 0 ] && grep -q 'already installed. Refreshing' /tmp/err2 || { cat /tmp/err2; fail "second run: status $st"; }

@@ -8,6 +8,8 @@
 #     digests) while the old one keeps running, then swaps the binary
 #     (old one kept as rtorrent.prev) and restarts rtorrent@<master>.
 #     rTorrent saves its session on stop; the socket stays open throughout.
+#     If the new release does not start with ~/.rtorrent.rc, that file is
+#     moved to ~/.rtorrent.rc.sbox-old-<date> and a fresh one is written.
 #   - ruTorrent: unpacks the new release next to the live tree, adds
 #     sbox-pack's config.local.php, swaps it in (old tree kept as .prev).
 #     Profiles in /var/lib/rutorrent are not touched.
@@ -96,7 +98,9 @@ user=$(master_user)
 changed=0
 if [[ "${have_rt}" != "${new_rt}" ]]; then
   sbox_rt_install "${new_rt}"
-  sbox_systemctl restart "rtorrent@${user}.service"
+  if sbox_systemd_running; then
+    sbox_rt_ensure_running "${user}" "$(sbox_master_home)"
+  fi
   changed=1
 else
   log "rTorrent ${have_rt} is current."

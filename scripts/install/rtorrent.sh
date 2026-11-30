@@ -10,10 +10,13 @@
 #   - rtorrent@<master>.socket + .service (systemd): the SCGI socket
 #     /run/rtorrent/<master>.sock (<master>:www-data 0660) and rTorrent as a
 #     plain daemon of the master user, started at boot
-#   - ~/.rtorrent.rc from rtorrent/rtorrent.rc, only if there is none:
-#     downloads in ~/torrents/rtorrent, session ~/.sessions, watch dir
-#     ~/rwatch, peers on SBOX_RTORRENT_PORTS (default 4196-5696, which the
-#     firewall opens)
+#   - ~/.rtorrent.rc from rtorrent/rtorrent.rc: downloads in
+#     ~/torrents/rtorrent, session ~/.sessions, watch dir ~/rwatch, peers on
+#     SBOX_RTORRENT_PORTS (default 4196-5696, which the firewall opens). On
+#     the first install an rc already in the home is moved to
+#     ~/.rtorrent.rc.sbox-old-<date>, not used. Later (reinstall, update)
+#     the rc stays as long as rTorrent starts with it and answers on its
+#     socket; otherwise it is moved aside the same way and written fresh
 #   - /srv/rutorrent (release tree) with conf/config.local.php, profiles in
 #     /var/lib/rutorrent; php-fpm (Debian's PHP, version detected)
 #   - ACLs: www-data may pass through the home and read ~/torrents (ruTorrent's
@@ -48,11 +51,8 @@ esac
 
 sbox_require_root "the rtorrent app"
 user=$(master_user)
-group=$(id -gn "${user}")
 home=$(sbox_master_home)
-ports=$(sbox_conf_get SBOX_RTORRENT_PORTS 2>/dev/null || true)
-ports=${ports:-4196-5696}
-[[ "${ports}" =~ ^[0-9]+-[0-9]+$ ]] || die "SBOX_RTORRENT_PORTS must be a range like 4196-5696, not ${ports}"
+sbox_rt_ports >/dev/null
 log "rtorrent app: rTorrent and ruTorrent from their GitHub releases, for ${user}."
 
 pkg_install "${SBOX_RT_BUILD_DEPS[@]}" python3 acl \
@@ -99,16 +99,22 @@ done
 sbox_run setfacl -m u:www-data:--x "${home}"
 sbox_run setfacl -R -m u:www-data:rX,d:u:www-data:rX "${home}/torrents"
 
-# ~/.rtorrent.rc: written once, then the user's.
+# ~/.rtorrent.rc. On the first install an rc found in the home (e.g. one
+# copied from an older server) is not used: it is set aside and sbox-pack's
+# is written (maintainer's decision, 2026-11-30: old configs carry obsolete
+# tweaks and names rTorrent 0.16 rejects). On a reinstall the rc is
+# sbox-pack's, perhaps edited, and is kept as long as rTorrent works with it
+# (checked once rTorrent runs, below).
 rc="${home}/.rtorrent.rc"
+if ! sbox_marker_installed rtorrent && [[ -e "${rc}" || -L "${rc}" ]]; then
+  old_rc="${rc}.sbox-old-$(date +%Y-%m-%d-%H%M%S)"
+  log "Not using the existing ${rc}: it is moved to ${old_rc} (delete it when you no longer need it)."
+  sbox_run mv -- "${rc}" "${old_rc}"
+fi
 if [[ -e "${rc}" || -L "${rc}" ]]; then
-  log "Keeping ${rc}."
-  grep -q '^[[:space:]]*network.scgi.open_systemd' "${rc}" ||
-    warn "${rc} has no 'network.scgi.open_systemd =' line, so ruTorrent cannot reach rTorrent. Compare it with ${SBOX_ROOT}/rtorrent/rtorrent.rc."
+  log "Keeping ${rc} if rTorrent starts with it and answers on its socket."
 else
-  sbox_render_template "${SBOX_ROOT}/rtorrent/rtorrent.rc" "${rc}" 0644 \
-    "MASTER=${user}" "HOME=${home}" "PORTS=${ports}"
-  sbox_run chown "${user}:${group}" "${rc}"
+  sbox_rt_write_rc "${user}" "${home}" "${rc}"
 fi
 
 # systemd units.
@@ -118,7 +124,11 @@ sbox_systemctl daemon-reload
 sbox_systemctl enable --now "php${php_version}-fpm.service"
 sbox_systemctl enable --now "rtorrent@${user}.socket"
 sbox_systemctl enable "rtorrent@${user}.service"
-sbox_systemctl restart "rtorrent@${user}.service"
+if sbox_systemd_running; then
+  sbox_rt_ensure_running "${user}" "${home}"
+else
+  log "systemd is not running here; skipped: starting rtorrent@${user} and checking ${rc}"
+fi
 
 # nginx.
 sbox_render_template "${SBOX_ROOT}/nginx/apps/rutorrent.conf" /etc/nginx/apps/rutorrent.conf 0644 "PHP_SOCK=${php_sock}"
