@@ -10,8 +10,9 @@
 #   4. scripts/tests/test-container.sh: install.sh dry runs in a throwaway
 #      debian:13 container. Skipped when Docker is not usable or with
 #      SBOX_CHECK_NO_DOCKER=1. SBOX_CHECK_FULL=1 adds one real install (slow,
-#      downloads packages inside the container) and test-update.sh: sbox update
-#      from one scratch release to the next, served locally.
+#      downloads packages inside the container), test-update.sh (sbox update
+#      from one scratch release to the next, served locally) and
+#      test-applogin.sh (the apps' own logins, real images, Docker inside).
 #   5. a private-data scan of every public file. The patterns are in
 #      private/scan-patterns.txt, which is gitignored: a public list of
 #      private names would publish exactly what it guards. Without that file
@@ -222,14 +223,16 @@ else
     *) die "container tests failed" ;;
   esac
   if [[ "${SBOX_CHECK_FULL:-0}" == 1 ]]; then
-    set +e
-    bash "${ROOT}/scripts/tests/test-update.sh"
-    status=$?
-    set -e
-    case "${status}" in
-      0 | 77) ;;
-      *) die "update tests failed" ;;
-    esac
+    for t in test-update test-applogin; do
+      set +e
+      bash "${ROOT}/scripts/tests/${t}.sh"
+      status=$?
+      set -e
+      case "${status}" in
+        0 | 77) ;;
+        *) die "${t} failed" ;;
+      esac
+    done
   fi
 fi
 
