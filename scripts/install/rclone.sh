@@ -6,6 +6,10 @@
 # SHA-256 GitHub lists for it), and fuse3 for `rclone mount`. Pin a version
 # with SBOX_RCLONE_TAG=vX.Y.Z. Later: sudo sbox update rclone.
 #
+# /etc/fuse.conf (rclone/fuse.conf, Debian's file with user_allow_other on):
+# a mount the master user makes with --allow-other is then visible to other
+# users, such as the Docker containers. No mount is set up.
+#
 # Nothing is configured: remotes live in the user's own
 # ~/.config/rclone/rclone.conf (rclone config, as that user).
 #
@@ -31,6 +35,7 @@ esac
 
 sbox_require_root "the rclone app"
 pkg_install fuse3 curl python3
+sbox_install_file "${SBOX_ROOT}/rclone/fuse.conf" /etc/fuse.conf 0644
 tag=${SBOX_RCLONE_TAG:-$(sbox_github_latest_tag rclone/rclone)}
 sbox_github_tag_ok "${tag}" || die "SBOX_RCLONE_TAG must look like vX.Y.Z"
 if [[ "$(sbox_rclone_installed)" == "${tag}" ]]; then
