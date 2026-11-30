@@ -1,0 +1,7 @@
+# ll: everything in the folder (hidden files too), long form, folders first.
+# eza where the cli-tools app installed it (amd64), plain ls otherwise.
+if command -v eza >/dev/null 2>&1; then
+  alias ll='eza -laah --group-directories-first'
+else
+  alias ll='ls -lAh --group-directories-first'
+fi

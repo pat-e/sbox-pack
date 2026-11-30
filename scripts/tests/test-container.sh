@@ -557,7 +557,18 @@ grep -B1 -x 'disable=True' /etc/glances/glances.conf | grep -qx '#disable=False'
 grep -A6 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' || fail "glances containers plugin is not off"
 timeout 60 glances -C /etc/glances/glances.conf --stdout load --stop-after 1 >/tmp/gl.out 2>&1 || { cat /tmp/gl.out; fail "glances does not run with the config"; }
 pwsh -NoProfile -Command '$PSVersionTable.PSVersion.Major' | grep -Eq '^[0-9]+$' || fail "pwsh does not run"
-ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, eza, pwsh, sensors"
+grep -c '^# >>> sbox-pack cli-tools' /home/seed/.bashrc | grep -qx 1 || fail "cli-tools block in ~/.bashrc: $(grep -c 'sbox-pack cli-tools' /home/seed/.bashrc)"
+[ "$(stat -c '%U %a' /home/seed/.bashrc)" = "seed 644" ] || fail "~/.bashrc owner/mode: $(stat -c '%U %a' /home/seed/.bashrc)"
+su - seed -c "bash -ic 'alias ll'" 2>/dev/null | grep -q "eza -laah --group-directories-first" || fail "ll is not eza in seed's interactive shell"
+(source /opt/sbox-pack/scripts/lib/common.sh; sbox_bashrc_block cli-tools /opt/sbox-pack/cli-tools/bashrc; sbox_bashrc_block cli-tools /opt/sbox-pack/cli-tools/bashrc) >/dev/null 2>&1
+[ "$(grep -c '^[[:space:]]*alias ll=' /home/seed/.bashrc)" = 2 ] && [ "$(grep -c '^# <<< sbox-pack cli-tools' /home/seed/.bashrc)" = 1 ] || fail "the ~/.bashrc block is not replaced in place"
+cp -p /home/seed/.bashrc /tmp/bashrc.before
+(source /opt/sbox-pack/scripts/lib/common.sh; sbox_bashrc_block cli-tools "") >/dev/null 2>&1
+# (Debian's own .bashrc has a commented #alias ll=..., which stays.)
+if grep -q 'sbox-pack cli-tools\|^[[:space:]]*alias ll=' /home/seed/.bashrc; then fail "remove left the block"; fi
+grep -q 'HISTCONTROL' /home/seed/.bashrc || fail "removing the block touched the rest of ~/.bashrc"
+cp -p /tmp/bashrc.before /home/seed/.bashrc
+ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, eza, pwsh, sensors; ll (eza) in ~/.bashrc, replaced in place, removable"
 
 # rclone app: the newest GitHub release, not Debian's 1.60.
 [ -f /var/lib/sbox-pack/installed/rclone ] || fail "rclone is not marked installed"
