@@ -119,4 +119,4 @@ if ! sbox_dry_run; then
   err=$(sshd -t -f "${staged}" 2>&1) || die "the rendered sshd drop-in is not valid: ${err}"
 fi
 
-log "Base app done. The SSH settings (port ${port}, only ${MASTER}, no root login) are applied at the end of this run, with an automatic revert."
+sbox_note "Base app done. The SSH settings (port ${port}, only ${MASTER}, no root login) are applied at the end of this run, with an automatic revert."

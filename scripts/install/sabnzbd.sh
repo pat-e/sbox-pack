@@ -40,5 +40,5 @@ sbox_master_dir "${home}/Downloads/incomplete"
 sbox_master_dir "${home}/Downloads/complete"
 sbox_master_seed "${SBOX_ROOT}/docker/seed/sabnzbd/sabnzbd.ini" "${dir}/sabnzbd/sabnzbd.ini"
 sbox_docker_app_install sabnzbd
-log "sabnzbd app done: https://$(sbox_web_host)/sabnzbd/"
-log "The wizard asks for your Usenet server. Folders: ~/Downloads/incomplete (temporary) and ~/Downloads/complete, as full paths under the home directory."
+sbox_note "sabnzbd app done: https://$(sbox_web_host)/sabnzbd/"
+sbox_note "The wizard asks for your Usenet server. Folders: ~/Downloads/incomplete (temporary) and ~/Downloads/complete, as full paths under the home directory."

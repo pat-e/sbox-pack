@@ -74,5 +74,5 @@ SBOX_RT_INSTALLING=1 sbox_rtorrent_passwd_refresh
 sbox_install_file "${SBOX_ROOT}/nginx/conf.d/sbox-rutorrent.conf" /etc/nginx/conf.d/sbox-rutorrent.conf 0644
 sbox_docker_app_install rtorrent
 
-log "rtorrent app done: https://$(sbox_web_host)/rutorrent/ (your web login). Peers: 61963/tcp."
-log "Sonarr's download client: rTorrent, host rtorrent, port 8000, URL path RPC2, no SSL, your web login."
+sbox_note "rtorrent app done: https://$(sbox_web_host)/rutorrent/ (your web login). Peers: 61963/tcp."
+sbox_note "Sonarr's download client: rTorrent, host rtorrent, port 8000, URL path RPC2, no SSL, your web login."

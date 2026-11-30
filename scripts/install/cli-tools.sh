@@ -49,4 +49,4 @@ else
   warn "eza and PowerShell come from amd64-only repositories; skipped on $(dpkg --print-architecture)."
 fi
 
-log "cli-tools app done: glances, btop, htop$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
+sbox_note "cli-tools app done: glances, btop, htop$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."

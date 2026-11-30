@@ -81,4 +81,4 @@ for f in speedtest speedtest-download speedtest-upload speedtest-redirect; do
 done
 sbox_nginx_reload
 
-log "openspeedtest app done: https://$(sbox_web_host)/speedtest/ (public, rate-limited)."
+sbox_note "openspeedtest app done: https://$(sbox_web_host)/speedtest/ (public, rate-limited)."

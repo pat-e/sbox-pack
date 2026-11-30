@@ -109,6 +109,7 @@ else
   fi
   sbox_run usermod -aG docker "${user}"
   warn "${user} is now in group docker: docker works without sudo from the next login. That group is root-equivalent (a container can mount /), so protect this account like root."
+  sbox_note "${user} is in group docker: docker works without sudo after logging in again. That group is root-equivalent, so protect this account like root."
 fi
 
 # The Compose project.
@@ -124,4 +125,4 @@ fi
 sbox_run ln -sfn "${SBOX_ROOT}/scripts/sbox-compose" /usr/local/sbin/sbox-compose
 bash "${SBOX_ROOT}/scripts/sbox-compose" install
 
-log "docker app done. As ${user} (after logging in again): cd ~/docker && docker compose ps"
+sbox_note "docker app done. As ${user} (after logging in again): cd ~/docker && docker compose ps"

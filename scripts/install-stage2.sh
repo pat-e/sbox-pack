@@ -155,15 +155,15 @@ summary() {
   log "Master user: ${user}"
   log "Log file: ${SBOX_LOG}"
   case "$(sbox_firewall_result)" in
-    kept) log "Firewall: on (open: $(sbox_firewall_ports | paste -sd' ' -))." ;;
-    staged) log "Firewall: rules staged, not loaded yet (${SBOX_PENDING}/nftables.conf)." ;;
-    reverted) log "Firewall: switched off again (the change was undone)." ;;
+    kept) sbox_note "Firewall: on (open: $(sbox_firewall_ports | paste -sd' ' -))." ;;
+    staged) sbox_note "Firewall: rules staged, not loaded yet (${SBOX_PENDING}/nftables.conf)." ;;
+    reverted) sbox_note "Firewall: switched off again (the change was undone)." ;;
   esac
   case "$(sbox_ssh_result)" in
-    kept) log "SSH: only ${user} may log in now, on port $(sbox_conf_get SBOX_SSH_PORT || true); root login is off. sudo asks for the password." ;;
-    staged) log "SSH was not changed yet; the new settings are staged in ${SBOX_PENDING}. Log in as ${user}; sudo asks for the password." ;;
-    reverted) log "SSH is back to its previous settings (the change was undone). Log in as ${user}; sudo asks for the password." ;;
-    *) log "SSH was not changed. Log in as ${user} with the provider image's sshd; sudo asks for the password." ;;
+    kept) sbox_note "SSH: only ${user} may log in now, on port $(sbox_conf_get SBOX_SSH_PORT || true); root login is off. sudo asks for the password." ;;
+    staged) sbox_note "SSH was not changed yet; the new settings are staged in ${SBOX_PENDING}. Log in as ${user}; sudo asks for the password." ;;
+    reverted) sbox_note "SSH is back to its previous settings (the change was undone). Log in as ${user}; sudo asks for the password." ;;
+    *) sbox_note "SSH was not changed. Log in as ${user} with the provider image's sshd; sudo asks for the password." ;;
   esac
   for app in "${skipped[@]+"${skipped[@]}"}"; do
     if [[ "${app}" == base ]]; then
@@ -180,7 +180,11 @@ summary() {
     done
     log "Nothing was marked installed for those apps. When the script is in the tree, run: sudo sbox install <app>"
   fi
-  log "Manage this machine with: sudo sbox"
+  sbox_note "Manage this machine with: sudo sbox (sbox list, sbox install <app>, sbox update)."
+  local notes
+  if ! sbox_dry_run && notes=$(sbox_notes_file) && [[ -f "${notes}" ]]; then
+    log "The important lines above are also saved in ${notes}."
+  fi
   if [[ "${SBOX_LOCAL:-0}" == 1 ]]; then
     log "A later sudo ./install.sh --local only refreshes the scripts. It does not create the user again."
   fi
@@ -276,6 +280,9 @@ main() {
     fi
   else
     create_master "${user}"
+  fi
+  if ! sbox_dry_run; then
+    sbox_notes_begin "first install"
   fi
 
   # Link before the app scripts, so a later app failure still leaves `sbox`

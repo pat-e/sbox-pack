@@ -31,4 +31,4 @@ esac
 sbox_require_root "the filezilla app"
 log "filezilla app: FileZilla in ~/docker."
 sbox_docker_app_install filezilla
-log "filezilla app done: https://$(sbox_web_host)/ftp/"
+sbox_note "filezilla app done: https://$(sbox_web_host)/ftp/"

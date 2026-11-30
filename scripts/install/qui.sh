@@ -31,5 +31,5 @@ esac
 sbox_require_root "the qui app"
 log "qui app: qui in ~/docker."
 sbox_docker_app_install qui
-log "qui app done: https://$(sbox_web_host)/qui/"
-log "Create the qui account on the first visit, then add qBittorrent as http://qbittorrent:10767 with its WebUI login."
+sbox_note "qui app done: https://$(sbox_web_host)/qui/"
+sbox_note "Create the qui account on the first visit, then add qBittorrent as http://qbittorrent:10767 with its WebUI login."

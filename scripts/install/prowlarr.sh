@@ -31,6 +31,6 @@ esac
 sbox_require_root "the prowlarr app"
 log "prowlarr app: Prowlarr in ~/docker."
 sbox_docker_app_install prowlarr
-log "prowlarr app done: https://$(sbox_web_host)/prowlarr/"
-log "On the first visit Prowlarr asks for a login method: pick Forms."
-log "Apps: Sonarr at http://sonarr:8989/sonarr; FlareSolverr (if installed) at http://flaresolverr:8191."
+sbox_note "prowlarr app done: https://$(sbox_web_host)/prowlarr/"
+sbox_note "On the first visit Prowlarr asks for a login method: pick Forms."
+sbox_note "Apps: Sonarr at http://sonarr:8989/sonarr; FlareSolverr (if installed) at http://flaresolverr:8191."
