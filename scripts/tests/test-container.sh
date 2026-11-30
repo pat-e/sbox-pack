@@ -143,7 +143,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent,wireguard,cli-tools' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent,wireguard,cli-tools,openspeedtest' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -602,6 +602,28 @@ grep -A3 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' |
 timeout 60 glances -C /etc/glances/glances.conf --stdout load --stop-after 1 >/tmp/gl.out 2>&1 || { cat /tmp/gl.out; fail "glances does not run with the config"; }
 pwsh -NoProfile -Command '$PSVersionTable.PSVersion.Major' | grep -Eq '^[0-9]+$' || fail "pwsh does not run"
 ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, eza, pwsh, sensors"
+
+# openspeedtest app: public, the pinned tree, the HTTP/2 upload fix, limits.
+[ -f /var/lib/sbox-pack/installed/openspeedtest ] || fail "openspeedtest is not marked installed"
+grep -q 'matches the pinned SHA-256' /tmp/err || fail "no SHA-256 check of OpenSpeedTest in the install log"
+[ -f /srv/openspeedtest/index.html ] && [ ! -e /srv/openspeedtest/hosted.html ] && [ "$(stat -c %U /srv/openspeedtest/index.html)" = root ] || fail "/srv/openspeedtest"
+[ "$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' https://127.0.0.1/speedtest)" = "301 https://127.0.0.1/speedtest/" ] || fail "/speedtest does not redirect"
+hdr=$(curl -sk -D - -o /tmp/st.html https://127.0.0.1/speedtest/)
+printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q 'OpenSpeedTest' /tmp/st.html || fail "/speedtest/ without a login: $(printf '%s' "$hdr" | head -n 1)"
+printf '%s' "$hdr" | grep -qi '^cache-control: no-store' && printf '%s' "$hdr" | grep -qi '^strict-transport-security' || fail "speedtest headers: $hdr"
+if grep -Eq '(src|href)="/assets' /tmp/st.html; then fail "index.html uses absolute asset paths"; fi
+[ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/speedtest/assets/js/darkmode.js)" = 200 ] || fail "speedtest assets"
+[ "$(curl -sk --http2 -o /dev/null -w '%{http_code} %{size_download}' https://127.0.0.1/speedtest/downloading)" = "200 31457280" ] || fail "speedtest download"
+head -c 20971520 /dev/urandom >/tmp/ul.bin
+up=$(curl -sk --http2 -o /dev/null --limit-rate 10M -w '%{http_code} %{size_upload} %{time_total}' -X POST --data-binary @/tmp/ul.bin https://127.0.0.1/speedtest/upload)
+set -- $up
+[ "$1" = 200 ] && [ "$2" = 20971520 ] && awk -v t="$3" 'BEGIN { exit !(t >= 1.5) }' || fail "HTTP/2 upload answered early (code, bytes sent, seconds: $up)"
+rm -f /tmp/ul.bin
+seq 300 | xargs -P 30 -I{} curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1/speedtest/ >/tmp/burst
+grep -qx 429 /tmp/burst || fail "no 429 from the rate limit ($(sort /tmp/burst | uniq -c | tr '\n' ' '))"
+grep -q 'limiting requests' /var/log/nginx/error.log || fail "nginx did not log the rate limit"
+fail2ban-regex /var/log/nginx/error.log /etc/fail2ban/filter.d/nginx-limit-req.conf | grep -Eq '^Lines: .*[1-9][0-9]* matched' || fail "fail2ban's nginx-limit-req filter does not match the rate-limit lines"
+ok "openspeedtest: pinned tree, public page (no-store, HSTS, relative assets), 30 MB download, HTTP/2 upload read completely, 429 + fail2ban on bursts"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
