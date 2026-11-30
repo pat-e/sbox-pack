@@ -35,6 +35,8 @@ Usage: sbox <command> [options]
   sbox passwd <name>           change an FTP-only user's password
   sbox users                   list FTP-only users
   sbox fixperms <name>         fix ownership inside an FTP-only user's home
+  sbox wg peer add <name>      add a WireGuard peer (also: peer list|show|remove)
+  sbox wg --status             WireGuard interface, peers, forwarding and NAT
 
 sbox adduser creates FTP-only accounts. It does not create a login user.
 Commands that change the system need root (sudo sbox ...).
@@ -219,6 +221,17 @@ cmd_remove() {
   # Close the app's ports and drop its fail2ban jails now, not at the next
   # install run.
   sbox_finish
+}
+
+# sbox wg ...: the WireGuard app's own tool (peers, status).
+cmd_wg() {
+  if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
+    bash "${SBOX_ROOT}/wireguard/sbox-wg-install.sh" --help
+    return 0
+  fi
+  sbox_marker_installed wireguard || die "the wireguard app is not installed: sudo sbox install wireguard"
+  [[ "$1" != setup ]] || usage_error "setup is run by: sudo sbox install wireguard"
+  exec bash "${SBOX_ROOT}/wireguard/sbox-wg-install.sh" "$@"
 }
 
 cmd_update() {
@@ -469,6 +482,10 @@ main() {
     rollback)
       shift
       cmd_rollback "$@"
+      ;;
+    wg)
+      shift
+      cmd_wg "$@"
       ;;
     adduser | deluser | passwd | users | fixperms)
       local name=$1

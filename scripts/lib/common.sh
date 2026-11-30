@@ -1975,12 +1975,24 @@ _sbox_fw_rule() {
   fi
 }
 
+# "name hash; ..." for the fragments in SBOX_NFT_FRAGMENTS, or "none".
+_sbox_fw_fragments() {
+  local f list=""
+  shopt -s nullglob
+  for f in "${SBOX_NFT_FRAGMENTS}"/*.nft; do
+    list+="${list:+; }$(basename -- "${f}") $(sha256sum -- "${f}" | cut -c1-16)"
+  done
+  shopt -u nullglob
+  printf '%s\n' "${list:-none}"
+}
+
 sbox_firewall_render() {
   local dest=$1 ports tcp udp
   ports=$(sbox_firewall_ports)
   tcp=$(_sbox_fw_rule tcp <<<"${ports}")
   udp=$(_sbox_fw_rule udp <<<"${ports}")
-  sbox_render_template "${SBOX_ROOT}/nftables/nftables.conf" "${dest}" 0644 "TCP_RULE=${tcp}" "UDP_RULE=${udp}"
+  sbox_render_template "${SBOX_ROOT}/nftables/nftables.conf" "${dest}" 0644 \
+    "TCP_RULE=${tcp}" "UDP_RULE=${udp}" "FRAGMENTS=$(_sbox_fw_fragments)"
 }
 
 _sbox_fw_loaded() {

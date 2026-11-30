@@ -92,6 +92,8 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `sudo sbox passwd <name>` | Change an FTP-only user's password |
 | `sbox users` | List FTP-only users |
 | `sudo sbox fixperms <name>` | Fix ownership/permissions in an FTP user's home |
+| `sudo sbox wg peer add <name>` | Add a WireGuard peer (also `peer list`, `peer show <name> [--qr]`, `peer remove <name>`) |
+| `sudo sbox wg --status` | WireGuard interface, peers, forwarding and NAT |
 
 Example: `sudo sbox adduser ftpfriend`
 
@@ -120,6 +122,10 @@ GitHub release of their authors. `sudo sbox update rtorrent` follows those relea
 - **No secrets in this repo.** Passwords are never passed as arguments or logged. Server-specific values live only on the server.
 
 ## Documentation
+
+- [docs/apps/nginx.md](docs/apps/nginx.md): the web locations and which ones skip basic auth
+- [docs/apps/ports.md](docs/apps/ports.md): the public ports
+- [docs/apps/wireguard.md](docs/apps/wireguard.md): the WireGuard exit node, its peers and importing an existing server
 
 A fuller user guide will follow in `docs/`.
 

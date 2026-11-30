@@ -1,0 +1,43 @@
+# /etc/sbox-pack/nftables.d/wireguard.nft, rendered by the wireguard app
+# (wireguard/sbox-wg-install.sh). /etc/nftables.conf includes it after its own
+# table definition, so these chains join "table inet sbox" and are loaded in
+# the same transaction (and deleted with it). Edit the repo template.
+#
+# The server is an internet exit for its WireGuard peers: their packets come
+# in on @IF@, leave on @WAN@ and are masqueraded to the server's address.
+# wg-quick has no PostUp/PostDown rules; forwarding and NAT live only here.
+table inet sbox {
+    # Every forwarded packet passes this chain AND Docker's ip filter FORWARD
+    # chain. Docker leaves that chain's policy at ACCEPT because
+    # /etc/docker/daemon.json sets "ip-forward-no-drop": true, so this chain
+    # decides. Its policy is drop: the host routes nothing it was not told to.
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+
+        # Tunnelled TCP: fit the MSS to the route's MTU (WireGuard's 1420 is
+        # smaller than the peers' LAN MTU), so large packets are not lost.
+        iifname "@IF@" tcp flags syn / syn,rst tcp option maxseg size set rt mtu
+        oifname "@IF@" tcp flags syn / syn,rst tcp option maxseg size set rt mtu
+
+        # Peers to the internet, and nothing else: not peer to peer, and not
+        # to a container (the Docker rules below would accept that).
+        iifname "@IF@" oifname "@WAN@" ip saddr @SUBNET@ accept
+        iifname "@IF@" drop
+
+        # Docker's bridges (docker0 and Compose's br-<id>): published ports
+        # and the containers' own traffic. Docker's chains filter these.
+        iifname "docker0" accept
+        oifname "docker0" accept
+        iifname "br-*" accept
+        oifname "br-*" accept
+    }
+
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+
+        ip saddr @SUBNET@ oifname "@WAN@" masquerade
+    }
+}
