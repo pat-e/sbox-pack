@@ -348,28 +348,23 @@ code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Orig
 code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://127.0.0.1' --data x=1 https://127.0.0.1/rutorrent/x)
 kill "$echo_pid"
 [ "$code" = 200 ] || fail "rtorrent.conf: a same-site POST answered $code"
-# filebrowser.conf: single sign-on, nginx names the user in X-Remote-User
-# (a client's own header is replaced); the share paths are open and never
-# carry a user.
+# filebrowser.conf: no basic auth (its own login; share links work for
+# anyone).
 python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = ("user=" + (self.headers.get("X-Remote-User") or "")).encode()
+        body = b"fb"
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", 19754), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-a=$(curl -sk --netrc-file /root/netrc -H 'X-Remote-User: admin' https://127.0.0.1/filebrowser/files/)
-b=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/filebrowser/files/)
-c=$(curl -sk -H 'X-Remote-User: seed' https://127.0.0.1/filebrowser/share/abc123)
-d=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/filebrowser/api/login)
+a=$(curl -sk https://127.0.0.1/filebrowser/share/abc123)
+b=$(curl -sk https://127.0.0.1/filebrowser/files/)
 kill "$echo_pid"
-[ "$a" = "user=seed" ] || fail "filebrowser.conf: the backend got $a (must be the logged-in user, never the client's header)"
-[ "$b" = 401 ] || fail "filebrowser.conf: no login needed ($b)"
-[ "$c" = "user=" ] || fail "filebrowser-share.conf: a share request carried a user: $c"
-[ "$d" = 401 ] || fail "filebrowser: /api/login is open ($d)"
+[ "$a" = fb ] && [ "$b" = fb ] || fail "filebrowser.conf asks for the web login (share: $a, files: $b)"
+[ ! -e /src/nginx/apps/filebrowser-share.conf ] || fail "filebrowser-share.conf is back"
 
 # sabnzbd.conf: SABnzbd builds some links from Host 127.0.0.1:65080
 # (the wizard's last link); nginx turns them, and such redirects, into /.
@@ -391,7 +386,7 @@ kill "$echo_pid"
 [ "$page" = '<a href="/sabnzbd">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd.conf did not rewrite the links: $page"
 [ "$loc" = "https://127.0.0.1/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
 rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; filebrowser: X-Remote-User from nginx only, shares open)"
+ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; filebrowser: no web login, shares open)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 80 -subj /CN=host.example.com \

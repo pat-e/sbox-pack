@@ -3,10 +3,10 @@
 #   a privileged debian:13 container runs a real Docker daemon; install.sh
 #   --local installs nginx and docker, then `sbox install` installs
 #   qBittorrent, FileBrowser, Syncthing, Sonarr, Prowlarr and qui. Single
-#   sign-on: Sonarr/Prowlarr External (API still needs the key), FileBrowser
-#   proxy login, Syncthing without a GUI login, qBittorrent open only for
-#   the gateway nginx uses; qui and qBittorrent (for other containers) take
-#   the master login and refuse a wrong one. `sbox logins` re-applies and
+#   sign-on: Sonarr/Prowlarr External (API still needs the key), Syncthing
+#   without a GUI login, qBittorrent open only for the gateway nginx uses;
+#   FileBrowser, qui and qBittorrent (for other containers) take the master
+#   login and refuse a wrong one. `sbox logins` re-applies and
 #   refuses a wrong master password; migration 0005 converts an old setup. Jellyfin (a 1 GB image) is left out; its wizard helper
 #   is the same code path as the others (applogin.py).
 # Run by check.sh with SBOX_CHECK_FULL=1. Needs Docker with --privileged and
@@ -75,9 +75,11 @@ check_access() {
   [ "${got}" = 204 ] || fail "qbittorrent refuses the master login from another container: ${got}"
   got=$(docker exec prowlarr curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=seed --data-urlencode "password=wrong" -H 'Referer: http://qbittorrent:10767' http://qbittorrent:10767/api/v2/auth/login)
   [ "${got}" = 401 ] || fail "qbittorrent takes a wrong password from another container: ${got}"
-  # FileBrowser: the user nginx names, no password; nobody without the header.
-  [ "$(code -X POST -H 'X-Remote-User: seed' http://127.0.0.1:19754/filebrowser/api/login)" = 200 ] || fail "filebrowser proxy login"
-  [ "$(code -X POST http://127.0.0.1:19754/filebrowser/api/login)" != 200 ] || fail "filebrowser logs in without the header"
+  # FileBrowser: its own login, the master user (outside the web login, so
+  # share links work for anyone); a header cannot log anyone in.
+  [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${pw}\"}" http://127.0.0.1:19754/filebrowser/api/login)" = 200 ] || fail "filebrowser refuses the master login"
+  [ "$(code -X POST -H 'Content-Type: application/json' -d '{"username":"seed","password":"wrong"}' http://127.0.0.1:19754/filebrowser/api/login)" = 403 ] || fail "filebrowser takes a wrong password"
+  [ "$(code -X POST -H 'X-Remote-User: seed' http://127.0.0.1:19754/filebrowser/api/login)" != 200 ] || fail "filebrowser logs in by header"
   # Syncthing: no GUI login of its own.
   if grep -q '<user>\|<password>' /home/seed/docker/syncthing/config.xml; then fail "syncthing still has a GUI login"; fi
   [ "$(code http://127.0.0.1:8384/)" = 200 ] || fail "syncthing GUI"
@@ -104,7 +106,7 @@ wait_apps
 check_access
 # FileBrowser's user list through its API (the database is locked while it
 # runs); only an admin may read it, so a 200 also proves seed is one.
-tok=$(curl -s -X POST -H 'X-Remote-User: seed' http://127.0.0.1:19754/filebrowser/api/login)
+tok=$(curl -s -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${pw}\"}" http://127.0.0.1:19754/filebrowser/api/login)
 [ "$(curl -s -o /tmp/fbusers -w '%{http_code}' -H "X-Auth: ${tok}" http://127.0.0.1:19754/filebrowser/api/users)" = 200 ] || fail "FileBrowser's seed is not an admin"
 python3 -c 'import json; n = sorted(u["username"] for u in json.load(open("/tmp/fbusers"))); assert n == ["seed"], n' || fail "FileBrowser's users: $(cat /tmp/fbusers)"
 for f in .sbox-users.json .sbox-users-in.json users.backup.json; do [ ! -e "/home/seed/docker/filebrowser/database/$f" ] || fail "FileBrowser's $f was left behind"; done
@@ -112,7 +114,7 @@ grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /hom
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
 grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
 curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath | grep -qx '/home/seed/torrents/qbittorrent' || fail "qBittorrent reports another default save path: $(curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath)"
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), FileBrowser proxy login (admin gone), Syncthing open, qBittorrent open for nginx only; qui and qBittorrent (for other apps) take the master login and refuse a wrong one"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser (admin gone), qui and qBittorrent (for other apps) take the master login and refuse a wrong one"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }
@@ -124,9 +126,14 @@ check_access
 sed -i 's|<AuthenticationMethod>External</AuthenticationMethod>|<AuthenticationMethod>Forms</AuthenticationMethod>|' /home/seed/docker/sonarr/config.xml
 docker restart sonarr >/dev/null && wait_apps
 bash /opt/sbox-pack/scripts/migrations/0005-single-sign-on.sh </dev/null >/tmp/mig.out 2>&1 || { tail -n 20 /tmp/mig.out; fail "migration 0005"; }
+# Migration 0006 on an rc.20 FileBrowser (proxy login): its own login again.
+docker stop filebrowser >/dev/null
+docker run --rm --user "$(id -u seed):$(id -g seed)" -v /home/seed/docker/filebrowser/database:/database -w /database --entrypoint filebrowser filebrowser/filebrowser:v2 config set --auth.method=proxy --auth.header=X-Remote-User -d /database/filebrowser.db >/dev/null 2>&1
+docker start filebrowser >/dev/null
+bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null >/tmp/mig6.out 2>&1 || { tail -n 20 /tmp/mig6.out; fail "migration 0006"; }
 wait_apps
 check_access
-ok "sbox logins: refuses a wrong master password, re-applies on all six; migration 0005 brings a Forms Sonarr to single sign-on without a password"
+ok "sbox logins: refuses a wrong master password, re-applies on all six; migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
 printf 'all steps done\n'
 INNER
 out=$(docker run --rm --privileged -v /var/lib/docker -v /var/lib/containerd -v "${src}:/src:ro" "${IMAGE}" bash /src/.test-inner.sh </dev/null 2>&1) || status=$?
