@@ -143,7 +143,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent,wireguard' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent,wireguard,cli-tools' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -592,6 +592,17 @@ if sbox wg peer add 'Bad Name' >/dev/null 2>&1; then fail "peer add took a bad n
 sbox wg --status >/tmp/wg3 2>&1 && grep -q 'forward chain loaded' /tmp/wg3 || { cat /tmp/wg3; fail "sbox wg --status"; }
 ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client config + VPN client env, no key in logs, peer add/list/show/remove, --status"
 
+# cli-tools app: the five tools, glances without its recommends (no
+# python3-docker), Debian's glances.conf kept, containers plugin off.
+[ -f /var/lib/sbox-pack/installed/cli-tools ] || fail "cli-tools is not marked installed"
+for exe in glances btop htop eza pwsh sensors; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
+if dpkg-query -W -f '${Status}' python3-docker 2>/dev/null | grep -q 'ok installed'; then fail "python3-docker was installed with glances"; fi
+ls /etc/glances/glances.conf.bak-* >/dev/null 2>&1 || fail "Debian's glances.conf was not backed up"
+grep -A3 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' || fail "glances containers plugin is not off"
+timeout 60 glances -C /etc/glances/glances.conf --stdout load --stop-after 1 >/tmp/gl.out 2>&1 || { cat /tmp/gl.out; fail "glances does not run with the config"; }
+pwsh -NoProfile -Command '$PSVersionTable.PSVersion.Major' | grep -Eq '^[0-9]+$' || fail "pwsh does not run"
+ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, eza, pwsh, sensors"
+
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
 [ "$st" -eq 0 ] && grep -q 'already installed. Refreshing' /tmp/err2 || { cat /tmp/err2; fail "second run: status $st"; }
@@ -641,11 +652,13 @@ SBOX_NONINTERACTIVE=1 bash /opt/sbox-pack/wireguard/sbox-wg-install.sh setup >/s
 . /opt/sbox-pack/scripts/lib/common.sh
 SBOX_ROOT=/opt/sbox-pack sbox_firewall_render /root/nft.conf >/dev/null 2>&1
 nft add table ip filter && nft -f /root/nft.conf || { echo nft >/share/srv.fail; exit 1; }
+# Checked right after loading: nothing changes the rules afterwards.
+nft list chain inet sbox forward >/root/fwd.txt 2>&1
+grep -q "policy drop" /root/fwd.txt || { { echo "forward policy:"; cat /root/fwd.txt; } >/share/srv.fail; exit 1; }
 wg-quick up wg1000 >>/share/srv.log 2>&1 || { echo wg-quick >/share/srv.fail; exit 1; }
 install -m 0644 /etc/sbox-pack/wireguard/seed.conf /share/client.conf
 touch /share/ready
 for i in $(seq 90); do [ -f /share/done ] && break; sleep 1; done
-nft list chain inet sbox forward | grep -q "policy drop" || echo "forward policy" >/share/srv.fail
 ' >/dev/null
 docker run --rm --network "${net}" --cap-add NET_ADMIN -v "${share}:/share" "${IMAGE}" bash -c '
 set -u

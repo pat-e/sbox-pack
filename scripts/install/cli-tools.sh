@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# install/cli-tools.sh — terminal tools: glances, btop, htop, eza, PowerShell.
+#
+#   - btop, htop: Debian packages; no service.
+#   - glances: Debian package, installed WITHOUT its recommended packages,
+#     because they include python3-docker (old Docker API; never installed
+#     next to docker-ce). lm-sensors is installed on its own for temperatures.
+#     Debian enables a root glances.service (a web/XML-RPC server nothing
+#     uses) on install; it is disabled and stopped right away. glances is
+#     for the terminal: run `glances` over SSH.
+#     /etc/glances/glances.conf: Debian's file with the [containers] plugin
+#     off (Debian's copy kept as .bak-<date>).
+#   - eza and PowerShell (pwsh): from the apt sources bootstrap.sh added
+#     (deb.gierens.de, packages.microsoft.com); amd64 only.
+#
+# Usage: cli-tools.sh [--dry-run]
+# Exit codes: 0 ok, 1 error, 2 usage.
+
+set -Eeuo pipefail
+
+SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
+export SBOX_ROOT
+# shellcheck source=scripts/lib/common.sh
+source "${SBOX_ROOT}/scripts/lib/common.sh"
+
+case "${1:-}" in
+  "") ;;
+  --dry-run) export SBOX_DRY_RUN=1 ;;
+  -h | --help)
+    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  *) usage_error "unknown argument: $1" ;;
+esac
+
+sbox_require_root "the cli-tools app"
+log "cli-tools app: glances, btop, htop, eza, PowerShell."
+
+pkg_install btop htop lm-sensors
+pkg_install --no-install-recommends glances
+sbox_systemctl disable --now glances.service
+sbox_install_file "${SBOX_ROOT}/cli-tools/glances.conf" /etc/glances/glances.conf 0644
+
+if [[ "$(dpkg --print-architecture)" == amd64 ]]; then
+  [[ -f /etc/apt/sources.list.d/sbox-eza.sources && -f /etc/apt/sources.list.d/sbox-microsoft-powershell.sources ]] ||
+    die "the eza/PowerShell apt sources are missing; run: sudo bash ${SBOX_ROOT}/scripts/bootstrap.sh --only sources"
+  pkg_install eza powershell
+else
+  warn "eza and PowerShell come from amd64-only repositories; skipped on $(dpkg --print-architecture)."
+fi
+
+log "cli-tools app done: glances, btop, htop$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
