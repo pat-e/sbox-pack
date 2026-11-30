@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install/filebrowser.sh — the filebrowser app: FileBrowser (filebrowser/filebrowser:v2).
+# install/filebrowser.sh — the filebrowser app: FileBrowser (filebrowser/filebrowser:latest).
 # A Docker app: one service in the master user's ~/docker project
 # (docker/compose.d/filebrowser.yml), started with profile "filebrowser".
 #

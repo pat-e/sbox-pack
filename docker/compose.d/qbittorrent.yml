@@ -1,11 +1,12 @@
-# qBittorrent (linuxserver.io). Pinned: it keeps state for every torrent.
+# qBittorrent (linuxserver.io). Image: latest (maintainer's decision, 2026-11-30): `sudo sbox update`
+# saves ~/docker first; pin a version in docker-compose.override.yml.
 # The web UI listens on 10767 inside and outside the container, so the
 # port in its config and the published port agree. The peer port is the
 # one public port of this app (docs/apps/ports.md); Docker publishes it,
 # not the firewall's input chain.
 services:
   qbittorrent:
-    image: lscr.io/linuxserver/qbittorrent:5.3.1_v2.1.3-ls491
+    image: lscr.io/linuxserver/qbittorrent:latest
     container_name: qbittorrent
     hostname: ${SBOX_HOSTNAME}
     profiles: ["qbittorrent"]

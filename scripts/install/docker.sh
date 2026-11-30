@@ -95,6 +95,8 @@ sbox_install_file "${SBOX_ROOT}/docker/daemon.json" /etc/docker/daemon.json 0644
 sbox_docker_wait_dns_install
 sbox_pkg_update || die "apt-get update failed after adding Docker's repository."
 pkg_install "${DOCKER_PACKAGES[@]}" || die "installing docker-ce failed."
+# 7-Zip: sbox update saves ~/docker with it before the images are pulled.
+pkg_install 7zip || die "installing 7zip failed."
 sbox_systemctl enable --now containerd.service docker.service
 if ((daemon_changed)) && sbox_systemd_running && ! sbox_dry_run; then
   # The package may have started dockerd before; it reads daemon.json only

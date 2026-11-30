@@ -66,7 +66,22 @@ takes the user out of the group again.
 - no `network_mode: host`, no `privileged: true`, no Docker socket;
 - `restart: unless-stopped`; no systemd units for containers;
 - `PUID`/`PGID`/`TZ`/`UMASK` from `.env` (jlesage images: `USER_ID`/`GROUP_ID`);
-- pinned tags for stateful apps (qBittorrent, Sonarr, Jellyfin, qui).
+- `:latest` for every image (maintainer's decision, 2026-11-30). `sudo sbox
+  update` saves `~/docker` as `~/backup/docker-before-update.7z` before it
+  pulls (one archive, replaced each time).
+
+## Pinning one app
+
+To hold an app at a version, name it in `~/docker/docker-compose.override.yml`
+(sbox-pack never touches that file; `docker compose` merges it in):
+
+```yaml
+services:
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:4.0.20.3014-ls7
+```
+
+Remove the entry to follow `latest` again.
 
 ## Images
 
@@ -82,8 +97,24 @@ official image. FileZilla is the maintainer's exception (jlesage).
 | qui | `ghcr.io/autobrr/qui` | 127.0.0.1:10334 → `/qui/` |
 | syncthing | `lscr.io/linuxserver/syncthing` | 127.0.0.1:8384 → `/syncthing/`; 22000 tcp/udp public |
 | flaresolverr | `ghcr.io/flaresolverr/flaresolverr` | 127.0.0.1:8191 (no web UI) |
-| filebrowser | `filebrowser/filebrowser:v2` | 127.0.0.1:19754 → `/filebrowser/` |
+| filebrowser | `filebrowser/filebrowser:latest` | 127.0.0.1:19754 → `/filebrowser/` |
 | filezilla | `jlesage/filezilla` | 127.0.0.1:5800 → `/ftp/` |
 | jdownloader | `jlesage/jdownloader-2` | 127.0.0.1:5801 → `/jdown/` |
 | jellyfin (optional) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |
 | rtorrent | `crazymax/rtorrent-rutorrent` (maintainer's choice: everything ruTorrent's plugins need in one image) | 127.0.0.1:8080 → `/rutorrent/`; 61963 tcp public; XMLRPC `http://rtorrent:8000/RPC2` on the Compose network only |
+
+## Restoring ~/docker
+
+`sudo sbox update` saves `~/docker` (every app's settings and databases) as
+`~/backup/docker-before-update.7z` right before it pulls new images; only the
+newest archive is kept. If an app breaks after an update:
+
+```bash
+cd ~ && docker compose -f docker/docker-compose.yml down
+mv docker docker.broken
+7z x backup/docker-before-update.7z
+cd docker && docker compose up -d
+```
+
+To stay on the old version afterwards, pin it in
+`docker-compose.override.yml` (see "Pinning one app").
