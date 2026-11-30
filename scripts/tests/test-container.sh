@@ -96,6 +96,7 @@ run bash /src/install.sh --local --dry-run </dev/null
 grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry run did not plan the master prompt"
 [ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr filebrowser filezilla jdownloader" ] || fail "default install order: $(order)"
 grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
+grep -q 'Would ask: Reboot now' /tmp/err || fail "the dry run does not plan the reboot question"
 ok "interactive dry run (jellyfin off by default)"
 
 printf '%s\n' 'SBOX_MASTER="seed"' 'SBOX_APPS="nginx sonarr"' >/tmp/answers
@@ -168,7 +169,8 @@ printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftp
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
 [ "$st" -eq 0 ] || { tail -n 30 /tmp/err; fail "install: status $st"; }
-ok "install finished"
+grep -q 'Not rebooting (SBOX_REBOOT=yes' /tmp/err || fail "an unattended install without SBOX_REBOOT must not reboot"
+ok "install finished (no reboot without SBOX_REBOOT=yes)"
 
 [ "$(id -u seed)" = 1000 ] || fail "seed is not uid 1000"
 id -nG seed | tr ' ' '\n' | grep -qx sudo || fail "seed is not in group sudo"

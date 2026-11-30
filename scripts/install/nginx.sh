@@ -104,6 +104,8 @@ elif ! sbox_dry_run; then
 
 The host name must already point at this server in DNS, and port 80 must be reachable from the internet. If not, choose No; run sudo sbox install letsencrypt later."; then
     le_run=1
+  else
+    sbox_note "No Let's Encrypt certificate yet: browsers warn about the self-signed one. Get one with: sudo sbox install letsencrypt"
   fi
 fi
 if ((le_run)); then

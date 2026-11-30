@@ -190,6 +190,39 @@ summary() {
   fi
 }
 
+# The last question (maintainer's wish, 2026-11-30): a fresh boot starts
+# every service with its final settings (and a new kernel, if the upgrade
+# brought one; the docker group only counts after a new login anyway).
+# Asked on the terminal, not in a dialog, so the summary above stays
+# readable. Unattended: only with SBOX_REBOOT=yes in the answers file.
+offer_reboot() {
+  local user=$1 answer="" port
+  if sbox_dry_run; then
+    log "Would ask: Reboot now? [Y/n]"
+    return 0
+  fi
+  if sbox_noninteractive; then
+    if [[ "${SBOX_REBOOT:-no}" != yes ]]; then
+      log "Not rebooting (SBOX_REBOOT=yes in the answers file would). A reboot is a good idea: sudo reboot"
+      return 0
+    fi
+  else
+    [[ -t 0 ]] || return 0
+    read -r -p "Last question: reboot now? [Y/n] " answer || answer=n
+    if [[ -n "${answer}" && "${answer}" != [yY]* ]]; then
+      log "Not rebooting. Later: sudo reboot"
+      return 0
+    fi
+  fi
+  if ! sbox_systemd_running; then
+    log "systemd is not running here; not rebooting."
+    return 0
+  fi
+  port=$(sbox_conf_get SBOX_SSH_PORT 2>/dev/null || true)
+  log "Rebooting now. Log in again in a minute or two as ${user}${port:+ (SSH port ${port})}; the notes are in ~${user}/${SBOX_NOTES_NAME}."
+  systemctl reboot
+}
+
 main() {
   case "${1:-}" in
     -h | --help)
@@ -295,6 +328,7 @@ main() {
   sbox_finish
   summary "${user}" "${skipped[@]+"${skipped[@]}"}"
   bash "${SBOX_ROOT}/scripts/sbox" list
+  offer_reboot "${user}"
 }
 
 main "$@"

@@ -49,6 +49,7 @@ What the installer does:
 1. Checks for Debian 13, amd64, root, and that no other panel or installer is present. It changes nothing if a check fails.
 2. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo), the eza and PowerShell apt sources, and unattended security upgrades.
 3. Opens the TUI.
+4. At the very end, asks `Reboot now? [Y/n]`. A fresh boot starts every service with its final settings. Unattended installs reboot only with `SBOX_REBOOT=yes` in the answers file.
 
 ## What the TUI asks
 
