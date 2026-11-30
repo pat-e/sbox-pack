@@ -11,6 +11,8 @@
 #       migration once and notes it in ~/install_log.txt
 #       a second update runs no migration again
 #       sbox rollback brings A back
+#       B's install.sh on that server asks before updating, then updates
+#       in place (SBOX_UPDATE=yes), and refuses the same version
 # Run by check.sh with SBOX_CHECK_FULL=1. Needs git and Docker (the
 # container downloads Debian packages). Exit codes: 0 ok, 1 failed,
 # 77 skipped (no Docker).
@@ -80,13 +82,13 @@ printf '[{"name": "%s"}, {"name": "%s"}, {"name": "v0.8.0-rc.1"}]\n' "${B}" "${A
 chmod -R a+rX "${srv}"
 
 printf 'update test in %s (downloads packages)\n' "${IMAGE}"
-docker run --rm -i --network bridge -v "${srv}:/srv:ro" -e A="${A}" -e B="${B}" "${IMAGE}" bash -s <<'INNER'
+docker run --rm -i --network bridge -v "${srv}:/releases:ro" -e A="${A}" -e B="${B}" "${IMAGE}" bash -s <<'INNER'
 set -u
 fail() { printf 'FAIL: %s\n' "$*"; exit 1; }
 ok() { printf 'ok: %s\n' "$*"; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq python3 curl ca-certificates >/dev/null 2>&1 || fail "apt"
-cp -a /srv /tmp/srv
+cp -a /releases /tmp/srv
 python3 -m http.server 8099 --bind 127.0.0.1 --directory /tmp/srv >/dev/null 2>&1 &
 for i in $(seq 50); do curl -fs -o /dev/null http://127.0.0.1:8099/api/repos/pat-e/sbox-pack/tags && break; sleep 0.2; done
 export SBOX_RAW_URL=http://127.0.0.1:8099/raw SBOX_GITHUB_API=http://127.0.0.1:8099/api
@@ -110,7 +112,7 @@ grep -q 'checksum mismatch for scripts/sbox' /tmp/bad.out || { tail -n 5 /tmp/ba
 [ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] || fail "the tampered update changed the tree"
 if ls -d /opt/sbox-pack.staging.* >/dev/null 2>&1; then fail "a staging directory was left behind"; fi
 [ ! -e /var/lib/sbox-pack/update-test-migration.log ] || fail "the migration ran from a refused release"
-cp -a "/srv/raw/pat-e/sbox-pack/${B}/scripts/sbox" "${rel}/${B}/scripts/sbox"
+cp -a "/releases/raw/pat-e/sbox-pack/${B}/scripts/sbox" "${rel}/${B}/scripts/sbox"
 ok "a tampered file stops the update: ${A} stays, nothing left over"
 
 sbox update >/tmp/up.out 2>&1 || { tail -n 30 /tmp/up.out; fail "sbox update"; }
@@ -134,5 +136,20 @@ ok "second update: up to date, migration not repeated"
 sbox rollback >/tmp/rb.out 2>&1 || { cat /tmp/rb.out; fail "sbox rollback"; }
 [ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${B}" ] || fail "rollback did not swap"
 ok "sbox rollback: back to ${A}"
+
+# A newer release's install.sh on a server with an older sbox-pack (the
+# first VM test ran exactly this): it offers the update instead of refusing.
+curl -fsSL -o /root/install-b.sh "${SBOX_RAW_URL}/pat-e/sbox-pack/${B}/install.sh"
+bash /root/install-b.sh </dev/null >/tmp/ib.out 2>&1 && fail "install.sh updated without a confirmation"
+grep -q "sbox-pack ${A} is installed. To update it to ${B}" /tmp/ib.out || { cat /tmp/ib.out; fail "no update offer"; }
+[ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] || fail "the unconfirmed run changed the tree"
+SBOX_UPDATE=yes bash /root/install-b.sh </dev/null >/tmp/ib2.out 2>&1 || { tail -n 30 /tmp/ib2.out; fail "install.sh update"; }
+[ "$(cat /opt/sbox-pack/VERSION)" = "${B}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${A}" ] || fail "install.sh update: $(cat /opt/sbox-pack/VERSION)"
+[ "$(wc -l </var/lib/sbox-pack/update-test-migration.log)" -eq 1 ] || fail "the migration ran again"
+if ls -d /opt/sbox-pack.staging.* >/dev/null 2>&1; then fail "install.sh left a staging directory"; fi
+grep -q 'sbox update done' /tmp/ib2.out || fail "the new tree did not finish the update"
+bash /root/install-b.sh </dev/null >/tmp/ib3.out 2>&1 && fail "same version reinstalled"
+grep -q "sbox-pack ${B} is already installed" /tmp/ib3.out || { cat /tmp/ib3.out; fail "same version message"; }
+ok "a newer install.sh on an installed server: asks, then updates in place (${A} kept), refuses the same version"
 INNER
 printf 'update tests passed\n'

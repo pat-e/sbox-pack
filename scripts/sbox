@@ -330,34 +330,7 @@ cmd_update() {
   sbox_require_root "sbox update"
   sbox_assert_supported_os
   master_user >/dev/null
-  # One update at a time; the lock is held until this process (and the new
-  # sbox it hands over to) ends.
-  install -d -m 0755 /run/sbox-pack
-  exec 9>/run/sbox-pack/update.lock
-  flock -n 9 || die "another sbox update is running."
-  if [[ "${target}" == "${tag}" ]]; then
-    log "sbox-pack ${tag} is the newest release. Updating packages and containers."
-    sbox_dry_run || sbox_notes_begin "sbox update (packages and containers)"
-    # The current SHA256SUMS lists every migration this tree has: none runs.
-    sbox_update_rest "${SBOX_ROOT}/SHA256SUMS"
-    log "sbox update done: packages and containers are up to date."
-    return 0
-  fi
-  if sbox_dry_run; then
-    log "Would update sbox-pack ${tag} -> ${target} (checked download, ${tag} kept for sbox rollback), run its migrations, upgrade packages, run update hooks and refresh the Docker apps."
-    return 0
-  fi
-  sbox_notes_begin "sbox update ${tag} -> ${target}"
-  log "Updating sbox-pack ${tag} -> ${target}."
-  SBOX_UPDATE_STAGE=$(mktemp -d "${SBOX_ROOT}.staging.XXXXXX")
-  chmod 0755 "${SBOX_UPDATE_STAGE}"
-  trap '[[ -z "${SBOX_UPDATE_STAGE:-}" ]] || rm -rf -- "${SBOX_UPDATE_STAGE}" "${SBOX_UPDATE_STAGE}.meta"' EXIT
-  sbox_stage_release "${target}" "${SBOX_UPDATE_STAGE}"
-  sbox_commit_tree "${SBOX_UPDATE_STAGE}"
-  SBOX_UPDATE_STAGE=""
-  sbox_note "sbox-pack updated from ${tag} to ${target}. Back to ${tag}: sudo sbox rollback"
-  # The rest runs with the new release's code.
-  exec bash "${SBOX_ROOT}/scripts/sbox" update --continue
+  sbox_update_run "${tag}" "${target}"
 }
 
 cmd_rollback() {

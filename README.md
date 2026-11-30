@@ -43,6 +43,8 @@ This link always installs the **newest release**, never the work in progress on 
 
 To install one particular release, put its tag in front: `SBOX_REF=v0.1.0-rc.5 bash <(curl -fsSL …/main/install.sh)`. You can also use that release's own link: `https://raw.githubusercontent.com/pat-e/sbox-pack/v0.1.0-rc.5/install.sh`.
 
+Running the installer on a server that already has an **older** sbox-pack offers to update it in place (the same steps as `sudo sbox update`, below) instead of installing again.
+
 What the installer does:
 1. Checks for Debian 13, amd64, root, and that no other panel or installer is present. It changes nothing if a check fails.
 2. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo), the eza and PowerShell apt sources, and unattended security upgrades.

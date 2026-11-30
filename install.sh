@@ -460,10 +460,12 @@ preflight_clean() {
 
 # The first Debian archive URI in the apt sources. debian-security is skipped:
 # it has no dists/trixie, only dists/trixie-security.
+# Same rules as sbox_debian_mirror_uri in common.sh: Debian's own source
+# files only (a docker.sources line also says "debian").
 preflight_mirror() {
   local f line uri
   shopt -s nullglob
-  local -a files=(/etc/apt/sources.list.d/*.sources /etc/apt/sources.list)
+  local -a files=(/etc/apt/sources.list.d/debian.sources /etc/apt/sources.list)
   shopt -u nullglob
   for f in "${files[@]+"${files[@]}"}"; do
     [[ -f "${f}" ]] || continue
@@ -533,7 +535,8 @@ download_to() {
   mv -f "${dest}.part" "${dest}"
 }
 
-fetch_release() {
+# Download the release's core into a staging directory, each file checked.
+fetch_core() {
   local ref=$1 rel url actual
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to check a release. Nothing was changed."
   make_staging
@@ -551,6 +554,11 @@ fetch_release() {
     verify_core_file "${rel}" "${CLEAN_DIR}/${rel}" "${CLEAN_DIR}/SHA256SUMS"
     chmod "$(core_mode "${rel}")" "${CLEAN_DIR}/${rel}"
   done
+}
+
+fetch_release() {
+  fetch_core "$1"
+  local ref=$1
   if [[ "${DRY}" == 1 ]]; then
     log "Checksums match ${ref}. Running stage 2 from the staging copy; it is removed afterwards."
     bash "${CLEAN_DIR}/scripts/install-stage2.sh"
@@ -678,9 +686,42 @@ run_tag() {
   preflight_clean
   preflight_network
   if install_finished; then
-    die "sbox-pack is already installed. Use sbox to manage it. Nothing was changed."
+    update_existing
   fi
   fetch_release "${SBOX_REF_PINNED}"
+}
+
+# A server that already runs an older sbox-pack: update it to this release
+# instead of refusing. Same steps as `sudo sbox update` (the installed sbox
+# may be too old to have them): this release's checked core is fetched, and
+# its library stages the rest, swaps the tree (the old one stays for
+# `sbox rollback`) and hands over for migrations, packages and containers.
+# Asks first in a terminal; elsewhere SBOX_UPDATE=yes confirms.
+update_existing() {
+  local installed status=0 reply=""
+  installed=$(head -n 1 /opt/sbox-pack/VERSION 2>/dev/null | tr -d '[:space:]')
+  case "${installed}" in
+    "${SBOX_REF_PINNED}") die "sbox-pack ${installed} is already installed. Nothing was changed. Later releases: sudo sbox update" ;;
+    local) die "sbox-pack was installed from a checkout. Refresh it from there: sudo ./install.sh --local" ;;
+  esac
+  ref_valid "${installed}" || die "sbox-pack is already installed (version '${installed}'). Use sbox to manage it. Nothing was changed."
+  if [[ "${DRY}" != 1 && "${SBOX_UPDATE:-}" != yes ]]; then
+    if [[ ! -t 0 ]]; then
+      die "sbox-pack ${installed} is installed. To update it to ${SBOX_REF_PINNED}, run this in a terminal and confirm (or set SBOX_UPDATE=yes). Nothing was changed."
+    fi
+    read -r -p "sbox-pack ${installed} is installed. Update it to ${SBOX_REF_PINNED} now (sbox-pack, then Debian packages and containers; sudo sbox rollback goes back)? [y/N] " reply || true
+    [[ "${reply}" == [yY]* ]] || die "Nothing was changed."
+  fi
+  fetch_core "${SBOX_REF_PINNED}"
+  SBOX_ROOT=/opt/sbox-pack bash -c '
+    set -Eeuo pipefail
+    source "$1"
+    installed=$(sbox_installed_tag)
+    sbox_tag_newer "$2" "${installed}" || die "$2 is not newer than the installed ${installed}. Nothing was changed."
+    master_user >/dev/null
+    sbox_update_run "${installed}" "$2"
+  ' sbox-update "${CLEAN_DIR}/scripts/lib/common.sh" "${SBOX_REF_PINNED}" || status=$?
+  exit "${status}"
 }
 
 reexec_root() {

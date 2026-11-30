@@ -259,14 +259,17 @@ sbox_assert_clean_machine() {
   fi
 }
 
-# The first Debian archive URI in the apt sources (deb822 or one-line form).
+# The first Debian archive URI in Debian's own apt sources (deb822
+# debian.sources or the one-line sources.list). Other .sources files are
+# third-party repositories: download.docker.com/linux/debian or
+# packages.microsoft.com/debian would match "debian" but are no Debian mirror.
 # debian-security is skipped: it has no dists/trixie, only
 # dists/trixie-security, so probing it would report a working mirror as down.
 # Pass a directory to read a test copy instead of /etc/apt.
 sbox_debian_mirror_uri() {
   local etc=${1:-/etc/apt} f line uri
   shopt -s nullglob
-  local -a files=("${etc}"/sources.list.d/*.sources "${etc}/sources.list")
+  local -a files=("${etc}/sources.list.d/debian.sources" "${etc}/sources.list")
   shopt -u nullglob
   for f in "${files[@]+"${files[@]}"}"; do
     [[ -f "${f}" ]] || continue
@@ -1906,6 +1909,44 @@ sbox_run_migrations() {
     install -d -m 0755 "${dir}"
     printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}"
   done
+}
+
+# The update itself, from installed tag $1 to release $2 (may be the same:
+# then only packages and containers). Run by `sbox update`, and by a newer
+# release's install.sh on a server that already has an older sbox-pack
+# (its own sbox may predate this function). Ends by handing over to the NEW
+# tree's sbox (update --continue) for migrations, packages and containers.
+sbox_update_run() {
+  local tag=$1 target=$2 root
+  root=$(sbox_root)
+  # One update at a time; the lock is held until this process (and the new
+  # sbox it hands over to) ends.
+  install -d -m 0755 /run/sbox-pack
+  exec 9>/run/sbox-pack/update.lock
+  flock -n 9 || die "another sbox update is running."
+  if [[ "${target}" == "${tag}" ]]; then
+    log "sbox-pack ${tag} is the newest release. Updating packages and containers."
+    sbox_dry_run || sbox_notes_begin "sbox update (packages and containers)"
+    # The current SHA256SUMS lists every migration this tree has: none runs.
+    sbox_update_rest "${root}/SHA256SUMS"
+    log "sbox update done: packages and containers are up to date."
+    return 0
+  fi
+  if sbox_dry_run; then
+    log "Would update sbox-pack ${tag} -> ${target} (checked download, ${tag} kept for sbox rollback), run its migrations, upgrade packages, run update hooks and refresh the Docker apps."
+    return 0
+  fi
+  sbox_notes_begin "sbox update ${tag} -> ${target}"
+  log "Updating sbox-pack ${tag} -> ${target}."
+  SBOX_UPDATE_STAGE=$(mktemp -d "${root}.staging.XXXXXX")
+  chmod 0755 "${SBOX_UPDATE_STAGE}"
+  trap '[[ -z "${SBOX_UPDATE_STAGE:-}" ]] || rm -rf -- "${SBOX_UPDATE_STAGE}" "${SBOX_UPDATE_STAGE}.meta"' EXIT
+  sbox_stage_release "${target}" "${SBOX_UPDATE_STAGE}"
+  sbox_commit_tree "${SBOX_UPDATE_STAGE}"
+  SBOX_UPDATE_STAGE=""
+  sbox_note "sbox-pack updated from ${tag} to ${target}. Back to ${tag}: sudo sbox rollback"
+  # The rest runs with the new release's code.
+  exec bash "${root}/scripts/sbox" update --continue
 }
 
 # Everything after the self-update: run by the new tree.

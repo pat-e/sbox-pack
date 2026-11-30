@@ -241,6 +241,11 @@ EOF
 rm -f "${work}/apt/sources.list.d/debian.sources"
 printf '%s\n' 'deb http://security.debian.org/ trixie-security main' 'deb [arch=amd64] http://deb.example.org/debian trixie main' >"${work}/apt/sources.list"
 [[ "$(sbox_debian_mirror_uri "${work}/apt")" == http://deb.example.org/debian ]] || fail "one-line mirror: $(sbox_debian_mirror_uri "${work}/apt")"
+# A third-party repository that says "debian" in its URI is not the mirror
+# (the first VM test showed download.docker.com here).
+printf '%s\n' 'Types: deb' 'URIs: https://download.docker.com/linux/debian' 'Suites: trixie' 'Components: stable' >"${work}/apt/sources.list.d/docker.sources"
+[[ "$(sbox_debian_mirror_uri "${work}/apt")" == http://deb.example.org/debian ]] || fail "docker.sources taken for the mirror: $(sbox_debian_mirror_uri "${work}/apt")"
+rm -f "${work}/apt/sources.list.d/docker.sources"
 rm -f "${work}/apt/sources.list"
 [[ "$(sbox_debian_mirror_uri "${work}/apt")" == https://deb.debian.org/debian ]] || fail "default mirror"
 ok "mirror"
