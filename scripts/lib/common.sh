@@ -1668,7 +1668,7 @@ sbox_docker_app_install() {
   if ! sbox_dry_run; then
     command -v docker >/dev/null 2>&1 || die "docker is not installed. Install the docker app first (sudo sbox install docker)."
   fi
-  local dir d conf
+  local dir d
   dir=$(sbox_docker_dir)
   [[ -d "${dir}" ]] || sbox_dry_run || die "${dir} does not exist. Install the docker app first (sudo sbox install docker)."
   sbox_master_dir "${dir}/${app}"
@@ -1678,6 +1678,13 @@ sbox_docker_app_install() {
   bash "$(sbox_root)/scripts/sbox-compose" install
   sbox_compose_profiles_add "${app}"
   sbox_compose up -d "${app}"
+  sbox_app_nginx_refresh "${app}"
+}
+
+# Install (again) an app's nginx locations from the tree and reload nginx
+# when there are any. Used at install and by migrations that change them.
+sbox_app_nginx_refresh() {
+  local app=$1 conf
   local -a confs=()
   sbox_capture_lines confs sbox_app_nginx_files "${app}"
   if ((${#confs[@]})); then
