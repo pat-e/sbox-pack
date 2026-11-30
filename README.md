@@ -85,6 +85,7 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `sudo sbox remove <app> [--purge]` | Remove an app. Its config is kept unless `--purge` |
 | `sbox list` | Installed and available apps |
 | `sudo sbox update [--check]` | Update sbox-pack, then packages and containers (see below) |
+| `sudo sbox update rtorrent [--check \| --rollback]` | Build and install the newest rTorrent and ruTorrent releases from GitHub |
 | `sudo sbox rollback` | Go back to the previous sbox-pack version |
 | `sudo sbox adduser <name>` | Create an **FTP-only** user (no shell, no SSH, no sudo) |
 | `sudo sbox deluser <name>` | Delete an FTP-only user |
@@ -105,6 +106,9 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 4. **Containers:** `docker compose pull && docker compose up -d` for the enabled apps.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.
+The exception is the `rtorrent` app: rTorrent is built from, and ruTorrent unpacked from, the newest
+GitHub release of their authors. `sudo sbox update rtorrent` follows those releases on request
+(`--check` only compares, `--rollback` returns to the previous build and tree).
 
 ## Security notes
 
