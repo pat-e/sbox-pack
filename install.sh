@@ -16,11 +16,15 @@
 #
 # How to run it:
 #   from a root shell (for example after `su -`):
-#     bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
+#     bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh)
 #   as a sudo user, download it first. sudo closes every file descriptor
 #   above 2, so `sudo bash <(curl ...)` finds no script to read:
-#     curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh
+#     curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh
 #     sudo bash install.sh
+#   The copy on main has no pin. It looks up the newest release tag and runs
+#   that tag's install.sh, which carries the pins and checks every file (see
+#   follow_newest). Nothing else is ever taken from main. A tag's own URL
+#   (.../sbox-pack/<tag>/install.sh) or SBOX_REF=<tag> installs that release.
 #   on a test VM, from a checkout (no release tag needed):
 #     sudo ./install.sh --local
 #
@@ -30,7 +34,8 @@
 set -Eeuo pipefail
 
 # release.sh substitutes these two lines in the release commit only. main
-# keeps the placeholders, and while they remain only --local will run.
+# keeps the placeholders; while they remain, install.sh hands over to the
+# newest release (follow_newest) or, with --local, runs this checkout.
 SBOX_REF_PINNED="__SBOX_REF__"
 SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
 SBOX_REPO="pat-e/sbox-pack"
@@ -58,15 +63,20 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [--local] [--dry-run] [--answers FILE] [--import DIR] [--password-stdin]
 
-Set up a freshly installed Debian 13 server with sbox-pack. Use a release
-tag, never a branch.
+Set up a freshly installed Debian 13 server with sbox-pack.
 
   from a root shell (e.g. after su -):
-    bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
+    bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh)
 
   as a sudo user, download it first:
-    curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh
+    curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh
     sudo bash install.sh
+
+The copy on main installs the newest release: the newest vX.Y.Z, or the
+newest pre-release (vX.Y.Z-rc.N) while no final one exists. It downloads that
+release's install.sh and runs it; that one checks every file against the
+release's checksums. SBOX_REF=<tag> (environment or answers file) picks a
+release instead. Branches are never installed.
 
 `sudo bash <(curl ...)` does not work: sudo closes the pipe bash would read
 the script from. A minimal Debian may need `apt install curl` (as root) first.
@@ -547,6 +557,81 @@ fetch_release() {
   exec bash /opt/sbox-pack/scripts/install-stage2.sh
 }
 
+# --- install.sh from main: hand over to a release ---
+#
+# main carries no pin, so this copy cannot check a download by itself.
+# Instead it picks a release tag, downloads that tag's install.sh and runs it
+# with the same arguments. The tag's copy carries the two pins and checks
+# every other file against the tag's SHA256SUMS. So only these few lines ever
+# run from main; a half-finished change elsewhere on main still never reaches
+# a server, and a plain .../main/install.sh link keeps working for every
+# release.
+
+# The newest release from a list of tag names on stdin: the newest final
+# vX.Y.Z; only while none exists, the newest pre-release (vX.Y.Z-rc.N).
+# Anything that is not a release tag is ignored. Testers pick a
+# pre-release on purpose with SBOX_REF.
+newest_tag() {
+  local t stable="" pre=""
+  while IFS= read -r t; do
+    ref_valid "${t}" || continue
+    if [[ "${t}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      stable+="${t}"$'\n'
+    else
+      pre+="${t}"$'\n'
+    fi
+  done
+  if [[ -n "${stable}" ]]; then
+    printf '%s' "${stable}" | sort -V | tail -n 1
+  elif [[ -n "${pre}" ]]; then
+    printf '%s' "${pre}" | sort -V | tail -n 1
+  else
+    return 1
+  fi
+}
+
+# Tag names from GitHub's tags API (JSON on stdin, pretty or on one line),
+# one per line. A tag object has one "name" field; the commit inside it has
+# none. No jq or python3 on a fresh minimal Debian, hence grep and sed.
+tag_names() {
+  grep -oE '"name":[[:space:]]*"[^"]*"' | sed -E 's/^"name":[[:space:]]*"(.*)"$/\1/'
+}
+
+follow_newest() {
+  local tag json dir status=0
+  if [[ -z "${SBOX_REF:-}" && -n "${ANSWERS}" ]]; then
+    parse_answers_inline "${ANSWERS}"
+  fi
+  if [[ -n "${SBOX_REF:-}" ]]; then
+    ref_valid "${SBOX_REF}" || die "SBOX_REF=${SBOX_REF} is not a release tag (vX.Y.Z). Branches are never installed. Nothing was changed."
+  fi
+  command -v curl >/dev/null 2>&1 || die "curl is required to download a release. As root: apt install curl. Nothing was changed."
+  if [[ -n "${SBOX_REF:-}" ]]; then
+    tag=${SBOX_REF}
+  else
+    log "Looking up the newest sbox-pack release."
+    json=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 30 \
+      -H 'Accept: application/vnd.github+json' \
+      "https://api.github.com/repos/${SBOX_REPO}/tags?per_page=100") ||
+      die "could not ask GitHub for the release tags of ${SBOX_REPO}. Nothing was changed."
+    tag=$(tag_names <<<"${json}" | newest_tag) || die "${SBOX_REPO} has no release tag yet. Nothing was changed."
+  fi
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-pack-install.XXXXXX")
+  CLEAN_DIR=${dir}
+  trap on_exit EXIT
+  download_to "https://raw.githubusercontent.com/${SBOX_REPO}/${tag}/install.sh" "${dir}/install.sh"
+  # Not a security check (the tag's copy does those), just a clear error
+  # instead of a confusing one if the file is not a release's install.sh.
+  grep -qx "SBOX_REF_PINNED=\"${tag}\"" "${dir}/install.sh" ||
+    die "the install.sh of ${tag} is not pinned to ${tag}. Nothing was changed."
+  chmod 0755 "${dir}" "${dir}/install.sh"
+  log "Running the install.sh of release ${tag}. It checks every file it downloads against that release."
+  # Not exec: this shell stays to remove the download afterwards. The tag's
+  # copy is a real file, so it can re-run itself with sudo if needed.
+  SBOX_REF=${tag} bash "${dir}/install.sh" "$@" || status=$?
+  exit "${status}"
+}
+
 # --- the two ways in ---
 
 run_local() {
@@ -596,7 +681,7 @@ run_tag() {
 
 reexec_root() {
   if [[ -z "${SCRIPT_FILE}" ]]; then
-    die "install.sh needs root. It was not started from a file, so it cannot re-run itself with sudo. Run it from a root shell (su -), or download it first: curl -fsSLO https://raw.githubusercontent.com/${SBOX_REPO}/<tag>/install.sh && sudo bash install.sh"
+    die "install.sh needs root. It was not started from a file, so it cannot re-run itself with sudo. Run it from a root shell (su -), or download it first: curl -fsSLO https://raw.githubusercontent.com/${SBOX_REPO}/main/install.sh && sudo bash install.sh"
   fi
   command -v sudo >/dev/null 2>&1 || die "install.sh needs root, and sudo is not installed. Log in as root (su -) and run it again."
   # Answer keys and the password-file path cross sudo; the password does not.
@@ -672,7 +757,7 @@ main() {
     die "--local reads the checkout that contains install.sh. Copy the repository onto the VM and run: sudo ./install.sh --local"
   fi
   if [[ "${LOCAL}" == 0 ]] && pin_is_placeholder; then
-    die "This install.sh has no release pin yet. From a checkout on the test VM run: sudo ./install.sh --local"
+    follow_newest "$@"
   fi
   check_password_flags
   if [[ "$(id -u)" -ne 0 ]]; then

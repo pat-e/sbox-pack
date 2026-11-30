@@ -4,7 +4,7 @@
 A whiptail installer and an `sbox` manager command set up a modern, up-to-date stack:
 Docker-based web apps in **one Compose file with profiles**, native **nginx + certbot**, **nftables**, **fail2ban**, **vsftpd** and **WireGuard**.
 
-> **Status: work in progress.** sbox-pack is being designed and built. **Nothing has been released yet.** The one-liner below does not work until the first release tag exists. Don't use it on a server you care about yet.
+> **Status: work in progress.** sbox-pack is being designed and built. Only test releases (`v0.1.0-rc.N`) exist so far. Don't use it on a server you care about yet.
 
 ## What it is (and isn't)
 
@@ -24,19 +24,24 @@ Docker-based web apps in **one Compose file with profiles**, native **nginx + ce
 From a root shell (log in as root, or `su -`):
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh)
 ```
 
 As a user with `sudo`, download it first, then run it:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/<tag>/install.sh
+curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh
 sudo bash install.sh
 ```
 
 (`sudo bash <(curl …)` does not work: sudo closes the pipe that bash would read the script from.)
 
-Replace `<tag>` with a release tag (e.g. `v1.0.0`). **Always pin a tag, never `main`.** Each tag's `install.sh` carries the checksum of that tag's `SHA256SUMS`, and every other file it downloads is checked against `SHA256SUMS`, so a half-finished change on `main` or a tampered download can't reach your server.
+This link always installs the **newest release**, never the work in progress on `main`:
+- The `install.sh` on `main` only looks up the newest release tag. That is the newest final version (`vX.Y.Z`), or the newest test version (`vX.Y.Z-rc.N`) while no final one exists.
+- It then downloads that release's own `install.sh` and runs it.
+- That copy carries the checksum of the release's `SHA256SUMS` and checks every file it downloads against it. A half-finished change on `main` or a tampered download can't reach your server.
+
+To install one particular release, put its tag in front: `SBOX_REF=v0.1.0-rc.5 bash <(curl -fsSL …/main/install.sh)`. You can also use that release's own link: `https://raw.githubusercontent.com/pat-e/sbox-pack/v0.1.0-rc.5/install.sh`.
 
 What the installer does:
 1. Checks for Debian 13, amd64, root, and that no other panel or installer is present. It changes nothing if a check fails.
