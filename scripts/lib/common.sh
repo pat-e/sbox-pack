@@ -553,13 +553,59 @@ sbox_validate_new_username() {
   fi
 }
 
-# Create the master login. Debian's %sudo rule asks for a password; this
+# An account that already exists can become the master user when it is a
+# normal login account: the first user the Debian installer insists on, or
+# one a provider image created. Prints why not (one line), or nothing.
+# Accepted: uid 1000-59999 (Debian's range for people), a login shell from
+# /etc/shells, a home directory it owns, not an FTP-only account.
+sbox_master_adopt_problem() {
+  local name=$1 uid home shell
+  IFS=: read -r _ _ uid _ _ home shell < <(getent passwd "${name}") || {
+    printf 'User %s does not exist.\n' "${name}"
+    return 0
+  }
+  if ! sbox_username_valid "${name}" || sbox_username_reserved "${name}"; then
+    printf 'The name %s is reserved or not a valid master name.\n' "${name}"
+  elif ((uid < 1000 || uid > 59999)); then
+    printf 'User %s is a system account (uid %s), not a login user.\n' "${name}" "${uid}"
+  elif [[ "${shell}" == */nologin || "${shell}" == */false ]] || ! grep -qxF -- "${shell}" /etc/shells 2>/dev/null; then
+    printf 'User %s has no login shell (%s).\n' "${name}" "${shell}"
+  elif id -nG "${name}" 2>/dev/null | tr ' ' '\n' | grep -qx ftponly; then
+    printf 'User %s is an FTP-only account.\n' "${name}"
+  elif [[ ! -d "${home}" || "$(stat -c %U -- "${home}")" != "${name}" ]]; then
+    printf 'User %s has no home directory of its own (%s).\n' "${name}" "${home}"
+  fi
+}
+
+# The master name from an answers file: a new name, or an existing login
+# account to take over (with a notice).
+sbox_validate_master_name() {
+  local name=$1 problem
+  if getent passwd "${name}" >/dev/null 2>&1; then
+    problem=$(sbox_master_adopt_problem "${name}")
+    [[ -z "${problem}" ]] || die "${problem}"
+    log "User ${name} already exists. It becomes the master user; its login password is set to the master password."
+    return 0
+  fi
+  sbox_validate_new_username "${name}"
+}
+
+# Create the master login, or take over an existing login account (see
+# sbox_master_adopt_problem). Debian's %sudo rule asks for a password; this
 # function does not write a sudoers file and does not grant NOPASSWD.
-# The second argument is the name of a variable that holds the password.
+# The second argument is the name of a variable that holds the password. It
+# becomes the login password in both cases, because the master password is
+# also the web login (htpasswd) and the two must be the same.
 sbox_create_master_user() {
-  local user=$1
+  local user=$1 adopt=0 problem
   local -n _pw=$2
-  sbox_validate_new_username "${user}"
+  if getent passwd "${user}" >/dev/null 2>&1; then
+    problem=$(sbox_master_adopt_problem "${user}")
+    [[ -z "${problem}" ]] || die "${problem}"
+    adopt=1
+  else
+    sbox_validate_new_username "${user}"
+  fi
   if ! getent group sudo >/dev/null 2>&1; then
     die "the sudo group does not exist. Install the sudo package first. sbox-pack will not write a sudoers file."
   fi
@@ -576,11 +622,17 @@ sbox_create_master_user() {
     host=$(hostname -f 2>/dev/null || hostname)
   fi
   if sbox_dry_run; then
-    log "Would create master user ${user} and add it to group sudo (the password prompt stays)."
+    if [[ "${adopt}" == 1 ]]; then
+      log "Would use the existing user ${user} as master user, set its password and add it to group sudo (the password prompt stays)."
+    else
+      log "Would create master user ${user} and add it to group sudo (the password prompt stays)."
+    fi
     log "Would write ${SBOX_CONF}."
     return 0
   fi
-  if ! getent passwd 1000 >/dev/null 2>&1 && ! getent group 1000 >/dev/null 2>&1; then
+  if [[ "${adopt}" == 1 ]]; then
+    log "Using the existing user ${user} as master user. Its home, files and SSH keys stay as they are."
+  elif ! getent passwd 1000 >/dev/null 2>&1 && ! getent group 1000 >/dev/null 2>&1; then
     groupadd --gid 1000 "${user}"
     useradd --uid 1000 --gid "${user}" --create-home --shell /bin/bash "${user}"
   else
@@ -593,7 +645,11 @@ sbox_create_master_user() {
   sbox_conf_set SBOX_MASTER "${user}"
   sbox_conf_set SBOX_HOSTNAME "${host}"
   sbox_conf_set SBOX_TAG "${tag}"
-  log "Created master user ${user} in group sudo. sudo will ask for the password."
+  if [[ "${adopt}" == 1 ]]; then
+    log "${user} is the master user now, in group sudo, with the master password. sudo will ask for it."
+  else
+    log "Created master user ${user} in group sudo. sudo will ask for the password."
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -741,12 +797,13 @@ ask() {
   _out=${reply}
 }
 
+# $2: box height for a longer text (default 12 rows).
 ask_yesno() {
-  local prompt=$1
+  local prompt=$1 height=${2:-12}
   if sbox_noninteractive; then
     die "missing yes/no answer: ${prompt}"
   fi
-  whiptail --title "sbox-pack" --yesno "${prompt}" 12 72
+  whiptail --title "sbox-pack" --yesno "${prompt}" "${height}" 72
 }
 
 # A message the user has to see before the next dialog. whiptail draws on

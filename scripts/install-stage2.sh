@@ -86,18 +86,35 @@ choose_apps() {
 # The answer goes into the variable named by $1. A rejected name is
 # explained in a message box, because a line on stderr would be drawn over
 # by the next dialog at once.
+#
+# An existing login account (the Debian installer always creates one) can be
+# taken over after a yes/no notice; the first such account (uid 1000) is
+# offered as the default.
 prompt_master_name() {
   local -n _name=$1
-  local candidate="" problem
+  local candidate="" problem first
+  first=$(getent passwd 1000 | cut -d: -f1 || true)
+  if [[ -n "${first}" && -z "$(sbox_master_adopt_problem "${first}")" ]]; then
+    candidate=${first}
+  fi
   while true; do
-    ask candidate "Master user name: your SSH login, in group sudo (sudo asks for its password). Lowercase, starting with a letter." "${candidate}"
+    ask candidate "Master user name: your SSH login, in group sudo (sudo asks for its password). Lowercase, starting with a letter. An existing login user (e.g. the one from the Debian installer) can be used." "${candidate}"
     problem=""
     if ! sbox_username_valid "${candidate}"; then
       problem="That name is not valid. Start with a lowercase letter, then use lowercase letters, digits, _ or -, at most 32 characters."
     elif sbox_username_reserved "${candidate}"; then
       problem="The name ${candidate} is reserved."
     elif getent passwd "${candidate}" >/dev/null 2>&1; then
-      problem="User ${candidate} already exists."
+      problem=$(sbox_master_adopt_problem "${candidate}")
+      if [[ -z "${problem}" ]]; then
+        if ask_yesno "User ${candidate} already exists. Use it as the master user?
+
+Its home, files and SSH keys stay as they are. It joins group sudo (sudo asks for its password) and becomes the only SSH login. The password you enter next becomes its login password and the web login; type its current password to keep it." 16; then
+          _name=${candidate}
+          return 0
+        fi
+        continue
+      fi
     elif getent group "${candidate}" >/dev/null 2>&1; then
       problem="Group ${candidate} already exists. Remove that empty group if an earlier attempt stopped halfway."
     fi
@@ -210,7 +227,7 @@ main() {
     user=${existing}
   elif sbox_noninteractive; then
     [[ -n "${SBOX_MASTER:-}" ]] || die "non-interactive mode needs SBOX_MASTER."
-    sbox_validate_new_username "${SBOX_MASTER}"
+    sbox_validate_master_name "${SBOX_MASTER}"
     user=${SBOX_MASTER}
     if ! sbox_dry_run; then
       hold_master_password
@@ -252,7 +269,9 @@ main() {
   if [[ -n "${existing}" ]]; then
     log "Master user ${user} is already configured. Not creating it again."
   elif sbox_dry_run; then
-    if sbox_noninteractive; then
+    if sbox_noninteractive && getent passwd "${user}" >/dev/null 2>&1; then
+      log "Would use the existing user ${user} as master user. --dry-run does not read a password."
+    elif sbox_noninteractive; then
       log "Would create master user ${user}. --dry-run does not read a password."
     fi
   else
