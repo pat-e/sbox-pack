@@ -53,8 +53,7 @@ behind basic auth sees the master's password.
 | `/jellyfin` | jellyfin (optional) | `http://127.0.0.1:8096` (`BaseUrl /jellyfin` in network.xml); `/jellyfin/startup…` with basic auth | Jellyfin |
 | `/panel` | dashboard | `http://127.0.0.1:8333` (sbox-dash as user `sboxdash`; answers under /panel itself; gets `X-Remote-User`) | basic auth |
 | `/speedtest/` | openspeedtest | files in `/srv/openspeedtest`; `downloading` and `upload` have their own locations ([speedtest/README.md](../../speedtest/README.md)) | none (public, rate-limited) |
-| `/rutorrent/` | rtorrent | files in `/srv/rutorrent`, PHP via php-fpm; `conf/`, `share/`, `tests/` denied | basic auth (ruTorrent's CSRF check on) |
-| `= /<master>` | rtorrent | `scgi_pass unix:/run/rtorrent/<master>.sock` (rTorrent's XMLRPC, for Sonarr's rTorrent client) | basic auth |
+| `/rutorrent/` | rtorrent | `http://127.0.0.1:8080/` (the container's own nginx; prefix stripped; the `Authorization` header is passed on, because the container checks the same login again). Cross-site POSTs are refused here (`conf.d/sbox-rutorrent.conf`), since the image switches ruTorrent's CSRF check off | basic auth, twice |
 
 **`return` bypasses basic auth.** nginx handles `return` (and `rewrite ... last`)
 in its rewrite phase, before the access phase where `auth_basic` checks the

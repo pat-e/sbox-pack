@@ -23,7 +23,7 @@ acks = "/var/lib/sbox-dash/acks.json"
 interface = ""                # empty: the interface of the default route
 
 [timers]
-names = ["certbot.timer", "sbox-health.timer", "sbox-docker-status.timer", "sbox-geoip-update.timer",
+names = ["certbot.timer", "sbox-health.timer", "sbox-docker-status.timer",
          "apt-daily-upgrade.timer"]
 
 # The service whitelist. /etc/sudoers.d/sbox-dash allows exactly these
@@ -34,16 +34,6 @@ names = ["certbot.timer", "sbox-health.timer", "sbox-docker-status.timer", "sbox
 name = "nginx.service"
 label = "nginx"
 actions = ["reload", "restart"]
-
-[[units]]
-name = "php8.4-fpm.service"
-label = "PHP-FPM (ruTorrent)"
-actions = ["start", "stop", "restart", "enable", "disable"]
-
-[[units]]
-name = "rtorrent@seed.service"
-label = "rTorrent"
-actions = ["start", "stop", "restart", "enable", "disable"]
 
 [[units]]
 name = "vsftpd.service"

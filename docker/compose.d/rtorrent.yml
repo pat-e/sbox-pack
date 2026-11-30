@@ -1,0 +1,52 @@
+# rTorrent + ruTorrent: crazy-max/docker-rtorrent-rutorrent (maintainer's
+# choice, 2026-11-30, over the native build). One image with rTorrent,
+# ruTorrent, its own nginx and php-fpm, and what the plugins need (sox,
+# ffmpeg, mediainfo, unrar, mktorrent, dumptorrent, cloudscraper, GeoIP).
+# Pinned: <ruTorrent>-<rTorrent>; a new tag ships with an sbox-pack release.
+#
+# Ports:
+#   61963/tcp  peers. Public, published by Docker (so it bypasses nftables'
+#              input chain, like qBittorrent's 42181). One fixed port above
+#              Linux's ephemeral range (32768-60999); RT_INC_PORT must match.
+#   8080       ruTorrent (the container's nginx), 127.0.0.1 only: the host's
+#              nginx proxies /rutorrent/ to it.
+#   8000       rTorrent's XMLRPC (/RPC2), NOT published: Sonarr reaches it
+#              over the Compose network as http://rtorrent:8000/RPC2.
+# Both 8080 and 8000 also check the master's login inside the container
+# (~/docker/rtorrent/passwd, a copy of /etc/htpasswd.d/htpasswd.<master>):
+# whoever reaches rTorrent's XMLRPC can run commands as the master user, and
+# the other containers on the Compose network can reach it.
+#
+# Paths: only ~/torrents and ~/rwatch are mounted, at the same paths as on
+# the host, so the paths rTorrent reports are valid for Sonarr (which mounts
+# the whole home at the same path). /downloads is the image's default and
+# stays unused (kept in ~/docker/rtorrent so Docker makes no anonymous volume).
+services:
+  rtorrent:
+    image: crazymax/rtorrent-rutorrent:5.3.25-0.16.28
+    container_name: rtorrent
+    profiles: ["rtorrent"]
+    restart: unless-stopped
+    # rTorrent saves its session on SIGINT; many torrents need more than 10 s.
+    stop_grace_period: 2m
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - RT_INC_PORT=61963
+      - RT_SESSION_SAVE_SECONDS=1200
+      - RU_REMOVE_CORE_PLUGINS=false
+    volumes:
+      - ./rtorrent/data:/data
+      - ./rtorrent/passwd:/passwd
+      - ./rtorrent/downloads:/downloads
+      - ${SBOX_HOME}/torrents:${SBOX_HOME}/torrents
+      - ${SBOX_HOME}/rwatch:${SBOX_HOME}/rwatch
+    ports:
+      - "61963:61963" # public: rTorrent peers (docs/apps/ports.md)
+      - "127.0.0.1:8080:8080"
+    ulimits:
+      nproc: 65535
+      nofile:
+        soft: 32000
+        hard: 40000

@@ -1,0 +1,41 @@
+# ~/docker/rtorrent/data/rtorrent/.rtorrent.rc, written by sbox-pack's rtorrent
+# app before the first start (only when there is none); yours from then on.
+# rTorrent reads it at start: docker restart rtorrent
+#
+# The image loads /etc/rtorrent/.rtlocal.rc first: daemon mode, the SCGI
+# socket for its nginx, session and log paths, the peer port (RT_INC_PORT) and
+# session saving. This file adds sbox-pack's settings (replacing the image's
+# default .rtorrent.rc, which turns on DHT and peer exchange and moves
+# finished downloads to /downloads/complete). Written for rTorrent 0.16.
+
+# Downloads go to ~/torrents/rtorrent (the same path on the host, for Sonarr
+# and FTP). Torrent files dropped into ~/rwatch (a Syncthing folder) start.
+directory.default.set = @HOME@/torrents/rtorrent/
+schedule = watch_start, 10, 10, ((load.start, (cat, "@HOME@/rwatch/", "*.torrent")))
+# New files 664, directories 775.
+system.umask.set = 0002
+
+# No DHT, no peer exchange (private trackers forbid them); trackers only.
+dht.mode.set = disable
+protocol.pex.set = no
+trackers.use_udp.set = yes
+protocol.encryption.set = allow_incoming,try_outgoing,enable_retry
+
+# Sized for a dedicated server on a 1 Gbit/s link. Per torrent: peers while
+# downloading, peers while seeding, upload slots; then all torrents together.
+throttle.min_peers.normal.set = 40
+throttle.max_peers.normal.set = 200
+throttle.min_peers.seed.set = 10
+throttle.max_peers.seed.set = 100
+throttle.max_uploads.set = 50
+throttle.max_uploads.global.set = 300
+throttle.max_downloads.global.set = 300
+throttle.global_down.max_rate.set_kb = 0
+throttle.global_up.max_rate.set_kb = 0
+
+# Piece cache: an eighth of this server's RAM when the file was written.
+pieces.memory.max.set = @PIECES_MEM@M
+pieces.hash.on_completion.set = yes
+
+# Stop downloading when less than 2 GB are free.
+schedule = low_diskspace, 5, 60, ((close_low_diskspace, 2000M))

@@ -28,7 +28,6 @@ Usage: sbox <command> [options]
   sbox install <app>...        install apps (and anything they need)
   sbox remove <app> [--purge]  remove an app; keep its config unless --purge
   sbox update [--check]        show the newest release, or update this install
-  sbox update rtorrent         newest rTorrent/ruTorrent releases (--check)
   sbox rollback                switch back to /opt/sbox-pack.prev
   sbox adduser <name>          create an FTP-only user (no shell, no SSH, no sudo)
   sbox deluser <name>          delete an FTP-only user
@@ -77,9 +76,8 @@ usage_update() {
 Usage: sbox update [--check]
        sbox update <app> [--check] [...]
 
-sbox update rtorrent [--check] builds rTorrent and installs ruTorrent from
-their newest GitHub releases when the installed ones are older
-(sbox update rtorrent --help for pinning a tag and --rollback).
+sbox update <app> runs scripts/update/<app>.sh, for an app that needs more
+than a package or container update (none at the moment).
 
 --check compares this tree's VERSION with the newest release tag on GitHub and
 changes nothing.
@@ -237,7 +235,7 @@ cmd_wg() {
 cmd_update() {
   local check=0
   # sbox update <app> [options]: that app's own update script, for apps that
-  # follow upstream releases themselves (rtorrent). It works on a local copy
+  # need more than packages or containers (none at the moment). It works on a local copy
   # too, and its options (--check, ...) are its own.
   if [[ $# -gt 0 && "$1" != -* ]]; then
     local app=$1

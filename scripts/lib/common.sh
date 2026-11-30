@@ -1615,7 +1615,7 @@ SBOX_SSH_RESULT=none
 
 # Ports other sbox-pack apps use by default (the brief's firewall table and
 # the 127.0.0.1 app ports); sshd must not take one of them.
-SBOX_RESERVED_PORTS="21 80 443 3000 5800 5801 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 65080"
+SBOX_RESERVED_PORTS="21 80 443 3000 5800 5801 8080 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 61963 65080"
 
 sbox_ssh_current_port() {
   local port
@@ -1630,9 +1630,8 @@ sbox_ssh_port_valid() {
   for p in ${SBOX_RESERVED_PORTS}; do
     [[ "${port}" != "${p}" ]] || return 1
   done
-  # vsftpd's passive range and rTorrent's peer range.
+  # vsftpd's passive range.
   ((port < 40000 || port > 40100)) || return 1
-  ((port < 4196 || port > 5696)) || return 1
   return 0
 }
 
@@ -1814,7 +1813,36 @@ sbox_finish() {
     kept | reverted) sbox_firewall_refresh ;;
   esac
   sbox_fail2ban_refresh
+  sbox_rtorrent_passwd_refresh
   sbox_dash_refresh
+}
+
+# ---------------------------------------------------------------------------
+# rtorrent app (a container with its own nginx). Its ruTorrent and XMLRPC
+# check the master's login a second time, with copies of the one htpasswd
+# file in ~/docker/rtorrent/passwd (the container reads them on every request).
+# sbox_finish keeps the copies equal to /etc/htpasswd.d/htpasswd.<master>.
+# ---------------------------------------------------------------------------
+
+sbox_rtorrent_passwd_refresh() {
+  sbox_marker_installed rtorrent || [[ "${SBOX_RT_INSTALLING:-0}" == 1 ]] || return 0
+  local user group src dir f
+  user=$(master_user)
+  src="/etc/htpasswd.d/htpasswd.${user}"
+  dir="$(sbox_docker_dir)/rtorrent/passwd"
+  if sbox_dry_run; then
+    log "Would copy ${src} to ${dir}/{rutorrent,rpc,webdav}.htpasswd."
+    return 0
+  fi
+  [[ -f "${src}" ]] || die "${src} is missing (the nginx app creates it)."
+  group=$(id -gn "${user}")
+  [[ -d "${dir}" ]] || sbox_master_dir "${dir}"
+  for f in rutorrent rpc webdav; do
+    if ! cmp -s "${src}" "${dir}/${f}.htpasswd"; then
+      [[ ! -L "${dir}/${f}.htpasswd" ]] || die "refusing to write ${dir}/${f}.htpasswd: it is a symlink"
+      install -m 0600 -o "${user}" -g "${group}" "${src}" "${dir}/${f}.htpasswd"
+    fi
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -1829,14 +1857,9 @@ SBOX_DASH_SUDOERS="${SBOX_DASH_SUDOERS:-/etc/sudoers.d/sbox-dash}"
 
 # "unit|label|action action ..." for every whitelisted unit of an installed app.
 sbox_dash_units() {
-  local full="start stop restart enable disable" php
+  local full="start stop restart enable disable"
   if sbox_marker_installed nginx; then
     printf '%s\n' "nginx.service|nginx|reload restart"
-  fi
-  if sbox_marker_installed rtorrent; then
-    php=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)
-    [[ -z "${php}" ]] || printf '%s\n' "php${php}-fpm.service|PHP-FPM (ruTorrent)|${full}"
-    printf '%s\n' "rtorrent@$(master_user).service|rTorrent|${full}"
   fi
   if sbox_marker_installed vsftpd; then
     printf '%s\n' "vsftpd.service|vsftpd (FTP)|${full}"
@@ -1859,7 +1882,7 @@ sbox_dash_render_config() {
       "" "[server]" 'listen = "127.0.0.1"' "port = 8333" 'base_path = "/panel"' \
       "allowed_hosts = [\"$(sbox_web_host)\"]" "" "[paths]" \
       'page = "/opt/sbox-pack/dashboard/static/index.html"' "" "[network]" 'interface = ""' "" "[timers]" \
-      'names = ["certbot.timer", "sbox-health.timer", "sbox-docker-status.timer", "sbox-geoip-update.timer", "apt-daily-upgrade.timer"]'
+      'names = ["certbot.timer", "sbox-health.timer", "sbox-docker-status.timer", "apt-daily-upgrade.timer"]'
     while IFS='|' read -r unit label actions; do
       list=""
       for a in ${actions}; do
@@ -2065,10 +2088,6 @@ sbox_firewall_ports() {
     fi
     if sbox_marker_installed vsftpd; then
       printf '%s\n' "tcp 21" "tcp 40000-40100"
-    fi
-    if sbox_marker_installed rtorrent; then
-      p=$(sbox_conf_get SBOX_RTORRENT_PORTS 2>/dev/null || true)
-      printf 'tcp %s\nudp %s\n' "${p:-4196-5696}" "${p:-4196-5696}"
     fi
     if sbox_marker_installed wireguard; then
       p=$(sbox_conf_get SBOX_WG_PORT 2>/dev/null || true)

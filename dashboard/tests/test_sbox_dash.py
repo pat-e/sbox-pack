@@ -180,7 +180,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(o["cpus"], 4)
         self.assertEqual(o["memory"]["used_pct"], 37.5)
-        self.assertEqual(len(o["services"]), 7)
+        self.assertEqual(len(o["services"]), 5)
         self.assertFalse(o["docker"]["stale"])
 
     def test_action_rules(self) -> None:

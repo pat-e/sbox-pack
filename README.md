@@ -63,13 +63,13 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `nginx` | Web front door + Let's Encrypt (certbot, auto-renewal) | native |
 | `nftables` | Firewall (default-drop, Docker-safe, timed auto-revert) | native |
 | `fail2ban` | SSH, nginx and FTP jails with nftables bans | native |
-| `rtorrent` | rTorrent + ruTorrent | native |
 | `vsftpd` | FTP over TLS, chrooted FTP-only users | native |
 | `wireguard` | WireGuard server (e.g. as a VPN exit), peer config generator | native |
 | `dashboard` | Server dashboard: load, disks, RAID, services, alerts, traffic | native |
 | `openspeedtest` | Browser speed test at `/speedtest/` | native (static) |
 | `cli-tools` | glances, btop, htop, eza, PowerShell | native |
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Web apps | Docker |
+| `rtorrent` | rTorrent + ruTorrent ([crazymax/rtorrent-rutorrent](https://github.com/crazy-max/docker-rtorrent-rutorrent)); peers on 61963/tcp | Docker |
 | `jellyfin` | Media server (optional, off by default) | Docker |
 
 - **Docker apps** live in one `~/docker/docker-compose.yml`, one profile per app. Installing or removing an app switches its profile in `~/docker/.env`.
@@ -85,7 +85,6 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `sudo sbox remove <app> [--purge]` | Remove an app. Its config is kept unless `--purge` |
 | `sbox list` | Installed and available apps |
 | `sudo sbox update [--check]` | Update sbox-pack, then packages and containers (see below) |
-| `sudo sbox update rtorrent [--check \| --rollback]` | Build and install the newest rTorrent and ruTorrent releases from GitHub |
 | `sudo sbox rollback` | Go back to the previous sbox-pack version |
 | `sudo sbox adduser <name>` | Create an **FTP-only** user (no shell, no SSH, no sudo) |
 | `sudo sbox deluser <name>` | Delete an FTP-only user |
@@ -108,9 +107,6 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 4. **Containers:** `docker compose pull && docker compose up -d` for the enabled apps.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.
-The exception is the `rtorrent` app: rTorrent is built from, and ruTorrent unpacked from, the newest
-GitHub release of their authors. `sudo sbox update rtorrent` follows those releases on request
-(`--check` only compares, `--rollback` returns to the previous build and tree).
 
 ## Dashboard
 
@@ -144,8 +140,6 @@ A fuller user guide will follow in `docs/`.
 ## Credits
 
 sbox-pack is **not affiliated with Swizzin**. It is inspired by [Swizzin](https://swizzin.ltd/)'s installer and `box` command. Thanks to the Swizzin project for the idea and the years of work behind it.
-
-The `rtorrent` app downloads GeoIP data for ruTorrent's geoip plugin: [IP Geolocation by DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The data is not part of this repository.
 
 ## License
 
