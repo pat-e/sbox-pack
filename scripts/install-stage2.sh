@@ -14,7 +14,7 @@
 #   3. non-interactive: check the master name and read the password now,
 #      before bootstrap starts apt/dpkg children that could read stdin. The
 #      password waits in a 0600 file under /run that the EXIT trap removes.
-#   4. bootstrap.sh: base tools (curl, gnupg, whiptail, sudo), apt sources,
+#   4. bootstrap.sh: base tools (curl, gnupg, whiptail, sudo, git), apt sources,
 #      unattended-upgrades
 #   5. interactive: the master name and password, then the app checklist
 #      (whiptail exists now)

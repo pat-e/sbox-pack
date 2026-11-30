@@ -48,6 +48,7 @@ if ((purge)); then
       [[ -f "${f}" ]] || continue
       runuser -u "${user}" -- rm -f -- "${home}/.wireguard/$(basename "${f}")"
     done
+    runuser -u "${user}" -- rm -f -- "${home}/.wireguard/README.txt" "${home}/.wireguard/qr.sh"
     runuser -u "${user}" -- rmdir -- "${home}/.wireguard" 2>/dev/null || true
   fi
   sbox_run rm -rf -- /etc/sbox-pack/wireguard

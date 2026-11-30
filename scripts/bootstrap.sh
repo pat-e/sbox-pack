@@ -86,9 +86,9 @@ sbox_assert_supported_os
 sbox_assert_amd64
 
 section_base_tools() {
-  log "Installing the base tools: ca-certificates, curl and gnupg (repository keys), whiptail (dialogs), sudo (the master user's group)."
+  log "Installing the base tools: ca-certificates, curl and gnupg (repository keys), whiptail (dialogs), sudo (the master user's group), git (sbox-pack's local copy of its releases)."
   sbox_pkg_update || die "apt-get update failed. Check the network and the files in /etc/apt/sources.list.d/."
-  pkg_install ca-certificates curl gnupg whiptail sudo || die "installing the base tools failed."
+  pkg_install ca-certificates curl gnupg whiptail sudo git || die "installing the base tools failed."
 }
 
 section_sources() {
