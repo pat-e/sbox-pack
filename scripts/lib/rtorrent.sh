@@ -173,7 +173,10 @@ sbox_ru_install() {
   tar -xzf "${work}/ru.tar.gz" -C "${work}" --no-same-owner
   top="${work}/ruTorrent-${tag#v}"
   [[ -f "${top}/php/rtorrent.php" && -f "${top}/conf/config.php" ]] || die "the ruTorrent ${tag} archive does not look like ruTorrent."
-  rm -rf -- "${top}/tests" "${top}/share"
+  # tests/ is for ruTorrent's developers; share/ would hold profiles inside the
+  # web root (they live in /var/lib/rutorrent). The dump plugin needs
+  # dumptorrent, which Debian does not package (maintainer: not needed).
+  rm -rf -- "${top}/tests" "${top}/share" "${top}/plugins/dump"
   install -m 0640 -o root -g www-data "${local_conf}" "${top}/conf/config.local.php"
   chown -R root:root "${top}"
   chgrp www-data "${top}/conf/config.local.php"
@@ -335,4 +338,53 @@ Moving it to ${old} and writing a fresh one from $(sbox_root)/rtorrent/rtorrent.
 $(sbox_rt_failure_reason "${user}" "${since}")"
   fi
   log "rTorrent $(sbox_rt_ping "${SBOX_RT_SOCK_DIR}/${user}.sock") is running with the fresh ${rc}. Your old settings are in ${old}."
+}
+
+# ---------------------------------------------------------------------------
+# Programs ruTorrent's plugins call: sox (spectrogram), unrar and unzip
+# (unpack), ffmpeg (screenshots), mediainfo, php-sqlite3 and phar (geoip),
+# python3-cloudscraper (_cloudflare). unrar is only in Debian's non-free
+# section, which is added as its own sources file when the system lacks it.
+# Not installed: dumptorrent (dump plugin; not packaged, not wanted).
+# ---------------------------------------------------------------------------
+
+# shellcheck disable=SC2034 # used by install/rtorrent.sh, which sources this file
+SBOX_RU_PLUGIN_PKGS=(sox libsox-fmt-mp3 unrar unzip 7zip ffmpeg mediainfo php-sqlite3 python3-cloudscraper)
+SBOX_NON_FREE_SOURCES=/etc/apt/sources.list.d/sbox-non-free.sources
+
+_sbox_apt_candidate() {
+  apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2 }'
+}
+
+# Adds Debian's non-free section for unrar, unless apt already offers it.
+sbox_rt_enable_non_free() {
+  local cand
+  cand=$(_sbox_apt_candidate unrar)
+  if [[ -n "${cand}" && "${cand}" != "(none)" ]]; then
+    log "unrar is available from the configured apt sources (${cand})."
+    return 0
+  fi
+  sbox_read_os
+  [[ -n "${SBOX_OS_CODENAME}" ]] || die "no VERSION_CODENAME in /etc/os-release"
+  log "Adding Debian's non-free section (${SBOX_NON_FREE_SOURCES}) for unrar."
+  sbox_render_template "$(sbox_root)/rtorrent/debian-non-free.sources" "${SBOX_NON_FREE_SOURCES}" 0644 \
+    "SUITE=${SBOX_OS_CODENAME}"
+  sbox_pkg_update || die "apt-get update failed after adding ${SBOX_NON_FREE_SOURCES}."
+}
+
+# The GeoIP databases for the geoip plugin, and their monthly timer.
+sbox_rt_geoip_setup() {
+  # The unit's ReadWritePaths= must exist, or the service does not start.
+  sbox_run install -d -m 0755 -o root -g root /var/lib/sbox-pack/geoip /usr/share/GeoIP
+  sbox_install_file "$(sbox_root)/systemd/sbox-geoip-update.service" /etc/systemd/system/sbox-geoip-update.service 0644
+  sbox_install_file "$(sbox_root)/systemd/sbox-geoip-update.timer" /etc/systemd/system/sbox-geoip-update.timer 0644
+  sbox_systemctl daemon-reload
+  sbox_systemctl enable --now sbox-geoip-update.timer
+  if sbox_dry_run; then
+    log "Would download the GeoIP databases now (scripts/sbox-geoip-update)."
+  elif [[ -s /var/lib/sbox-pack/geoip/dbip-city-lite.mmdb ]]; then
+    log "GeoIP databases present; sbox-geoip-update.timer refreshes them monthly."
+  elif ! bash "$(sbox_root)/scripts/sbox-geoip-update"; then
+    warn "The GeoIP download failed; the geoip plugin shows no countries until it works. Try again: sudo systemctl start sbox-geoip-update.service"
+  fi
 }

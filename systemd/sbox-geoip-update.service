@@ -1,0 +1,19 @@
+# /etc/systemd/system/sbox-geoip-update.service, installed by sbox-pack's
+# rtorrent app. Refreshes the GeoIP databases of ruTorrent's geoip plugin
+# (DB-IP lite, see /opt/sbox-pack/scripts/sbox-geoip-update). Started by
+# sbox-geoip-update.timer.
+[Unit]
+Description=sbox-pack: refresh the GeoIP databases for ruTorrent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sbox-pack/scripts/sbox-geoip-update
+# It only downloads into /var/lib/sbox-pack/geoip and sets two links in
+# /usr/share/GeoIP.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sbox-pack/geoip /usr/share/GeoIP
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes

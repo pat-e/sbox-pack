@@ -133,6 +133,8 @@ A fuller user guide will follow in `docs/`.
 
 sbox-pack is **not affiliated with Swizzin**. It is inspired by [Swizzin](https://swizzin.ltd/)'s installer and `box` command. Thanks to the Swizzin project for the idea and the years of work behind it.
 
+The `rtorrent` app downloads GeoIP data for ruTorrent's geoip plugin: [IP Geolocation by DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The data is not part of this repository.
+
 ## License
 
 To be decided (placeholder).

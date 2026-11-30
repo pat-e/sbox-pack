@@ -26,3 +26,8 @@ $topDirectory = '@HOME@/torrents/';
 // Referer) with the request's own Host, so no host name is needed here.
 // Basic auth alone would let any page in the same browser post to ruTorrent.
 $enableCSRFCheck = true;
+
+// Programs of ruTorrent's plugins that are not found under their own name.
+// Debian has no "python", only python3 (the _cloudflare plugin runs
+// python -c "import cloudscraper"; python3-cloudscraper is installed).
+$pathToExternals['python'] = '/usr/bin/python3';

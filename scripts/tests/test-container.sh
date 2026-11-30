@@ -484,6 +484,24 @@ printf '%s' "$got" | grep -q "<string>${rt_tag#v}</string>" || { cat /tmp/rt.out
 [ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/)" = 401 ] || fail "ruTorrent without a login"
 [ "$(web -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/conf/config.local.php)" = 403 ] || fail "conf/ is served"
 [ "$(web -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/php/getplugins.php)" = 200 ] || fail "PHP through php-fpm: $(web https://127.0.0.1/rutorrent/php/getplugins.php | head -c 300)"
+# The plugins' programs: none of them reports a missing program or extension.
+web https://127.0.0.1/rutorrent/php/getplugins.php >/tmp/plugins.js
+if grep -oE "noty\('[a-z_0-9]+: '\+theUILang\.[A-Za-z]+|showError\('theUILang\.[A-Za-z]+'\)|theUILang\.cannotLoad[A-Za-z]+" /tmp/plugins.js | sort -u >/tmp/plugin-errors && [ -s /tmp/plugin-errors ]; then
+  cat /tmp/plugin-errors; fail "ruTorrent plugins report problems"
+fi
+[ "$(ls -d /srv/rutorrent/plugins/*/ | wc -l)" -ge 50 ] || fail "plugins missing from /srv/rutorrent/plugins"
+[ ! -e /srv/rutorrent/plugins/dump ] || fail "the dump plugin is installed"
+getfacl -p /home/seed/.sessions 2>/dev/null | grep -qx 'user:www-data:--x' || fail "www-data cannot pass through ~/.sessions"
+if runuser -u www-data -- ls /home/seed/.sessions >/dev/null 2>&1; then fail "www-data can list ~/.sessions"; fi
+for exe in sox unrar unzip 7z ffmpeg mediainfo; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
+apt-cache policy unrar | grep -q 'non-free' || fail "unrar does not come from Debian's non-free section"
+grep -q '^Components: non-free$' /etc/apt/sources.list.d/sbox-non-free.sources || fail "sbox-non-free.sources"
+runuser -u www-data -- /usr/bin/python3 -c 'import cloudscraper' || fail "python3 cannot import cloudscraper"
+php -m | grep -qix sqlite3 || fail "PHP has no sqlite3"
+for db in City ASN; do [ -s "/usr/share/GeoIP/GeoLite2-$db.mmdb" ] || fail "GeoIP $db database missing"; done
+[ "$(readlink /usr/share/GeoIP/GeoLite2-City.mmdb)" = /var/lib/sbox-pack/geoip/dbip-city-lite.mmdb ] || fail "GeoIP City link"
+grep -q 'GeoIP: dbip-city-lite .* installed (1.1.1.1 -> [A-Z][A-Z])' /tmp/err || fail "no GeoIP lookup in the install log"
+[ -f /etc/systemd/system/sbox-geoip-update.timer ] || fail "GeoIP timer missing"
 [ "$(web -o /dev/null -w '%{http_code}' --data mode=list https://127.0.0.1/rutorrent/plugins/httprpc/action.php)" = 403 ] || fail "a POST without Origin passed the CSRF check"
 list=$(web -H 'Origin: https://127.0.0.1' --data mode=list https://127.0.0.1/rutorrent/plugins/httprpc/action.php)
 printf '%s' "$list" | grep -q '"t"' || fail "httprpc list: $list"
@@ -491,7 +509,7 @@ printf '%s' "$list" | grep -q '"t"' || fail "httprpc list: $list"
 sbox update rtorrent --check >/tmp/upd.out 2>&1 || { cat /tmp/upd.out; fail "sbox update rtorrent --check"; }
 grep -Eq "^rTorrent +installed ${rt_tag} +newest ${rt_tag}" /tmp/upd.out || fail "update --check: $(cat /tmp/upd.out)"
 pkill -f 'rtorrent -o system.daemon.set=true'; pkill -f systemd-socket-activate; rm -f /root/web.netrc
-ok "rTorrent via the socket: XMLRPC at /seed and ruTorrent (PHP, httprpc) behind basic auth, conf/ denied, CSRF on, env_check.php passes, update --check"
+ok "rTorrent via the socket: XMLRPC at /seed and ruTorrent (PHP, httprpc) behind basic auth, conf/ denied, CSRF on, env_check.php passes, update --check; all plugins load (sox, unrar from non-free, cloudscraper, sqlite3, DB-IP GeoIP)"
 
 # ~/.rtorrent.rc that rTorrent 0.16 cannot use is moved aside and replaced;
 # one that works is kept. sbox_rt_restart and sbox_rt_failure_reason are
