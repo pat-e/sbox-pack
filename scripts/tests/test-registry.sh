@@ -105,10 +105,10 @@ fi
 ok "reserved names"
 
 sbox_apps_load
-[[ "${#SBOX_APP_ORDER[@]}" -eq 22 ]] || fail "expected 22 apps, got ${#SBOX_APP_ORDER[@]}"
+[[ "${#SBOX_APP_ORDER[@]}" -eq 23 ]] || fail "expected 23 apps, got ${#SBOX_APP_ORDER[@]}"
 expected_ids=(
   base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard
-  openspeedtest cli-tools sonarr prowlarr sabnzbd qbittorrent qui syncthing
+  openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing
   flaresolverr filebrowser filezilla jdownloader jellyfin
 )
 [[ "${SBOX_APP_ORDER[*]}" == "${expected_ids[*]}" ]] || fail "app order: ${SBOX_APP_ORDER[*]}"

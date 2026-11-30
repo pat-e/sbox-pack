@@ -68,6 +68,7 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `dashboard` | Server dashboard: load, disks, RAID, services, alerts, traffic | native |
 | `openspeedtest` | Browser speed test at `/speedtest/` | native (static) |
 | `cli-tools` | glances, btop, htop, eza, PowerShell | native |
+| `rclone` | rclone (cloud storage sync and mount), from its newest GitHub release | native |
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Web apps | Docker |
 | `rtorrent` | rTorrent + ruTorrent ([crazymax/rtorrent-rutorrent](https://github.com/crazy-max/docker-rtorrent-rutorrent)); peers on 61963/tcp | Docker |
 | `jellyfin` | Media server (optional, off by default) | Docker |
@@ -85,6 +86,7 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `sudo sbox remove <app> [--purge]` | Remove an app. Its config is kept unless `--purge` |
 | `sbox list` | Installed and available apps |
 | `sudo sbox update [--check]` | Update sbox-pack, then packages and containers (see below) |
+| `sudo sbox update rclone [--check]` | Install rclone's newest release from GitHub |
 | `sudo sbox rollback` | Go back to the previous sbox-pack version |
 | `sudo sbox adduser <name>` | Create an **FTP-only** user (no shell, no SSH, no sudo) |
 | `sudo sbox deluser <name>` | Delete an FTP-only user |
@@ -107,6 +109,9 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 4. **Containers:** `docker compose pull && docker compose up -d` for the enabled apps.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.
+The exception is rclone: Debian 13's package is from 2022, so the `rclone` app installs the official
+`.deb` of rclone's newest GitHub release (checked against GitHub's SHA-256), and `sudo sbox update rclone`
+follows later releases.
 
 ## Dashboard
 

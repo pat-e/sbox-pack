@@ -1222,8 +1222,11 @@ sbox_link_manager() {
 pkg_install() {
   (( $# > 0 )) || die "pkg_install needs at least one package name"
   log "Installing packages: $*"
+  local extra=()
+  # Only for an explicitly requested older version (sbox update <app> --version).
+  [[ "${SBOX_APT_ALLOW_DOWNGRADE:-0}" != 1 ]] || extra+=(--allow-downgrades)
   sbox_run env DEBIAN_FRONTEND=noninteractive \
-    apt-get install -y -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" "$@"
+    apt-get install -y -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" "${extra[@]+"${extra[@]}"}" "$@"
 }
 
 sbox_pkg_update() {
@@ -1843,6 +1846,94 @@ sbox_rtorrent_passwd_refresh() {
       install -m 0600 -o "${user}" -g "${group}" "${src}" "${dir}/${f}.htpasswd"
     fi
   done
+}
+
+# ---------------------------------------------------------------------------
+# GitHub releases, for apps that follow their creators' newest release instead
+# of Debian's package (rclone). Trust: the SHA-256 digest GitHub lists for a
+# release asset (API field "digest"), compared before the file is used; the
+# download URL must be the release's own; tags must look like vX.Y.Z.
+# ---------------------------------------------------------------------------
+
+SBOX_GITHUB_API="${SBOX_GITHUB_API:-https://api.github.com}"
+
+sbox_github_tag_ok() {
+  [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+}
+
+_sbox_github_api() {
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
+    -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+    "${SBOX_GITHUB_API}/$1"
+}
+
+# The newest release tag of owner/repo (GitHub's "latest": no drafts, no
+# pre-releases).
+sbox_github_latest_tag() {
+  local repo=$1 json tag
+  json=$(_sbox_github_api "repos/${repo}/releases/latest") || die "could not ask GitHub for the latest release of ${repo}."
+  tag=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' <<<"${json}") ||
+    die "GitHub's answer for ${repo} has no tag_name."
+  sbox_github_tag_ok "${tag}" || die "the latest release of ${repo} is '${tag}', which does not look like vX.Y.Z."
+  printf '%s\n' "${tag}"
+}
+
+# Download asset $3 of release $2 of owner/repo $1 into $4, checked against
+# the digest GitHub lists for it.
+sbox_github_fetch_asset() {
+  local repo=$1 tag=$2 name=$3 dest=$4 json want got url
+  json=$(_sbox_github_api "repos/${repo}/releases/tags/${tag}") || die "could not read the release ${tag} of ${repo}."
+  read -r want url < <(NAME="${name}" python3 -c '
+import json, os, sys
+for a in json.load(sys.stdin).get("assets", []):
+    if a.get("name") == os.environ["NAME"]:
+        print(a.get("digest") or "-", a.get("browser_download_url") or "-")
+        break
+' <<<"${json}") || true
+  [[ -n "${want:-}" && "${want}" == sha256:* ]] || die "release ${tag} of ${repo} has no ${name} with a sha256 digest."
+  [[ "${url}" == "https://github.com/${repo}/releases/download/${tag}/${name}" ]] || die "unexpected download URL for ${name}: ${url}"
+  log "Downloading ${name} (${repo} ${tag})."
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 600 -o "${dest}" "${url}" || die "download failed: ${url}"
+  got="sha256:$(sha256sum "${dest}" | awk '{ print $1 }')"
+  [[ "${got}" == "${want}" ]] || die "${name} does not match GitHub's digest (${want}, got ${got})."
+  log "${name}: ${got} matches GitHub's digest."
+}
+
+# ---------------------------------------------------------------------------
+# rclone (rclone app): the official .deb from github.com/rclone/rclone.
+# Debian 13 ships 1.60 (2022); cloud providers' APIs move faster than that.
+# ---------------------------------------------------------------------------
+
+# The installed rclone version as a tag (v1.76.0), or "".
+sbox_rclone_installed() {
+  local v
+  v=$(dpkg-query -W -f '${Version}' rclone 2>/dev/null || true)
+  [[ -z "${v}" ]] || printf 'v%s\n' "${v%%[-+]*}"
+}
+
+# Download and install rclone release $1 (vX.Y.Z) for this architecture.
+sbox_rclone_install_tag() {
+  local tag=$1 arch work deb
+  sbox_github_tag_ok "${tag}" || die "not a release tag: ${tag}"
+  arch=$(dpkg --print-architecture)
+  case "${arch}" in
+    amd64 | arm64) ;;
+    *) die "rclone publishes .deb files for amd64 and arm64, not ${arch}." ;;
+  esac
+  deb="rclone-${tag}-linux-${arch}.deb"
+  if sbox_dry_run; then
+    log "Would download ${deb} from github.com/rclone/rclone, check its digest and install it."
+    return 0
+  fi
+  work=$(mktemp -d)
+  sbox_github_fetch_asset rclone/rclone "${tag}" "${deb}" "${work}/${deb}"
+  chmod 0644 "${work}/${deb}"
+  chmod 0755 "${work}"
+  # apt-get installs a local file when given a path; it resolves its
+  # dependencies and records the package like any other.
+  pkg_install "${work}/${deb}"
+  rm -rf -- "${work}"
+  log "rclone $(sbox_rclone_installed) installed."
 }
 
 # ---------------------------------------------------------------------------
