@@ -1,0 +1,37 @@
+{
+ "nginx.service": {
+  "ActiveState": "active",
+  "SubState": "running",
+  "UnitFileState": "enabled"
+ },
+ "php8.4-fpm.service": {
+  "ActiveState": "active",
+  "SubState": "running",
+  "UnitFileState": "enabled"
+ },
+ "rtorrent@seed.service": {
+  "ActiveState": "active",
+  "SubState": "running",
+  "UnitFileState": "enabled"
+ },
+ "vsftpd.service": {
+  "ActiveState": "inactive",
+  "SubState": "dead",
+  "UnitFileState": "disabled"
+ },
+ "fail2ban.service": {
+  "ActiveState": "active",
+  "SubState": "running",
+  "UnitFileState": "enabled"
+ },
+ "wg-quick@wg1000.service": {
+  "ActiveState": "active",
+  "SubState": "exited",
+  "UnitFileState": "enabled"
+ },
+ "vnstat.service": {
+  "ActiveState": "failed",
+  "SubState": "failed",
+  "UnitFileState": "enabled"
+ }
+}

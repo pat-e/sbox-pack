@@ -127,6 +127,38 @@ class HealthConditionsTest(unittest.TestCase):
         self.assertEqual(health.parse_mounts(mounts), [("/dev/md0", "/"), ("/dev/md1", "/home")])
 
 
+class WireGuardFail2banTest(unittest.TestCase):
+    # Fake keys: 43 base64 characters and "=", like WireGuard's, not real ones.
+    PUB = "A" * 43 + "="
+    OTHER = "B" * 43 + "="
+
+    def test_wg_dump_names_and_no_secrets(self) -> None:
+        dump = (
+            "privkey-of-interface\tpubkey\t51000\toff\n"
+            f"{self.PUB}\tpresharedsecret\t198.51.100.7:40000\t10.100.0.2/32\t1796000000\t5000\t7000\t25\n"
+            f"{self.OTHER}\t(none)\t(none)\t10.100.0.3/32\t0\t0\t0\toff\n"
+        )
+        peers = health.parse_wg_dump(dump, {self.PUB: ("seed", "10.100.0.2")})
+        self.assertEqual(peers[0], {"name": "seed", "address": "10.100.0.2", "latest_handshake": 1796000000,
+                                    "rx": 5000, "tx": 7000})
+        self.assertEqual(peers[1]["name"], "?")
+        self.assertEqual(peers[1]["address"], "10.100.0.3")
+        self.assertIsNone(peers[1]["latest_handshake"])
+        self.assertNotIn("presharedsecret", json.dumps(peers))
+
+    def test_fail2ban_status(self) -> None:
+        status = "Status\n|- Number of jail:\t3\n`- Jail list:\tnginx-http-auth, recidive, sshd\n"
+        self.assertEqual(health.parse_f2b_jails(status), ["nginx-http-auth", "recidive", "sshd"])
+        self.assertEqual(health.parse_f2b_jails("Status\n"), [])
+        jail = ("Status for the jail: sshd\n|- Filter\n|  |- Currently failed:\t1\n|  `- Total failed:\t20\n"
+                "`- Actions\n   |- Currently banned:\t2\n   |- Total banned:\t9\n   `- Banned IP list:\t192.0.2.1 192.0.2.2\n")
+        self.assertEqual(health.parse_f2b_jail(jail), (2, 9))
+
+    def test_wireguard_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(health.wireguard(Path(tmp) / "none"))
+
+
 class AlertStoreTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

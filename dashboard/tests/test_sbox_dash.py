@@ -1,0 +1,209 @@
+"""Unit tests for dashboard/sbox_dash.py (python3 -m unittest discover -s dashboard/tests)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import http.server
+import importlib.util
+import json
+import re
+import threading
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DASH = HERE.parent
+spec = importlib.util.spec_from_file_location("sbox_dash", DASH / "sbox_dash.py")
+assert spec is not None and spec.loader is not None
+dash = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dash)
+SAMPLE = DASH / "sample-data"
+
+
+class FormulaTest(unittest.TestCase):
+    def test_load_levels(self) -> None:
+        self.assertEqual(dash.load_status(3.0, 4), {"percent": 75.0, "level": "green"})
+        self.assertEqual(dash.load_status(3.2, 4)["level"], "yellow")
+        self.assertEqual(dash.load_status(3.7, 4)["level"], "red")
+        self.assertEqual(dash.load_status(1.0, 0)["percent"], 100.0)  # no division by zero
+
+    def test_meminfo_used_is_total_minus_available(self) -> None:
+        m = dash.parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\n")
+        self.assertEqual(m, {"total": 1024000, "available": 409600, "used": 614400, "used_pct": 60.0})
+
+    def test_iowait_delta(self) -> None:
+        a = dash.parse_cpu_times("cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\n")
+        b = dash.parse_cpu_times("cpu  150 0 150 850 150 0 0 0 0 0\n")
+        self.assertEqual(a, (100, 1000))
+        self.assertEqual(dash.iowait_pct(None, a), None)
+        self.assertEqual(dash.iowait_pct(a, b), 16.7)  # 50 of 300 jiffies
+        self.assertIsNone(dash.iowait_pct(b, b))
+
+    def test_iec_units(self) -> None:
+        self.assertEqual(dash.iec(0), "0 B")
+        self.assertEqual(dash.iec(1536), "1.5 KiB")
+        self.assertEqual(dash.iec(23_900_000_000_000), "21.7 TiB")
+        self.assertEqual(dash.iec(None), "?")
+
+    def test_default_interface_and_cpus(self) -> None:
+        route = (SAMPLE / "proc" / "net" / "route").read_text()
+        self.assertEqual(dash.default_interface(route), "eth0")
+        self.assertIsNone(dash.default_interface(route.splitlines()[0] + "\n"))
+        self.assertEqual(dash.ncpu_from_stat((SAMPLE / "proc" / "stat").read_text()), 4)
+
+
+class VnstatTest(unittest.TestCase):
+    def test_real_vnstat_json(self) -> None:
+        docs = {m: (SAMPLE / "vnstat" / f"{m}.json").read_text() for m in ("h", "d", "m", "t")}
+        v = dash.parse_vnstat(docs)
+        self.assertEqual(v["today"]["rx"], 151993)
+        self.assertEqual(v["all_time"], {"rx": 151993, "tx": 8091})
+        self.assertEqual(v["this_month"]["label"], "2026-11")
+        self.assertTrue(v["this_hour"]["label"].startswith("2026-11-30 "))
+        self.assertEqual(len(v["top_days"]), 1)
+
+    def test_tables_sorted_and_limited(self) -> None:
+        days = [{"date": {"year": 2026, "month": 11, "day": d}, "timestamp": 1000 + d, "rx": d * 10, "tx": 1}
+                for d in range(1, 21)]
+        doc = json.dumps({"jsonversion": "2", "interfaces": [{"traffic": {"day": list(reversed(days)),
+                                                                           "top": days, "total": {"rx": 1, "tx": 2}}}]})
+        v = dash.parse_vnstat({"d": doc})
+        self.assertEqual([r["label"][-2:] for r in v["last_days"]], [f"{d:02d}" for d in range(11, 21)])
+        self.assertEqual(v["top_days"][0]["rx"], 200)
+        self.assertEqual(len(v["top_days"]), 5)
+
+    def test_wrong_version(self) -> None:
+        with self.assertRaises(ValueError):
+            dash.parse_vnstat({"d": json.dumps({"jsonversion": "1", "interfaces": []})})
+
+
+class SecurityTest(unittest.TestCase):
+    WL = {"vsftpd.service": ["start", "stop"], "nginx.service": ["reload", "restart"]}
+
+    def test_whitelist(self) -> None:
+        self.assertEqual(dash.validate_action({"unit": "vsftpd.service", "action": "start"}, self.WL),
+                         ("vsftpd.service", "start"))
+        for body in ({"unit": "ssh.service", "action": "stop"},           # not listed
+                     {"unit": "nginx.service", "action": "stop"},         # action not allowed for it
+                     {"unit": "vsftpd.service", "action": "start", "x": 1},
+                     {"unit": "vsftpd.service; rm -rf /", "action": "start"},
+                     {"unit": "VSFTPD.service", "action": "start"},       # exact match only
+                     {"unit": ["vsftpd.service"], "action": "start"},
+                     ["vsftpd.service", "start"]):
+            self.assertIsInstance(dash.validate_action(body, self.WL), str, body)
+
+    def test_csrf(self) -> None:
+        ok = {"X-Sbox-Dash": "1", "Host": "sbox.example.com", "Origin": "https://sbox.example.com"}
+        hosts = ["sbox.example.com"]
+        self.assertIsNone(dash.check_post_headers(ok, hosts))
+        self.assertIsNotNone(dash.check_post_headers(ok | {"X-Sbox-Dash": "0"}, hosts))
+        self.assertIsNotNone(dash.check_post_headers({k: v for k, v in ok.items() if k != "X-Sbox-Dash"}, hosts))
+        self.assertIsNotNone(dash.check_post_headers(ok | {"Origin": "https://evil.example"}, hosts))
+        self.assertIsNotNone(dash.check_post_headers(ok | {"Origin": "http://sbox.example.com"}, hosts))
+        self.assertIsNotNone(dash.check_post_headers({k: v for k, v in ok.items() if k != "Origin"}, hosts))
+        self.assertIsNotNone(dash.check_post_headers(ok | {"Host": "evil.example", "Origin": "https://evil.example"},
+                                                     hosts))
+
+    def test_csp_hashes_match_the_page(self) -> None:
+        page = (DASH / "static" / "index.html").read_text()
+        _, csp = dash.build_page(page)
+        script = re.search(r"<script>(.*?)</script>", page, re.S)
+        assert script is not None
+        digest = base64.b64encode(hashlib.sha256(script.group(1).encode()).digest()).decode()
+        self.assertIn(f"script-src 'sha256-{digest}'", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertIn("default-src 'none'", csp)
+
+    def test_docker_stale(self) -> None:
+        fresh = dash.docker_view({"generated_ts": 1000, "containers": [{"name": "a", "state": "running"}]}, 1030)
+        self.assertEqual((fresh["age"], fresh["stale"]), (30, False))
+        self.assertTrue(dash.docker_view({"generated_ts": 1000, "containers": []}, 1121)["stale"])
+        self.assertTrue(dash.docker_view(None, 1000)["stale"])
+        self.assertTrue(dash.docker_view({"containers": []}, 1000)["stale"])
+
+    def test_alert_view(self) -> None:
+        store = json.loads((SAMPLE / "alerts.json").read_text())
+        view = dash.visible_alerts(store, {})
+        self.assertEqual([a["severity"] for a in view], ["critical", "warning"])  # resolved one left out
+        acked = dash.visible_alerts(store, {"smartd:/dev/sdc:CurrentPendingSector": "x"})
+        self.assertEqual([a["acked"] for a in acked], [False, True])  # acked ones sink to the end
+
+
+class HttpTest(unittest.TestCase):
+    """The real handler with the sample adapter on an ephemeral port."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        config = dash.load_config(DASH / "config.example.toml")
+        cls.adapter = dash.SampleAdapter(SAMPLE, config.get("paths", {}))
+        cls.dash = dash.Dashboard(config, cls.adapter, (DASH / "static" / "index.html").read_text())
+        dash.Handler.dash = cls.dash
+        cls.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dash.Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.dash.allowed_hosts.append(f"127.0.0.1:{cls.port}")
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def req(self, method: str, path: str, body: object = None, headers: dict[str, str] | None = None
+            ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        data = None if body is None else json.dumps(body).encode()
+        h = {"Content-Type": "application/json"} if data is not None else {}
+        conn.request(method, path, body=data, headers=h | (headers or {}))
+        r = conn.getresponse()
+        out = (r.status, {k.lower(): v for k, v in r.getheaders()}, r.read())
+        conn.close()
+        return out
+
+    def post_ok_headers(self) -> dict[str, str]:
+        return {"X-Sbox-Dash": "1", "Origin": f"http://127.0.0.1:{self.port}"}
+
+    def test_page_and_headers(self) -> None:
+        code, headers, _ = self.req("GET", "/panel")
+        self.assertEqual((code, headers["location"]), (301, "/panel/"))
+        code, headers, body = self.req("GET", "/panel/")
+        self.assertEqual(code, 200)
+        self.assertIn(b"<title>sbox dashboard</title>", body)
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertIn("frame-ancestors 'none'", headers["content-security-policy"])
+        self.assertEqual(self.req("GET", "/other")[0], 404)
+
+    def test_overview(self) -> None:
+        code, _, body = self.req("GET", "/panel/api/overview")
+        o = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual(o["cpus"], 4)
+        self.assertEqual(o["memory"]["used_pct"], 37.5)
+        self.assertEqual(len(o["services"]), 7)
+        self.assertFalse(o["docker"]["stale"])
+
+    def test_action_rules(self) -> None:
+        good = {"unit": "vsftpd.service", "action": "start"}
+        self.assertEqual(self.req("POST", "/panel/api/action", good)[0], 403)  # no header, no origin
+        self.assertEqual(self.req("POST", "/panel/api/action", good, {"X-Sbox-Dash": "1",
+                                                                      "Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.req("POST", "/panel/api/action", {"unit": "nginx.service", "action": "stop"},
+                                  self.post_ok_headers())[0], 403)
+        self.assertEqual(self.req("GET", "/panel/api/action")[0], 404)
+        self.assertEqual(self.req("PUT", "/panel/api/action", good, self.post_ok_headers())[0], 405)
+        before = len(self.adapter.actions)
+        code, _, body = self.req("POST", "/panel/api/action", good, self.post_ok_headers())
+        self.assertEqual((code, json.loads(body)["ok"]), (200, True))
+        self.assertEqual(self.adapter.actions[before:], [("vsftpd.service", "start")])
+
+    def test_ack(self) -> None:
+        h = self.post_ok_headers()
+        self.assertEqual(self.req("POST", "/panel/api/ack", {"id": "no-such-alert"}, h)[0], 404)
+        self.assertEqual(self.req("POST", "/panel/api/ack", {"id": "health:disk-full:/srv"}, h)[0], 200)
+        o = json.loads(self.req("GET", "/panel/api/overview")[2])
+        self.assertTrue([a for a in o["alerts"] if a["id"] == "health:disk-full:/srv"][0]["acked"])
+
+
+if __name__ == "__main__":
+    unittest.main()

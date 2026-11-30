@@ -112,6 +112,18 @@ The exception is the `rtorrent` app: rTorrent is built from, and ruTorrent unpac
 GitHub release of their authors. `sudo sbox update rtorrent` follows those releases on request
 (`--check` only compares, `--rollback` returns to the previous build and tree).
 
+## Dashboard
+
+`https://<your host>/panel/` (your web login) shows load, RAM, IOWait, disks, RAID and SMART, certificates and timers, alerts (acknowledge them there), containers, WireGuard peers, fail2ban bans and network traffic (live, plus vnStat's hours, days and months). Its service buttons start, stop, restart, enable or disable the bare services of installed apps (nginx only reload/restart); containers are managed with `sbox` and `docker compose`.
+
+It runs as the system user `sboxdash` on 127.0.0.1:8333. The buttons use sudo, limited by `/etc/sudoers.d/sbox-dash` to the exact `systemctl` command lines for the installed apps (generated after every install/remove, no wildcards). It never gets the Docker socket: a root timer writes the container list to a file it reads. Try it locally with fake data:
+
+```
+python3 dashboard/sbox_dash.py --config dashboard/config.example.toml --sample-data dashboard/sample-data
+```
+
+and open http://127.0.0.1:8333/panel/.
+
 ## Security notes
 
 - The master user's `sudo` always asks for a password. sbox-pack's only NOPASSWD rule is a fixed, wildcard-free whitelist that lets the dashboard start/stop specific services.

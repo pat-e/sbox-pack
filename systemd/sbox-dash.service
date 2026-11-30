@@ -1,0 +1,37 @@
+# /etc/systemd/system/sbox-dash.service, installed by sbox-pack's dashboard
+# app. The dashboard (dashboard/sbox_dash.py) as the system user sboxdash,
+# on 127.0.0.1:8333; nginx serves it at /panel behind basic auth.
+#
+# Not set, on purpose: NoNewPrivileges= and a capability bounding set. The
+# service buttons run sudo, a setuid program, and either would stop it.
+# What sudo then allows is /etc/sudoers.d/sbox-dash: a fixed list of
+# "systemctl <action> <unit>" lines.
+[Unit]
+Description=sbox-pack dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=sboxdash
+Group=sboxdash
+ExecStart=/usr/bin/python3 -I /opt/sbox-pack/dashboard/sbox_dash.py --config /etc/sbox-dash/config.toml
+Restart=on-failure
+RestartSec=5
+# /var/lib/sbox-dash (acknowledged alerts), owned by sboxdash.
+StateDirectory=sbox-dash
+StateDirectoryMode=0750
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

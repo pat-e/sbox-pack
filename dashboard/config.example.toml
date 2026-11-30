@@ -1,0 +1,66 @@
+# sbox-dash configuration. The dashboard app writes /etc/sbox-dash/config.toml
+# from the installed apps (sbox_dash_refresh in scripts/lib/common.sh); this
+# example is what the local sample run uses:
+#   python3 dashboard/sbox_dash.py --config dashboard/config.example.toml \
+#       --sample-data dashboard/sample-data
+
+[server]
+listen = "127.0.0.1"          # loopback only; the program refuses anything else
+port = 8333
+base_path = "/panel"          # nginx passes /panel/... through unchanged
+# Host names a POST may come from (Host header and Origin https://<host>).
+allowed_hosts = ["127.0.0.1:8333", "sbox.example.com"]
+
+[paths]
+proc = "/proc"
+sys = "/sys"
+health = "/run/sbox-pack/health.json"
+docker_status = "/run/sbox-pack/docker-status.json"
+alerts = "/var/lib/sbox-pack/alerts.json"
+acks = "/var/lib/sbox-dash/acks.json"
+
+[network]
+interface = ""                # empty: the interface of the default route
+
+[timers]
+names = ["certbot.timer", "sbox-health.timer", "sbox-docker-status.timer", "sbox-geoip-update.timer",
+         "apt-daily-upgrade.timer"]
+
+# The service whitelist. /etc/sudoers.d/sbox-dash allows exactly these
+# "systemctl <action> <unit>" lines; enable/disable mean "enable --now" and
+# "disable --now". nginx can only be reloaded or restarted (stopping it would
+# take the dashboard away).
+[[units]]
+name = "nginx.service"
+label = "nginx"
+actions = ["reload", "restart"]
+
+[[units]]
+name = "php8.4-fpm.service"
+label = "PHP-FPM (ruTorrent)"
+actions = ["start", "stop", "restart", "enable", "disable"]
+
+[[units]]
+name = "rtorrent@seed.service"
+label = "rTorrent"
+actions = ["start", "stop", "restart", "enable", "disable"]
+
+[[units]]
+name = "vsftpd.service"
+label = "vsftpd (FTP)"
+actions = ["start", "stop", "restart", "enable", "disable"]
+
+[[units]]
+name = "fail2ban.service"
+label = "fail2ban"
+actions = ["start", "stop", "restart", "enable", "disable"]
+
+[[units]]
+name = "wg-quick@wg1000.service"
+label = "WireGuard"
+actions = ["start", "stop", "restart", "enable", "disable"]
+
+[[units]]
+name = "vnstat.service"
+label = "vnStat"
+actions = ["start", "stop", "restart", "enable", "disable"]

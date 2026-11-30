@@ -1,0 +1,27 @@
+[
+ {
+  "unit": "certbot.timer",
+  "next": 1796065200000000,
+  "last": 1796022000000000
+ },
+ {
+  "unit": "sbox-health.timer",
+  "next": 1796040000000000,
+  "last": 1796040000000000
+ },
+ {
+  "unit": "sbox-docker-status.timer",
+  "next": 1796040000000000,
+  "last": 1796040000000000
+ },
+ {
+  "unit": "sbox-geoip-update.timer",
+  "next": 1796400000000000,
+  "last": 1793880000000000
+ },
+ {
+  "unit": "apt-daily-upgrade.timer",
+  "next": 1796112000000000,
+  "last": 1796025600000000
+ }
+]

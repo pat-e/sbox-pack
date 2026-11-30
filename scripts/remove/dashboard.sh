@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# remove/dashboard.sh — take the dashboard offline.
+#
+# Stops sbox-dash and sbox-docker-status.timer, removes /panel from nginx and
+# deletes the sudo rule /etc/sudoers.d/sbox-dash right away (the dashboard's
+# privileges go with it). vnstat keeps collecting. --purge also removes the
+# units, /etc/sbox-dash, /var/lib/sbox-dash and the user sboxdash.
+#
+# Usage: dashboard.sh [--purge] [--dry-run]
+# Exit codes: 0 ok, 1 error, 2 usage.
+
+set -Eeuo pipefail
+
+SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
+export SBOX_ROOT
+# shellcheck source=scripts/lib/common.sh
+source "${SBOX_ROOT}/scripts/lib/common.sh"
+
+purge=0
+for arg in "$@"; do
+  case "${arg}" in
+    --purge) purge=1 ;;
+    --dry-run) export SBOX_DRY_RUN=1 ;;
+    -h | --help)
+      sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) usage_error "unknown argument: ${arg}" ;;
+  esac
+done
+
+sbox_require_root "removing the dashboard"
+sbox_run rm -f -- "${SBOX_DASH_SUDOERS}"
+sbox_systemctl disable --now sbox-dash.service sbox-docker-status.timer
+if [[ -f /etc/nginx/apps/panel.conf ]]; then
+  sbox_run rm -f -- /etc/nginx/apps/panel.conf
+  sbox_nginx_reload
+fi
+if ((purge)); then
+  sbox_run rm -f -- /etc/systemd/system/sbox-dash.service /etc/systemd/system/sbox-docker-status.service \
+    /etc/systemd/system/sbox-docker-status.timer /run/sbox-pack/docker-status.json
+  sbox_run rm -rf -- /etc/sbox-dash /var/lib/sbox-dash
+  sbox_systemctl daemon-reload
+  if getent passwd sboxdash >/dev/null; then
+    sbox_run userdel sboxdash
+  fi
+fi
+log "Dashboard offline, its sudo rule removed.$( ((purge)) || printf ' Config and units stay; --purge deletes them and the user sboxdash.')"

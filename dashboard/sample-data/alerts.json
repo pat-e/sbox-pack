@@ -1,0 +1,41 @@
+{
+ "version": 1,
+ "alerts": [
+  {
+   "id": "health:disk-full:/srv",
+   "source": "health",
+   "severity": "warning",
+   "message": "/srv is 93.1% full",
+   "first_seen": "2026-11-29T10:00:00+00:00",
+   "last_seen": "2026-11-30T09:00:00+00:00",
+   "count": 1380,
+   "acked": false,
+   "resolved": false,
+   "resolved_at": null
+  },
+  {
+   "id": "smartd:/dev/sdc:CurrentPendingSector",
+   "source": "smartd",
+   "severity": "critical",
+   "message": "/dev/sdc: 8 Currently unreadable (pending) sectors",
+   "first_seen": "2026-11-30T03:12:00+00:00",
+   "last_seen": "2026-11-30T03:12:00+00:00",
+   "count": 1,
+   "acked": false,
+   "resolved": false,
+   "resolved_at": null
+  },
+  {
+   "id": "health:cert-selfsigned:sbox.example.com",
+   "source": "health",
+   "severity": "info",
+   "message": "old alert, resolved",
+   "first_seen": "2026-11-28T10:00:00+00:00",
+   "last_seen": "2026-11-28T12:00:00+00:00",
+   "count": 3,
+   "acked": false,
+   "resolved": true,
+   "resolved_at": "2026-11-28T12:01:00+00:00"
+  }
+ ]
+}

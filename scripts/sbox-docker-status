@@ -1,0 +1,95 @@
+#!/usr/bin/python3
+"""sbox-docker-status: container status for the dashboard, without the Docker socket.
+
+sbox-docker-status.service (a root oneshot) runs this from
+sbox-docker-status.timer every 30 seconds. It runs `docker ps -a` and writes
+only name, image, state, status and health of each container to
+/run/sbox-pack/docker-status.json (0644, replaced atomically). The dashboard
+runs as an unprivileged user and only reads that file: access to the Docker
+socket would be root access.
+
+Exit codes: 0 ok (also when Docker is missing or not running: the file says
+so), 1 error.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+HEALTH = re.compile(r"\((healthy|unhealthy|health: starting)\)")
+
+
+def parse_ps(lines: str) -> list[dict[str, str]]:
+    """`docker ps -a --format '{{json .}}'` -> the fields the dashboard shows."""
+    out = []
+    for line in lines.splitlines():
+        if not line.strip():
+            continue
+        c = json.loads(line)
+        status = str(c.get("Status", ""))
+        m = HEALTH.search(status)
+        out.append({"name": str(c.get("Names", "")), "image": str(c.get("Image", "")),
+                    "state": str(c.get("State", "")), "status": status,
+                    "health": m.group(1).replace("health: ", "") if m else ""})
+    out.sort(key=lambda c: c["name"])
+    return out
+
+
+def snapshot() -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "version": 1,
+        "generated": datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat(),
+        "generated_ts": int(time.time()),
+        "docker": shutil.which("docker") is not None,
+        "containers": [],
+    }
+    if not data["docker"]:
+        return data
+    try:
+        res = subprocess.run(["docker", "ps", "-a", "--no-trunc", "--format", "{{json .}}"],
+                             capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        data["error"] = str(exc)
+        return data
+    if res.returncode != 0:
+        data["error"] = res.stderr.strip()[:300]
+        return data
+    data["containers"] = parse_ps(res.stdout)
+    return data
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".docker-status.")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(data, fh)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def main() -> int:
+    target = Path(os.environ.get("SBOX_DOCKER_STATUS", "/run/sbox-pack/docker-status.json"))
+    try:
+        write_json(target, snapshot())
+    except (OSError, ValueError) as exc:
+        print(f"sbox-docker-status: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

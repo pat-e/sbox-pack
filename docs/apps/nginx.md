@@ -51,6 +51,7 @@ behind basic auth sees the master's password.
 | `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
 | `/jellyfin` | jellyfin (optional) | `http://127.0.0.1:8096` (`BaseUrl /jellyfin` in network.xml); `/jellyfin/startup…` with basic auth | Jellyfin |
+| `/panel` | dashboard | `http://127.0.0.1:8333` (sbox-dash as user `sboxdash`; answers under /panel itself; gets `X-Remote-User`) | basic auth |
 | `/speedtest/` | openspeedtest | files in `/srv/openspeedtest`; `downloading` and `upload` have their own locations ([speedtest/README.md](../../speedtest/README.md)) | none (public, rate-limited) |
 | `/rutorrent/` | rtorrent | files in `/srv/rutorrent`, PHP via php-fpm; `conf/`, `share/`, `tests/` denied | basic auth (ruTorrent's CSRF check on) |
 | `= /<master>` | rtorrent | `scgi_pass unix:/run/rtorrent/<master>.sock` (rTorrent's XMLRPC, for Sonarr's rTorrent client) | basic auth |

@@ -1,0 +1,50 @@
+{
+ "version": 1,
+ "generated": "2026-11-30T09:00:00+00:00",
+ "generated_ts": 0,
+ "docker": true,
+ "containers": [
+  {
+   "name": "sonarr",
+   "image": "lscr.io/linuxserver/sonarr:4.0.20.3014-ls7",
+   "state": "running",
+   "status": "Up 3 days",
+   "health": ""
+  },
+  {
+   "name": "prowlarr",
+   "image": "lscr.io/linuxserver/prowlarr:latest",
+   "state": "running",
+   "status": "Up 3 days",
+   "health": ""
+  },
+  {
+   "name": "sabnzbd",
+   "image": "lscr.io/linuxserver/sabnzbd:latest",
+   "state": "running",
+   "status": "Up 3 days",
+   "health": ""
+  },
+  {
+   "name": "qbittorrent",
+   "image": "lscr.io/linuxserver/qbittorrent:5.3.1_v2.1.3-ls491",
+   "state": "running",
+   "status": "Up 3 days",
+   "health": ""
+  },
+  {
+   "name": "flaresolverr",
+   "image": "ghcr.io/flaresolverr/flaresolverr:latest",
+   "state": "running",
+   "status": "Up 2 hours (healthy)",
+   "health": "healthy"
+  },
+  {
+   "name": "jdownloader",
+   "image": "jlesage/jdownloader-2:latest",
+   "state": "exited",
+   "status": "Exited (0) 5 hours ago",
+   "health": ""
+  }
+ ]
+}
