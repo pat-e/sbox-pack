@@ -183,8 +183,15 @@ cmd_install() {
   for app in "${apps[@]}"; do
     [[ "${app}" != letsencrypt ]] || usage_error "run sbox install letsencrypt on its own."
   done
+  if ! sbox_dry_run; then
+    sbox_notes_begin "sbox install ${apps[*]}"
+  fi
   sbox_install_apps "${apps[@]}"
   sbox_finish
+  local notes
+  if ! sbox_dry_run && notes=$(sbox_notes_file) && [[ -f "${notes}" ]]; then
+    log "Notes from this run are also saved in ${notes}."
+  fi
 }
 
 cmd_remove() {

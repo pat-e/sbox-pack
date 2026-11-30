@@ -86,7 +86,7 @@ else
   pw=""
   install -m 0640 -o root -g www-data "${tmp}" "${htfile}"
   rm -f -- "${tmp}"
-  log "Wrote ${htfile}: the web login is ${MASTER} with the same password as the Linux account."
+  sbox_note "Web login (every app behind nginx): ${MASTER} with the same password as the Linux account."
 fi
 
 sbox_nginx_reload
@@ -97,7 +97,7 @@ if sbox_noninteractive; then
   if [[ -n "${SBOX_LE_HOSTNAME:-}" ]]; then
     le_run=1
   else
-    log "SBOX_LE_HOSTNAME is not set: keeping the self-signed certificate. Later: sudo sbox install letsencrypt"
+    sbox_note "No Let's Encrypt certificate yet: browsers warn about the self-signed one. Get one with: sudo sbox install letsencrypt"
   fi
 elif ! sbox_dry_run; then
   if ask_yesno "Get a Let's Encrypt certificate now?
@@ -112,4 +112,4 @@ if ((le_run)); then
   fi
 fi
 
-log "nginx app done: https://$(sbox_web_host)/ (apps appear under their own paths as you install them)."
+sbox_note "nginx app done: https://$(sbox_web_host)/ (apps appear under their own paths as you install them)."

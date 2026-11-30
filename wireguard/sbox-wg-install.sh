@@ -423,7 +423,7 @@ peer_add() {
 
   wg_render_conf
   wg_apply_live
-  log "Peer ${name}: ${addr}. Client config: ${conf}. VPN client env: ${env} (both 0600 root; they hold the peer's private key)."
+  sbox_note "Peer ${name}: ${addr}. Client config: ${conf}. VPN client env: ${env} (both 0600 root; they hold the peer's private key)."
   log "The VPN client env file is (private and preshared key not shown):"
   grep -v -e '^WIREGUARD_PRIVATE_KEY=' -e '^WIREGUARD_PRESHARED_KEY=' -e '^#' "${env}" | sed 's/^/  /' >&2
   log "  WIREGUARD_PRIVATE_KEY=... and WIREGUARD_PRESHARED_KEY=... : see ${env}"
@@ -574,7 +574,7 @@ setup() {
     die "the subnet is ${stored_subnet} and peers have addresses in it; it cannot change to ${SUBNET}. Remove with --purge first."
   fi
   server_ip=$(wg_server_ip "${SUBNET}")
-  log "WireGuard ${WG_IF}: ${server_ip}/$(wg_prefix "${SUBNET}"), port ${PORT}/udp, out through ${WAN}, peers connect to ${ENDPOINT}:${PORT}."
+  sbox_note "WireGuard ${WG_IF}: ${server_ip}/$(wg_prefix "${SUBNET}"), port ${PORT}/udp, out through ${WAN}, peers connect to ${ENDPOINT}:${PORT}."
   case "${ENDPOINT}" in
     10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*)
       warn "${ENDPOINT} is a private address. Behind NAT, set SBOX_WG_ENDPOINT to the public address and forward ${PORT}/udp here."

@@ -183,6 +183,13 @@ ok "master user: uid 1000, sudo with password, password set"
 if grep -rqsF -f /root/pw /var/log/sbox-pack /etc/sbox-pack /opt/sbox-pack /tmp/out /tmp/err; then fail "the password was written somewhere"; fi
 if ls -d /run/sbox-pack-pw.* >/dev/null 2>&1; then fail "the parked password is still under /run"; fi
 grep -qx 'SBOX_MASTER=seed' /etc/sbox-pack/sbox.conf || fail "sbox.conf has no master"
+notes=/home/seed/install_log.txt
+[ "$(stat -c '%a %U' $notes)" = "600 seed" ] || fail "notes file: $(stat -c '%a %U' $notes 2>&1)"
+for want in '== .* · first install (local) ==' 'Web login (every app behind nginx): seed' 'dashboard app done: https://' 'Manage this machine with: sudo sbox'; do
+  grep -q -- "$want" $notes || { cat $notes; fail "notes lack: $want"; }
+done
+if grep -qF -f /root/pw $notes; then fail "the password is in the notes"; fi
+ok "notes: ~/install_log.txt (0600 seed) has the web login, app addresses and next steps, no password"
 ok "password: nowhere in logs, config or tree; parked copy removed"
 
 # Taking over an existing account, as with the Debian installer's first
@@ -629,6 +636,7 @@ ok "dashboard: sboxdash (nologin), sudoers 0440 validated and wildcard-free (whi
 # logs; everything else is the real install script.
 mkdir -p /tmp/stubbin && printf '%s\n' '#!/bin/sh' 'echo "docker $*" >>/tmp/docker.log' >/tmp/stubbin/docker && chmod 0755 /tmp/stubbin/docker
 PATH=/tmp/stubbin:$PATH sbox install rtorrent >/tmp/rt.out 2>&1 || { tail -n 20 /tmp/rt.out; fail "sbox install rtorrent"; }
+grep -q '== .* · sbox install rtorrent (local) ==' /home/seed/install_log.txt && grep -q "^- rtorrent app done: https://" /home/seed/install_log.txt || fail "sbox install rtorrent left no notes: $(tail -n 5 /home/seed/install_log.txt)"
 [ -f /var/lib/sbox-pack/installed/rtorrent ] || fail "rtorrent is not marked installed"
 grep -q 'compose up -d rtorrent' /tmp/docker.log || fail "the container was not started: $(cat /tmp/docker.log)"
 grep -q '^  rtorrent:$' /home/seed/docker/docker-compose.yml && grep -q '"61963:61963" # public:' /home/seed/docker/docker-compose.yml || fail "compose file lacks the rtorrent service"

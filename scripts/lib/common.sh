@@ -60,6 +60,56 @@ die() {
   exit 1
 }
 
+# Notes: lines the user has to act on or will look up later (an app's
+# address, where its first password is, a client setting, the next step).
+# sbox_note prints them like log and also appends them to the master user's
+# ~/install_log.txt, because the install output scrolls past too fast to
+# read. A note never contains a secret, only where to find one.
+# sbox_notes_begin writes a dated heading for each run (install, sbox
+# install, sbox update). The file is written as the master user (runuser),
+# so a link planted in the home cannot make root write anywhere else.
+SBOX_NOTES_NAME="install_log.txt"
+
+sbox_notes_file() {
+  local user home
+  user=$(sbox_conf_get SBOX_MASTER 2>/dev/null) || return 1
+  sbox_username_valid "${user}" || return 1
+  home=$(getent passwd "${user}" | cut -d: -f6)
+  [[ -n "${home}" && -d "${home}" ]] || return 1
+  printf '%s/%s\n' "${home}" "${SBOX_NOTES_NAME}"
+}
+
+# Lines on stdin, appended to the notes file. Quietly does nothing when it
+# cannot (no master user yet, not root, --dry-run): notes are a convenience.
+_sbox_notes_write() {
+  local f user
+  if [[ "$(id -u)" -ne 0 ]] || sbox_dry_run || ! f=$(sbox_notes_file); then
+    cat >/dev/null
+    return 0
+  fi
+  user=$(sbox_conf_get SBOX_MASTER)
+  # $1 is expanded by that inner sh, not here.
+  # shellcheck disable=SC2016
+  runuser -u "${user}" -- sh -c 'umask 077; cat >>"$1"' sh "${f}" 2>/dev/null || true
+}
+
+sbox_notes_begin() {
+  local title=$1 f
+  f=$(sbox_notes_file 2>/dev/null) || f=""
+  {
+    if [[ -n "${f}" && ! -e "${f}" ]]; then
+      printf '%s\n' "sbox-pack notes: addresses, first logins and next steps from each install run." \
+        "The full log (root only): sudo less /var/log/sbox-pack/install.log"
+    fi
+    printf '\n== %s · %s (%s) ==\n' "$(date '+%Y-%m-%d %H:%M')" "${title}" "$(sbox_installed_tag)"
+  } | _sbox_notes_write
+}
+
+sbox_note() {
+  log "$*"
+  printf -- '- %s\n' "$*" | _sbox_notes_write
+}
+
 usage_error() {
   printf 'sbox-pack: %s\n' "$*" >&2
   exit 2

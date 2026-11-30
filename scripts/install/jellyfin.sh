@@ -40,5 +40,5 @@ sbox_master_dir "${dir}/jellyfin"
 sbox_master_dir "${home}/tv"
 sbox_master_seed "${SBOX_ROOT}/docker/seed/jellyfin/network.xml" "${dir}/jellyfin/network.xml"
 sbox_docker_app_install jellyfin
-log "jellyfin app done: https://$(sbox_web_host)/jellyfin/"
-log "Open it now and finish the wizard: it asks for your web login first, then creates Jellyfin's admin account. Library: ${home}/tv (read-only)."
+sbox_note "jellyfin app done: https://$(sbox_web_host)/jellyfin/"
+sbox_note "Open it now and finish the wizard: it asks for your web login first, then creates Jellyfin's admin account. Library: ${home}/tv (read-only)."

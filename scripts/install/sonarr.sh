@@ -34,6 +34,6 @@ home=$(sbox_master_home)
 log "sonarr app: Sonarr in ~/docker."
 sbox_docker_app_install sonarr \
   "${home}/tv"
-log "sonarr app done: https://$(sbox_web_host)/sonarr/"
-log "On the first visit Sonarr asks for a login method: pick Forms."
-log "Download clients: SABnzbd at sabnzbd:8080, qBittorrent at qbittorrent:10767; indexers come from Prowlarr (prowlarr:9696)."
+sbox_note "sonarr app done: https://$(sbox_web_host)/sonarr/"
+sbox_note "On the first visit Sonarr asks for a login method: pick Forms."
+sbox_note "Download clients: SABnzbd at sabnzbd:8080, qBittorrent at qbittorrent:10767; indexers come from Prowlarr (prowlarr:9696)."

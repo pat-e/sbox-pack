@@ -68,4 +68,4 @@ fi
 
 sbox_systemctl enable vsftpd.service
 sbox_systemctl restart vsftpd.service
-log "vsftpd app done. Connect with explicit FTP over TLS (FileZilla: \"Require explicit FTP over TLS\") to ${host}:21 as ${user}. FTP-only accounts: sudo sbox adduser <name>."
+sbox_note "vsftpd app done. Connect with explicit FTP over TLS (FileZilla: \"Require explicit FTP over TLS\") to ${host}:21 as ${user}. FTP-only accounts: sudo sbox adduser <name>."

@@ -43,4 +43,4 @@ if [[ "$(sbox_rclone_installed)" == "${tag}" ]]; then
 else
   sbox_rclone_install_tag "${tag}"
 fi
-log "rclone app done. Set up a remote as $(master_user): rclone config. Newer releases: sudo sbox update rclone"
+sbox_note "rclone app done. Set up a remote as $(master_user): rclone config. Newer releases: sudo sbox update rclone"

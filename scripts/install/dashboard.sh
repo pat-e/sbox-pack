@@ -68,4 +68,4 @@ sbox_systemctl restart sbox-dash.service
 
 sbox_install_file "${SBOX_ROOT}/nginx/apps/panel.conf" /etc/nginx/apps/panel.conf 0644
 sbox_nginx_reload
-log "dashboard app done: https://$(sbox_web_host)/panel/ (your web login)."
+sbox_note "dashboard app done: https://$(sbox_web_host)/panel/ (your web login)."

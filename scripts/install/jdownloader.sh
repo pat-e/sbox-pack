@@ -34,5 +34,5 @@ home=$(sbox_master_home)
 log "jdownloader app: JDownloader 2 in ~/docker."
 sbox_docker_app_install jdownloader \
   "${home}/jdownloads"
-log "jdownloader app done: https://$(sbox_web_host)/jdown/"
-log "Optional: link it to MyJDownloader in its settings."
+sbox_note "jdownloader app done: https://$(sbox_web_host)/jdown/"
+sbox_note "Optional: link it to MyJDownloader in its settings."

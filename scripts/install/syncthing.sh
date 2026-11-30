@@ -34,5 +34,5 @@ home=$(sbox_master_home)
 log "syncthing app: Syncthing in ~/docker."
 sbox_docker_app_install syncthing \
   "${home}/sync"
-log "syncthing app done: https://$(sbox_web_host)/syncthing/"
-log "Set ~/sync as the default folder path (Settings > General). The GUI warns that it has no password: nginx's login protects it; a GUI user of its own is optional."
+sbox_note "syncthing app done: https://$(sbox_web_host)/syncthing/"
+sbox_note "Set ~/sync as the default folder path (Settings > General). The GUI warns that it has no password: nginx's login protects it; a GUI user of its own is optional."

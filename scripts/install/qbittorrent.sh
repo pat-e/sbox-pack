@@ -36,5 +36,5 @@ log "qbittorrent app: qBittorrent in ~/docker."
 sbox_docker_app_install qbittorrent \
   "${home}/torrents" \
   "${home}/torrents/qbittorrent"
-log "qbittorrent app done: https://$(sbox_web_host)/qbittorrent/"
-log "The first login is admin with a temporary password from the log: cd ~/docker && docker compose logs qbittorrent | grep -i password. Set your own under Options > WebUI, and the default save path to ~/torrents/qbittorrent."
+sbox_note "qbittorrent app done: https://$(sbox_web_host)/qbittorrent/"
+sbox_note "The first login is admin with a temporary password from the log: cd ~/docker && docker compose logs qbittorrent | grep -i password. Set your own under Options > WebUI, and the default save path to ~/torrents/qbittorrent."

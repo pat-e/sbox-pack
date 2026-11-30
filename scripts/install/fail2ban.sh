@@ -67,4 +67,4 @@ done
 
 sbox_fail2ban_refresh
 sbox_systemctl enable --now fail2ban.service
-log "fail2ban app done. Bans: sudo fail2ban-client banned; ignore list: sudo sbox-f2b-ignore list"
+sbox_note "fail2ban app done. Bans: sudo fail2ban-client banned; ignore list: sudo sbox-f2b-ignore list"

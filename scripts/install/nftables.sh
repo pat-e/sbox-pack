@@ -50,4 +50,4 @@ sbox_firewall_render "${SBOX_PENDING}/nftables.conf"
 if ! sbox_dry_run; then
   err=$(nft -c -f "${SBOX_PENDING}/nftables.conf" 2>&1) || die "the firewall rules do not load: ${err}"
 fi
-log "nftables app done. Open ports: $(SBOX_FW_INSTALLING=1 sbox_firewall_ports | paste -sd' ' -) (plus those of apps installed later)."
+sbox_note "nftables app done. Open ports: $(SBOX_FW_INSTALLING=1 sbox_firewall_ports | paste -sd' ' -) (plus those of apps installed later)."
