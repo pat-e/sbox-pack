@@ -1,0 +1,47 @@
+# ~/.rtorrent.rc, written by sbox-pack's rtorrent app once. From then on it is
+# yours: reinstalls and updates leave it alone. rTorrent reads it at start
+# (sudo systemctl restart rtorrent@@MASTER@).
+
+method.insert = cfg.home,     private|const|string, (cat, "@HOME@/")
+method.insert = cfg.download, private|const|string, (cat, (cfg.home), "torrents/rtorrent/")
+method.insert = cfg.session,  private|const|string, (cat, (cfg.home), ".sessions/")
+method.insert = cfg.watch,    private|const|string, (cat, (cfg.home), "rwatch/")
+method.insert = cfg.logs,     private|const|string, (cat, (cfg.home), ".local/share/rtorrent/")
+
+directory.default.set = (cfg.download)
+session.path.set = (cfg.session)
+# New files 664, directories 775: the group can work with them.
+system.umask.set = 0002
+
+# ruTorrent and nginx talk to rTorrent over the socket that systemd opens
+# for it (rtorrent@.socket: /run/rtorrent/@MASTER@.sock, @MASTER@:www-data
+# 0660). Without systemd this line fails; start rTorrent through the unit.
+network.scgi.open_systemd =
+
+# Peers. The firewall opens this range (tcp and udp, SBOX_RTORRENT_PORTS).
+network.listen.port.range.set = @PORTS@
+network.listen.port.random.set = yes
+protocol.pex.set = no
+trackers.use_udp.set = yes
+pieces.hash.on_completion.set = yes
+throttle.min_peers.normal.set = 20
+throttle.max_peers.normal.set = 100
+throttle.global_down.max_rate.set_kb = 0
+throttle.global_up.max_rate.set_kb = 0
+
+# Torrent files dropped into ~/rwatch start on their own.
+schedule = watch_start, 10, 10, ((load.start, (cat, (cfg.watch), "*.torrent")))
+schedule = session_save, 300, 300, ((session.save))
+
+# rTorrent 0.15.5 could crash right after a torrent was added; replacing the
+# scrape-on-insert handler with nothing avoided it. Uncomment if you see that.
+#method.set_key = event.download.inserted, 1_send_scrape
+
+log.open_file = "rtorrent", (cat, (cfg.logs), "rtorrent.log")
+# rTorrent 0.16 logs by group, not by level: errors and torrent events.
+log.add_output = "errors", "rtorrent"
+log.add_output = "events", "rtorrent"
+
+# ruTorrent's plugins register their rTorrent handlers (ratio, autotools,
+# scheduler, ...) at start, not only when the web UI is opened.
+execute.nothrow = sh, -c, "/usr/bin/php /srv/rutorrent/php/initplugins.php @MASTER@ >/dev/null 2>&1 &"
