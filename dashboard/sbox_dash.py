@@ -86,6 +86,9 @@ def parse_links(raw: object) -> list[dict[str, str]]:
     return links
 DOCKER_STALE_SECONDS = 120
 VNSTAT_CACHE_SECONDS = 600
+# A fresh vnStat has no saved rows yet (vnstatd writes its database every
+# SaveInterval, 5 minutes by default). Until rows exist, ask again sooner.
+VNSTAT_EMPTY_CACHE_SECONDS = 60
 MAX_BODY = 4096
 
 
@@ -454,7 +457,7 @@ class Dashboard:
         self.iowait: float | None = None
         self.net_prev: tuple[float, int, int] | None = None
         self.net_rate: dict[str, Any] = {"rx": 0.0, "tx": 0.0}
-        self.vn_cache: tuple[float, dict[str, Any]] | None = None
+        self.vn_cache: tuple[float, dict[str, Any], float] | None = None  # (when, result, ttl)
 
     def interface(self) -> str | None:
         if self.iface:
@@ -546,7 +549,7 @@ class Dashboard:
 
     def network(self) -> dict[str, Any]:
         now = time.monotonic()
-        if self.vn_cache and now - self.vn_cache[0] < VNSTAT_CACHE_SECONDS:
+        if self.vn_cache and now - self.vn_cache[0] < self.vn_cache[2]:
             return self.vn_cache[1]
         iface = self.interface()
         result: dict[str, Any] = {"interface": iface, "available": False}
@@ -557,7 +560,11 @@ class Dashboard:
                     result = {"interface": iface, "available": True, **parse_vnstat(docs)}
                 except ValueError as exc:
                     result["error"] = str(exc)
-        self.vn_cache = (now, result)
+        # collecting: vnStat runs but has not saved a row yet (fresh install).
+        if result.get("available") and not result.get("this_hour") and not result.get("last_days"):
+            result["collecting"] = True
+        ttl = VNSTAT_EMPTY_CACHE_SECONDS if result.get("collecting") or not result.get("available") else VNSTAT_CACHE_SECONDS
+        self.vn_cache = (now, result, ttl)
         return result
 
     def action(self, unit: str, action: str, user: str) -> tuple[bool, str]:
