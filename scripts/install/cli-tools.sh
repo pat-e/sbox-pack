@@ -8,6 +8,9 @@
 #     Debian enables a root glances.service (a web/XML-RPC server nothing
 #     uses) on install; it is disabled and stopped right away. glances is
 #     for the terminal: run `glances` over SSH.
+#   - ll: `eza -laah --group-directories-first` (ls without eza), as a marked
+#     block in the master user's ~/.bashrc (cli-tools/bashrc); new shells
+#     have it.
 #     /etc/glances/glances.conf: Debian's file with the [containers] plugin
 #     off (Debian's line right above it, commented).
 #   - eza and PowerShell (pwsh): from the apt sources bootstrap.sh added
@@ -49,4 +52,7 @@ else
   warn "eza and PowerShell come from amd64-only repositories; skipped on $(dpkg --print-architecture)."
 fi
 
+# ll in the master's ~/.bashrc (maintainer's wish, 2026-11-30).
+sbox_bashrc_block cli-tools "${SBOX_ROOT}/cli-tools/bashrc"
 sbox_note "cli-tools app done: glances, btop, htop$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
+sbox_note "New shells have the alias ll (eza -laah --group-directories-first)."

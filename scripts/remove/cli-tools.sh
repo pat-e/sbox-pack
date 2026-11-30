@@ -40,4 +40,5 @@ if ((${#pkgs[@]})); then
   sbox_run env DEBIAN_FRONTEND=noninteractive apt-get "$( ((purge)) && printf purge || printf remove)" -y \
     -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" "${pkgs[@]}"
 fi
+sbox_bashrc_block cli-tools ""
 log "cli-tools removed (${pkgs[*]:-nothing was installed})."

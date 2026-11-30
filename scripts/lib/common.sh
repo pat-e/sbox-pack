@@ -1673,6 +1673,44 @@ sbox_docker_app_install() {
   fi
 }
 
+# A block in the master user's ~/.bashrc, between two marker lines, for an
+# app's shell settings (the cli-tools app's ll alias). The block is replaced
+# on every install run (a new release may change it) and taken out on
+# remove; the rest of the file is the user's and stays as it is. Written as
+# the master user (runuser), like the notes file.
+# sbox_bashrc_block <name> <template>   set it; an empty template removes it
+sbox_bashrc_block() {
+  local name=$1 template=${2:-} user begin end
+  [[ "${name}" =~ ^[a-z][a-z0-9-]*$ ]] || die "bad bashrc block name ${name}"
+  user=$(master_user)
+  begin="# >>> sbox-pack ${name} (managed: sudo sbox install/remove ${name} rewrite this block) >>>"
+  end="# <<< sbox-pack ${name} <<<"
+  if sbox_dry_run; then
+    log "Would $([[ -n "${template}" ]] && printf 'set' || printf 'remove') the ${name} block in ~${user}/.bashrc."
+    return 0
+  fi
+  [[ -z "${template}" || -f "${template}" ]] || die "template not found: ${template}"
+  local home
+  home=$(sbox_master_home)
+  # runuser keeps root's HOME, so the path is passed in.
+  # shellcheck disable=SC2016 # expanded by the inner sh, as the master user
+  runuser -u "${user}" -- sh -c '
+    set -eu
+    f="$4/.bashrc"; begin=$1; end=$2; template=$3
+    tmp=$(mktemp "$f.sbox.XXXXXX")
+    if [ -f "$f" ]; then
+      awk -v b="$begin" -v e="$end" '\''$0 == b { skip = 1; next } $0 == e { skip = 0; next } !skip'\'' "$f" >"$tmp"
+      chmod --reference="$f" "$tmp"
+    else
+      chmod 0644 "$tmp"
+    fi
+    if [ -n "$template" ]; then
+      { printf "%s\n" "$begin"; cat "$template"; printf "%s\n" "$end"; } >>"$tmp"
+    fi
+    mv -f "$tmp" "$f"
+  ' sh "${begin}" "${end}" "${template}" "${home}"
+}
+
 # ---------------------------------------------------------------------------
 # App logins (maintainer's decision, 2026-11-30): every app with a login of
 # its own gets the master user and password, so there is no random first
