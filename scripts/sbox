@@ -28,6 +28,7 @@ Usage: sbox <command> [options]
   sbox install <app>...        install apps (and anything they need)
   sbox remove <app> [--purge]  remove an app; keep its config unless --purge
   sbox update [--check]        show the newest release, or update this install
+  sbox update rclone           newest rclone release (--check)
   sbox rollback                switch back to /opt/sbox-pack.prev
   sbox adduser <name>          create an FTP-only user (no shell, no SSH, no sudo)
   sbox deluser <name>          delete an FTP-only user
@@ -76,8 +77,8 @@ usage_update() {
 Usage: sbox update [--check]
        sbox update <app> [--check] [...]
 
-sbox update <app> runs scripts/update/<app>.sh, for an app that needs more
-than a package or container update (none at the moment).
+sbox update rclone [--check] installs rclone's newest GitHub release when the
+installed one is older (sbox update rclone --help: --version for a pin).
 
 --check compares this tree's VERSION with the newest release tag on GitHub and
 changes nothing.
@@ -235,7 +236,7 @@ cmd_wg() {
 cmd_update() {
   local check=0
   # sbox update <app> [options]: that app's own update script, for apps that
-  # need more than packages or containers (none at the moment). It works on a local copy
+  # follow their creators' releases (rclone). It works on a local copy
   # too, and its options (--check, ...) are its own.
   if [[ $# -gt 0 && "$1" != -* ]]; then
     local app=$1

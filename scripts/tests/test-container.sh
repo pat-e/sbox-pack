@@ -94,7 +94,7 @@ order() { awk '/^Install order:$/ { f = 1; next } f && /^  / { print $1; next } 
 run bash /src/install.sh --local --dry-run </dev/null
 [ "$st" -eq 0 ] || { cat /tmp/err; fail "interactive dry run: status $st"; }
 grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry run did not plan the master prompt"
-[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr filebrowser filezilla jdownloader" ] || fail "default install order: $(order)"
+[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr filebrowser filezilla jdownloader" ] || fail "default install order: $(order)"
 grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
 ok "interactive dry run (jellyfin off by default)"
 
@@ -143,7 +143,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,wireguard,cli-tools,openspeedtest,dashboard' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,wireguard,cli-tools,rclone,openspeedtest,dashboard' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -509,6 +509,16 @@ grep -A3 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' |
 timeout 60 glances -C /etc/glances/glances.conf --stdout load --stop-after 1 >/tmp/gl.out 2>&1 || { cat /tmp/gl.out; fail "glances does not run with the config"; }
 pwsh -NoProfile -Command '$PSVersionTable.PSVersion.Major' | grep -Eq '^[0-9]+$' || fail "pwsh does not run"
 ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, eza, pwsh, sensors"
+
+# rclone app: the newest GitHub release, not Debian's 1.60.
+[ -f /var/lib/sbox-pack/installed/rclone ] || fail "rclone is not marked installed"
+latest_rc=$(curl -fsSL https://api.github.com/repos/rclone/rclone/releases/latest | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
+rclone version | head -n 1 | grep -qx "rclone ${latest_rc}" || fail "rclone is $(rclone version | head -n 1), newest is ${latest_rc}"
+grep -q "rclone-${latest_rc}-linux-amd64.deb: sha256:.* matches GitHub's digest" /tmp/err || fail "no digest check for rclone in the install log"
+command -v fusermount3 >/dev/null || fail "fuse3 is missing (rclone mount)"
+sbox update rclone --check >/tmp/rcu.out 2>&1 && grep -Eq "^rclone +installed ${latest_rc} +newest ${latest_rc}" /tmp/rcu.out || { cat /tmp/rcu.out; fail "sbox update rclone --check"; }
+sbox update rclone >/tmp/rcu.out 2>&1 && grep -q "is current" /tmp/rcu.out || { cat /tmp/rcu.out; fail "sbox update rclone (nothing to do)"; }
+ok "rclone: newest release ${latest_rc} from GitHub (digest checked), fuse3, sbox update rclone"
 
 # openspeedtest app: public, the pinned tree, the HTTP/2 upload fix, limits.
 [ -f /var/lib/sbox-pack/installed/openspeedtest ] || fail "openspeedtest is not marked installed"
