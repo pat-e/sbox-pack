@@ -516,9 +516,10 @@ latest_rc=$(curl -fsSL https://api.github.com/repos/rclone/rclone/releases/lates
 rclone version | head -n 1 | grep -qx "rclone ${latest_rc}" || fail "rclone is $(rclone version | head -n 1), newest is ${latest_rc}"
 grep -q "rclone-${latest_rc}-linux-amd64.deb: sha256:.* matches GitHub's digest" /tmp/err || fail "no digest check for rclone in the install log"
 command -v fusermount3 >/dev/null || fail "fuse3 is missing (rclone mount)"
+grep -qx 'user_allow_other' /etc/fuse.conf && ls /etc/fuse.conf.bak-* >/dev/null 2>&1 || fail "/etc/fuse.conf: user_allow_other on, Debian's copy kept"
 sbox update rclone --check >/tmp/rcu.out 2>&1 && grep -Eq "^rclone +installed ${latest_rc} +newest ${latest_rc}" /tmp/rcu.out || { cat /tmp/rcu.out; fail "sbox update rclone --check"; }
 sbox update rclone >/tmp/rcu.out 2>&1 && grep -q "is current" /tmp/rcu.out || { cat /tmp/rcu.out; fail "sbox update rclone (nothing to do)"; }
-ok "rclone: newest release ${latest_rc} from GitHub (digest checked), fuse3, sbox update rclone"
+ok "rclone: newest release ${latest_rc} from GitHub (digest checked), fuse3 with user_allow_other, sbox update rclone"
 
 # openspeedtest app: public, the pinned tree, the HTTP/2 upload fix, limits.
 [ -f /var/lib/sbox-pack/installed/openspeedtest ] || fail "openspeedtest is not marked installed"
