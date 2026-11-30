@@ -1,0 +1,13 @@
+# /etc/systemd/system/sbox-docker-status.timer, installed by sbox-pack's
+# dashboard app: the container status every 30 seconds. The dashboard marks
+# the data "stale" when it is older than two minutes.
+[Unit]
+Description=sbox-pack container status every 30 seconds
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

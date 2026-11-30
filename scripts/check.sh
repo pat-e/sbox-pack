@@ -154,11 +154,13 @@ if ((${#PYTHON[@]} > 0)); then
   else
     printf '  ruff is not installed; skipped (apt install ruff, or pipx install ruff)\n'
   fi
-  if ! out=$(PYTHONPYCACHEPREFIX="${pycache}" python3 -m unittest discover -s scripts/tests -p 'test_*.py' 2>&1); then
-    printf '%s\n' "${out}" >&2
-    die "python unit tests failed"
-  fi
-  printf '  %s\n' "$(grep -E '^Ran ' <<<"${out}")"
+  for tests in scripts/tests dashboard/tests; do
+    if ! out=$(PYTHONPYCACHEPREFIX="${pycache}" python3 -m unittest discover -s "${tests}" -p 'test_*.py' 2>&1); then
+      printf '%s\n' "${out}" >&2
+      die "python unit tests failed (${tests})"
+    fi
+    printf '  %s: %s\n' "${tests}" "$(grep -E '^Ran ' <<<"${out}")"
+  done
   rm -rf "${pycache}"
 fi
 

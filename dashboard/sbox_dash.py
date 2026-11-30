@@ -1,0 +1,730 @@
+#!/usr/bin/python3
+"""sbox-dash: the sbox-pack dashboard at /panel.
+
+A small HTTP server (Python standard library only) for one page: system
+load, memory, disks, RAID/SMART, certificates, alerts, containers, network
+traffic, and buttons for a fixed list of systemd units.
+
+How it runs (installed by the dashboard app):
+  - sbox-dash.service, as the system user `sboxdash` (no shell, no login),
+    listening on 127.0.0.1:8333 only. nginx proxies /panel to it behind
+    basic auth and passes the login name as X-Remote-User.
+  - It reads /proc and /sys, `systemctl show` (no privileges needed), vnstat,
+    and three files written by root jobs: /run/sbox-pack/health.json
+    (sbox-health.timer: RAID, SMART, disks, certificates, WireGuard, fail2ban),
+    /run/sbox-pack/docker-status.json (sbox-docker-status.timer; the dashboard
+    never touches the Docker socket) and /var/lib/sbox-pack/alerts.json.
+  - Service buttons run `sudo -n /usr/bin/systemctl <action> <unit>` and
+    nothing else. /etc/sudoers.d/sbox-dash allows exactly those command lines
+    (no wildcards), and this program checks every request against the same
+    whitelist (config.toml) before it calls sudo.
+  - Acknowledging an alert only hides it here: the acks are kept in the
+    dashboard's own file (/var/lib/sbox-dash/acks.json), so no root write is
+    needed.
+
+Requests: GET only, except the two actions, which need POST with a JSON
+body, the header X-Sbox-Dash: 1, and an Origin of https://<an allowed host>
+equal to the request's Host. Every answer has Cache-Control: no-store and a
+Content-Security-Policy that allows only the page's own inline script and
+style (by hash).
+
+Local run with fake data (no root, nothing changes):
+  python3 dashboard/sbox_dash.py --config dashboard/config.example.toml \\
+      --sample-data dashboard/sample-data
+  then open http://127.0.0.1:8333/panel/
+
+Exit codes: 0 ok, 1 error, 2 usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import hashlib
+import http.server
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.parse
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+# Actions the page may ask for, and the systemctl arguments they map to.
+ACTION_ARGS: dict[str, tuple[str, ...]] = {
+    "start": ("start",),
+    "stop": ("stop",),
+    "restart": ("restart",),
+    "reload": ("reload",),
+    "enable": ("enable", "--now"),
+    "disable": ("disable", "--now"),
+}
+SYSTEMCTL = "/usr/bin/systemctl"
+UNIT_RE = re.compile(r"^[A-Za-z0-9@._-]{1,128}\.(service|timer)$")
+DOCKER_STALE_SECONDS = 120
+VNSTAT_CACHE_SECONDS = 600
+MAX_BODY = 4096
+
+
+# --------------------------------------------------------------------------
+# Formulas. Pure functions; the unit tests call them directly.
+# --------------------------------------------------------------------------
+
+def iec(n: float | int | None) -> str:
+    """Bytes as IEC units: 1536 -> '1.5 KiB'."""
+    if n is None:
+        return "?"
+    value = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if abs(value) < 1024 or unit == "PiB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} PiB"
+
+
+def load_status(load1: float, ncpu: int) -> dict[str, Any]:
+    """Percent utilised = load1 / cores; green up to 75 %, yellow above, red above 90 %."""
+    pct = 100.0 * load1 / max(ncpu, 1)
+    level = "red" if pct > 90 else ("yellow" if pct > 75 else "green")
+    return {"percent": round(pct, 1), "level": level}
+
+
+def parse_loadavg(text: str) -> tuple[float, float, float]:
+    parts = text.split()
+    return float(parts[0]), float(parts[1]), float(parts[2])
+
+
+def parse_meminfo(text: str) -> dict[str, int]:
+    """Total, available and used (= MemTotal - MemAvailable), in bytes."""
+    values: dict[str, int] = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.split()
+        if fields:
+            values[key] = int(fields[0]) * (1024 if len(fields) > 1 and fields[1] == "kB" else 1)
+    total = values.get("MemTotal", 0)
+    available = values.get("MemAvailable", values.get("MemFree", 0))
+    used = max(total - available, 0)
+    return {"total": total, "available": available, "used": used,
+            "used_pct": round(100.0 * used / total, 1) if total else 0.0}
+
+
+def parse_cpu_times(text: str) -> tuple[int, int]:
+    """(iowait, total) jiffies from the aggregate 'cpu' line of /proc/stat."""
+    for line in text.splitlines():
+        if line.startswith("cpu "):
+            fields = [int(x) for x in line.split()[1:]]
+            # user nice system idle iowait irq softirq steal guest guest_nice;
+            # guest time is already counted in user/nice.
+            total = sum(fields[:8])
+            return fields[4], total
+    raise ValueError("no cpu line in /proc/stat")
+
+
+def iowait_pct(prev: tuple[int, int] | None, cur: tuple[int, int]) -> float | None:
+    """Delta iowait / delta total jiffies between two samples, in percent."""
+    if prev is None:
+        return None
+    d_total = cur[1] - prev[1]
+    if d_total <= 0:
+        return None
+    return round(100.0 * (cur[0] - prev[0]) / d_total, 1)
+
+
+def parse_btime(text: str) -> int | None:
+    for line in text.splitlines():
+        if line.startswith("btime "):
+            return int(line.split()[1])
+    return None
+
+
+def ncpu_from_stat(text: str) -> int:
+    return sum(1 for line in text.splitlines() if re.match(r"^cpu\d+ ", line)) or 1
+
+
+def default_interface(route_text: str) -> str | None:
+    """The interface of the IPv4 default route (destination 00000000)."""
+    for line in route_text.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) > 2 and fields[1] == "00000000":
+            return fields[0]
+    return None
+
+
+def _vn_label(entry: Mapping[str, Any], kind: str) -> str:
+    d = entry.get("date", {})
+    if kind == "hour":
+        t = entry.get("time", {})
+        return f"{d.get('year', 0):04d}-{d.get('month', 0):02d}-{d.get('day', 0):02d} {t.get('hour', 0):02d}:00"
+    if kind == "month":
+        return f"{d.get('year', 0):04d}-{d.get('month', 0):02d}"
+    return f"{d.get('year', 0):04d}-{d.get('month', 0):02d}-{d.get('day', 0):02d}"
+
+
+def parse_vnstat(docs: Mapping[str, str]) -> dict[str, Any]:
+    """vnstat --json h/d/m/t (jsonversion 2, bytes) -> the dashboard's tables.
+
+    docs maps the mode letter to vnstat's output. Missing modes give empty
+    lists; an unparsable document raises ValueError.
+    """
+    traffic: dict[str, Any] = {}
+    for mode, text in docs.items():
+        if not text:
+            continue
+        data = json.loads(text)
+        if str(data.get("jsonversion")) != "2":
+            raise ValueError(f"vnstat jsonversion {data.get('jsonversion')} is not 2")
+        ifaces = data.get("interfaces") or []
+        if not ifaces:
+            continue
+        for key, value in ifaces[0].get("traffic", {}).items():
+            traffic.setdefault(key, value)
+
+    def rows(key: str, kind: str) -> list[dict[str, Any]]:
+        out = []
+        for e in traffic.get(key, []) or []:
+            out.append({"label": _vn_label(e, kind), "rx": int(e.get("rx", 0)), "tx": int(e.get("tx", 0)),
+                        "ts": int(e.get("timestamp", 0))})
+        out.sort(key=lambda r: r["ts"])
+        return out
+
+    hours, days, months = rows("hour", "hour"), rows("day", "day"), rows("month", "month")
+    top = sorted(rows("top", "day"), key=lambda r: r["rx"] + r["tx"], reverse=True)
+    total = traffic.get("total") or {}
+    return {
+        "this_hour": hours[-1] if hours else None,
+        "last_hour": hours[-2] if len(hours) > 1 else None,
+        "today": days[-1] if days else None,
+        "this_month": months[-1] if months else None,
+        "all_time": {"rx": int(total.get("rx", 0)), "tx": int(total.get("tx", 0))} if total else None,
+        "last_days": days[-10:],
+        "top_days": top[:5],
+    }
+
+
+def docker_view(data: Mapping[str, Any] | None, now: float) -> dict[str, Any]:
+    """docker-status.json with its age; stale when older than two minutes."""
+    if not data:
+        return {"available": False, "containers": [], "age": None, "stale": True}
+    generated = data.get("generated_ts")
+    age = None if generated is None else max(0, int(now - float(generated)))
+    return {
+        "available": bool(data.get("docker", True)),
+        "containers": [
+            {k: str(c.get(k, "")) for k in ("name", "image", "state", "status", "health")}
+            for c in data.get("containers", [])
+        ],
+        "age": age,
+        "stale": age is None or age > DOCKER_STALE_SECONDS,
+    }
+
+
+def check_post_headers(headers: Mapping[str, str], allowed_hosts: list[str],
+                       schemes: tuple[str, ...] = ("https",)) -> str | None:
+    """CSRF check for a POST. Returns an error message, or None when it passes.
+
+    A browser adds Origin to every cross-site POST and cannot be made to send
+    a custom header cross-site without a CORS preflight, which this server
+    never grants.
+    """
+    if headers.get("X-Sbox-Dash") != "1":
+        return "missing X-Sbox-Dash header"
+    host = (headers.get("Host") or "").lower()
+    if host not in [h.lower() for h in allowed_hosts]:
+        return "Host is not an allowed host name"
+    origin = (headers.get("Origin") or "").lower()
+    if origin not in [f"{scheme}://{host}" for scheme in schemes]:
+        return "Origin does not match the host"
+    return None
+
+
+def validate_action(body: Any, whitelist: Mapping[str, list[str]]) -> tuple[str, str] | str:
+    """{unit, action} against the whitelist: (unit, action), or an error message."""
+    if not isinstance(body, dict) or set(body) != {"unit", "action"}:
+        return "the body must be exactly {\"unit\": ..., \"action\": ...}"
+    unit, action = body.get("unit"), body.get("action")
+    if not isinstance(unit, str) or not isinstance(action, str):
+        return "unit and action must be strings"
+    if unit not in whitelist:
+        return "unit is not on the whitelist"
+    if action not in whitelist[unit] or action not in ACTION_ARGS:
+        return "action is not allowed for this unit"
+    return unit, action
+
+
+def visible_alerts(store: Mapping[str, Any] | None, acks: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Open alerts first (critical, warning, info), then acknowledged ones; resolved ones are left out."""
+    order = {"critical": 0, "warning": 1, "info": 2}
+    out = []
+    for a in (store or {}).get("alerts", []):
+        if a.get("resolved"):
+            continue
+        acked = bool(a.get("acked")) or a.get("id") in acks
+        out.append({k: a.get(k) for k in ("id", "severity", "message", "source", "first_seen", "last_seen", "count")}
+                   | {"acked": acked})
+    out.sort(key=lambda a: (a["acked"], order.get(str(a["severity"]), 3), str(a["last_seen"])))
+    return out
+
+
+# --------------------------------------------------------------------------
+# Adapter: every read of the system goes through here.
+# --------------------------------------------------------------------------
+
+class Adapter:
+    """Reads the real system and runs the whitelisted sudo commands."""
+
+    def __init__(self, paths: Mapping[str, str]) -> None:
+        self.proc = Path(paths.get("proc", "/proc"))
+        self.sys = Path(paths.get("sys", "/sys"))
+        self.health = Path(paths.get("health", "/run/sbox-pack/health.json"))
+        self.docker_status = Path(paths.get("docker_status", "/run/sbox-pack/docker-status.json"))
+        self.alerts = Path(paths.get("alerts", "/var/lib/sbox-pack/alerts.json"))
+        self.acks = Path(paths.get("acks", "/var/lib/sbox-dash/acks.json"))
+
+    def read_proc(self, name: str) -> str:
+        return (self.proc / name).read_text()
+
+    def net_counters(self, iface: str) -> tuple[int, int]:
+        base = self.sys / "class" / "net" / iface / "statistics"
+        return int((base / "rx_bytes").read_text()), int((base / "tx_bytes").read_text())
+
+    def read_json(self, path: Path) -> Any:
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def units(self, names: list[str]) -> dict[str, dict[str, str]]:
+        out: dict[str, dict[str, str]] = {}
+        for name in names:
+            try:
+                res = subprocess.run([SYSTEMCTL, "show", "-p", "ActiveState,SubState,UnitFileState", "--", name],
+                                     capture_output=True, text=True, timeout=10, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            props = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+            out[name] = props
+        return out
+
+    def timers(self) -> list[dict[str, Any]]:
+        try:
+            res = subprocess.run([SYSTEMCTL, "list-timers", "--all", "--output=json", "--no-pager"],
+                                 capture_output=True, text=True, timeout=10, check=False)
+            data = json.loads(res.stdout or "[]")
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return []
+        return [{"unit": t.get("unit"), "next": t.get("next"), "last": t.get("last")} for t in data]
+
+    def vnstat(self, iface: str, mode: str) -> str:
+        try:
+            res = subprocess.run(["vnstat", "-i", iface, "--json", mode], capture_output=True, text=True,
+                                 timeout=15, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return res.stdout if res.returncode == 0 else ""
+
+    def run_action(self, unit: str, action: str) -> tuple[bool, str]:
+        cmd = ["sudo", "-n", SYSTEMCTL, *ACTION_ARGS[action], unit]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, str(exc)
+        return res.returncode == 0, (res.stderr or res.stdout).strip()[:500]
+
+    def load_acks(self) -> dict[str, str]:
+        data = self.read_json(self.acks)
+        return data if isinstance(data, dict) else {}
+
+    def save_acks(self, acks: Mapping[str, str]) -> None:
+        self.acks.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.acks.with_suffix(".tmp")
+        tmp.write_text(json.dumps(acks, indent=1))
+        os.replace(tmp, self.acks)
+
+
+class SampleAdapter(Adapter):
+    """Reads dashboard/sample-data instead of the system; actions are only recorded."""
+
+    def __init__(self, base: Path, paths: Mapping[str, str]) -> None:
+        super().__init__(paths)
+        self.base = base
+        self.proc = base / "proc"
+        self.sys = base / "sys"
+        self.health = base / "health.json"
+        self.docker_status = base / "docker-status.json"
+        self.alerts = base / "alerts.json"
+        self.acks_mem: dict[str, str] = {}
+        self.unit_state: dict[str, dict[str, str]] = self.read_json(base / "units.json") or {}
+        self.actions: list[tuple[str, str]] = []
+        self._fake = [0, 0]
+
+    def net_counters(self, iface: str) -> tuple[int, int]:
+        rx, tx = super().net_counters(iface)
+        # Make the live graph move: about 40 MB/s down, 90 MB/s up.
+        self._fake[0] += 40_000_000
+        self._fake[1] += 90_000_000
+        return rx + self._fake[0], tx + self._fake[1]
+
+    def read_json(self, path: Path) -> Any:
+        data = super().read_json(path)
+        if path == self.docker_status and isinstance(data, dict):
+            data = dict(data, generated_ts=time.time() - 20)
+        return data
+
+    def units(self, names: list[str]) -> dict[str, dict[str, str]]:
+        return {n: dict(self.unit_state.get(n, {"ActiveState": "inactive", "SubState": "dead",
+                                                "UnitFileState": "disabled"})) for n in names}
+
+    def timers(self) -> list[dict[str, Any]]:
+        return self.read_json(self.base / "timers.json") or []
+
+    def vnstat(self, iface: str, mode: str) -> str:
+        path = self.base / "vnstat" / f"{mode}.json"
+        return path.read_text() if path.exists() else ""
+
+    def run_action(self, unit: str, action: str) -> tuple[bool, str]:
+        self.actions.append((unit, action))
+        state = self.unit_state.setdefault(unit, {})
+        if action in ("start", "restart", "reload", "enable"):
+            state["ActiveState"], state["SubState"] = "active", "running"
+        if action in ("stop", "disable"):
+            state["ActiveState"], state["SubState"] = "inactive", "dead"
+        if action in ("enable", "disable"):
+            state["UnitFileState"] = "enabled" if action == "enable" else "disabled"
+        return True, "sample mode: nothing was run"
+
+    def load_acks(self) -> dict[str, str]:
+        return dict(self.acks_mem)
+
+    def save_acks(self, acks: Mapping[str, str]) -> None:
+        self.acks_mem = dict(acks)
+
+
+# --------------------------------------------------------------------------
+# Dashboard state: config, samplers, cached vnstat.
+# --------------------------------------------------------------------------
+
+class Dashboard:
+    def __init__(self, config: Mapping[str, Any], adapter: Adapter, page: str) -> None:
+        self.config = config
+        self.adapter = adapter
+        server = config.get("server", {})
+        self.base_path = "/" + str(server.get("base_path", "/panel")).strip("/")
+        self.allowed_hosts = [str(h) for h in server.get("allowed_hosts", [])]
+        self.whitelist: dict[str, list[str]] = {}
+        self.labels: dict[str, str] = {}
+        for unit in config.get("units", []):
+            name = str(unit.get("name", ""))
+            actions = [str(a) for a in unit.get("actions", [])]
+            if UNIT_RE.match(name) and all(a in ACTION_ARGS for a in actions):
+                self.whitelist[name] = actions
+                self.labels[name] = str(unit.get("label", name))
+        self.timer_names = [str(t) for t in config.get("timers", {}).get("names", [])]
+        self.iface = str(config.get("network", {}).get("interface", "")) or None
+        self.page, self.csp = build_page(page)
+        # Sample mode runs on plain http://127.0.0.1:8333; the server behind
+        # nginx only ever accepts https origins.
+        self.origin_schemes: tuple[str, ...] = ("https", "http") if isinstance(adapter, SampleAdapter) else ("https",)
+        self.lock = threading.Lock()
+        self.cpu_prev: tuple[int, int] | None = None
+        self.iowait: float | None = None
+        self.net_prev: tuple[float, int, int] | None = None
+        self.net_rate: dict[str, Any] = {"rx": 0.0, "tx": 0.0}
+        self.vn_cache: tuple[float, dict[str, Any]] | None = None
+
+    def interface(self) -> str | None:
+        if self.iface:
+            return self.iface
+        try:
+            return default_interface(self.adapter.read_proc("net/route"))
+        except OSError:
+            return None
+
+    # Called every second by the sampler thread.
+    def sample_net(self) -> None:
+        iface = self.interface()
+        if not iface:
+            return
+        try:
+            rx, tx = self.adapter.net_counters(iface)
+        except (OSError, ValueError):
+            return
+        now = time.monotonic()
+        with self.lock:
+            if self.net_prev is not None:
+                dt = now - self.net_prev[0]
+                if dt > 0:
+                    self.net_rate = {"rx": max(rx - self.net_prev[1], 0) / dt,
+                                     "tx": max(tx - self.net_prev[2], 0) / dt}
+            self.net_prev = (now, rx, tx)
+
+    # Called every 10 seconds.
+    def sample_cpu(self) -> None:
+        try:
+            cur = parse_cpu_times(self.adapter.read_proc("stat"))
+        except (OSError, ValueError):
+            return
+        with self.lock:
+            value = iowait_pct(self.cpu_prev, cur)
+            if value is not None:
+                self.iowait = value
+            self.cpu_prev = cur
+
+    def live(self) -> dict[str, Any]:
+        with self.lock:
+            return {"interface": self.interface(), "rx_per_s": self.net_rate["rx"], "tx_per_s": self.net_rate["tx"],
+                    "iowait_pct": self.iowait}
+
+    def overview(self) -> dict[str, Any]:
+        a = self.adapter
+        stat = a.read_proc("stat")
+        ncpu = ncpu_from_stat(stat)
+        load = parse_loadavg(a.read_proc("loadavg"))
+        btime = parse_btime(stat)
+        health = a.read_json(a.health) or {}
+        acks = a.load_acks()
+        store = a.read_json(a.alerts)
+        # Forget acks of alerts that were resolved (or pruned), so a new
+        # occurrence shows up again.
+        live_ids = {x.get("id") for x in (store or {}).get("alerts", []) if not x.get("resolved")}
+        if any(k not in live_ids for k in acks):
+            acks = {k: v for k, v in acks.items() if k in live_ids}
+            a.save_acks(acks)
+        units = a.units(list(self.whitelist))
+        disks = health.get("disks") or []
+        for d in disks:
+            d["used_h"], d["total_h"], d["free_h"] = iec(d.get("used")), iec(d.get("total")), iec(d.get("free"))
+        mem = parse_meminfo(a.read_proc("meminfo"))
+        timers = [t for t in a.timers() if not self.timer_names or t.get("unit") in self.timer_names]
+        return {
+            "host": health.get("host"),
+            "now": int(time.time()),
+            "uptime_s": int(time.time() - btime) if btime else None,
+            "cpus": ncpu,
+            "load": {"1": load[0], "5": load[1], "15": load[2], **load_status(load[0], ncpu)},
+            "memory": mem | {"used_h": iec(mem["used"]), "total_h": iec(mem["total"]),
+                             "available_h": iec(mem["available"])},
+            "disks": disks,
+            "raid": health.get("raid") or [],
+            "smart": health.get("smart") or [],
+            "certs": health.get("certs") or [],
+            "wireguard": health.get("wireguard"),
+            "fail2ban": health.get("fail2ban"),
+            "failed_units": health.get("failed_units") or [],
+            "health_generated": health.get("generated"),
+            "alerts": visible_alerts(store, acks),
+            "services": [{"unit": u, "label": self.labels[u], "actions": self.whitelist[u], **units.get(u, {})}
+                         for u in self.whitelist],
+            "docker": docker_view(a.read_json(a.docker_status), time.time()),
+            "timers": timers,
+        }
+
+    def network(self) -> dict[str, Any]:
+        now = time.monotonic()
+        if self.vn_cache and now - self.vn_cache[0] < VNSTAT_CACHE_SECONDS:
+            return self.vn_cache[1]
+        iface = self.interface()
+        result: dict[str, Any] = {"interface": iface, "available": False}
+        if iface:
+            docs = {m: self.adapter.vnstat(iface, m) for m in ("h", "d", "m", "t")}
+            if any(docs.values()):
+                try:
+                    result = {"interface": iface, "available": True, **parse_vnstat(docs)}
+                except ValueError as exc:
+                    result["error"] = str(exc)
+        self.vn_cache = (now, result)
+        return result
+
+    def action(self, unit: str, action: str, user: str) -> tuple[bool, str]:
+        ok, out = self.adapter.run_action(unit, action)
+        print(f"sbox-dash: {user or '-'} {action} {unit}: {'ok' if ok else 'failed'} {out}", file=sys.stderr, flush=True)
+        return ok, out
+
+    def ack(self, alert_id: str) -> bool:
+        store = self.adapter.read_json(self.adapter.alerts) or {}
+        if alert_id not in {x.get("id") for x in store.get("alerts", [])}:
+            return False
+        acks = self.adapter.load_acks()
+        acks[alert_id] = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat()
+        self.adapter.save_acks(acks)
+        return True
+
+
+def build_page(html: str) -> tuple[bytes, str]:
+    """The page, and a CSP that allows exactly its inline <script> and <style>."""
+    hashes: dict[str, list[str]] = {"script": [], "style": []}
+    for tag in hashes:
+        for body in re.findall(rf"<{tag}>(.*?)</{tag}>", html, flags=re.S):
+            digest = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
+            hashes[tag].append(f"'sha256-{digest}'")
+    csp = ("default-src 'none'; "
+           f"script-src {' '.join(hashes['script']) or chr(39) + 'none' + chr(39)}; "
+           f"style-src {' '.join(hashes['style']) or chr(39) + 'none' + chr(39)}; "
+           "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    return html.encode(), csp
+
+
+# --------------------------------------------------------------------------
+# HTTP
+# --------------------------------------------------------------------------
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    dash: Dashboard
+    server_version = "sbox-dash"
+    sys_version = ""
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 (stdlib signature)
+        pass  # nginx logs the requests; actions are logged by Dashboard.action
+
+    def send(self, code: int, body: bytes, ctype: str, extra: Mapping[str, str] | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", self.dash.csp)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_json(self, code: int, data: Any) -> None:
+        self.send(code, json.dumps(data).encode(), "application/json")
+
+    def route(self) -> str | None:
+        path = urllib.parse.urlsplit(self.path).path
+        base = self.dash.base_path
+        if path == base:
+            return "redirect"
+        if not path.startswith(base + "/"):
+            return None
+        return path[len(base):]
+
+    def do_GET(self) -> None:  # noqa: N802 (stdlib name)
+        sub = self.route()
+        try:
+            if sub == "redirect":
+                self.send(301, b"", "text/plain", {"Location": self.dash.base_path + "/"})
+            elif sub == "/":
+                self.send(200, self.dash.page, "text/html; charset=utf-8")
+            elif sub == "/api/live":
+                self.send_json(200, self.dash.live())
+            elif sub == "/api/overview":
+                self.send_json(200, self.dash.overview())
+            elif sub == "/api/network":
+                self.send_json(200, self.dash.network())
+            else:
+                self.send_json(404, {"error": "not found"})
+        except (OSError, ValueError) as exc:
+            self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    do_HEAD = do_GET  # noqa: N815 (stdlib name)
+
+    def do_POST(self) -> None:  # noqa: N802 (stdlib name)
+        sub = self.route()
+        if sub not in ("/api/action", "/api/ack"):
+            self.send_json(404, {"error": "not found"})
+            return
+        err = check_post_headers(self.headers, self.dash.allowed_hosts, self.dash.origin_schemes)
+        if err:
+            self.send_json(403, {"error": err})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if not 0 < length <= MAX_BODY or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            self.send_json(400, {"error": "a JSON body of at most 4 KB is required"})
+            return
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError:
+            self.send_json(400, {"error": "the body is not JSON"})
+            return
+        user = self.headers.get("X-Remote-User", "")
+        if sub == "/api/ack":
+            if not isinstance(body, dict) or set(body) != {"id"} or not isinstance(body["id"], str):
+                self.send_json(400, {"error": "the body must be exactly {\"id\": ...}"})
+                return
+            ok = self.dash.ack(body["id"])
+            self.send_json(200 if ok else 404, {"ok": ok})
+            return
+        checked = validate_action(body, self.dash.whitelist)
+        if isinstance(checked, str):
+            self.send_json(403, {"error": checked})
+            return
+        ok, out = self.dash.action(*checked, user=user)
+        self.send_json(200 if ok else 502, {"ok": ok, "output": out})
+
+    def do_PUT(self) -> None:  # noqa: N802 (stdlib name)
+        self.send_json(405, {"error": "method not allowed"})
+
+    do_DELETE = do_PATCH = do_OPTIONS = do_PUT  # noqa: N815 (stdlib names)
+
+
+def samplers(dash: Dashboard, stop: threading.Event) -> None:
+    tick = 0
+    while not stop.is_set():
+        dash.sample_net()
+        if tick % 10 == 0:
+            dash.sample_cpu()
+        tick += 1
+        stop.wait(1.0)
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    with path.open("rb") as fh:
+        return tomllib.load(fh)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="sbox-pack dashboard")
+    parser.add_argument("--config", default="/etc/sbox-dash/config.toml")
+    parser.add_argument("--sample-data", help="read this directory instead of the system; actions are not run")
+    args = parser.parse_args(argv)
+    try:
+        config = load_config(Path(args.config))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"sbox-dash: cannot read {args.config}: {exc}", file=sys.stderr)
+        return 2
+    here = Path(__file__).resolve().parent
+    page_path = Path(config.get("paths", {}).get("page", here / "static" / "index.html"))
+    if not page_path.is_absolute():
+        page_path = here / page_path
+    if args.sample_data:
+        adapter: Adapter = SampleAdapter(Path(args.sample_data), config.get("paths", {}))
+    else:
+        adapter = Adapter(config.get("paths", {}))
+    dash = Dashboard(config, adapter, page_path.read_text())
+    server_cfg = config.get("server", {})
+    listen, port = str(server_cfg.get("listen", "127.0.0.1")), int(server_cfg.get("port", 8333))
+    if listen not in ("127.0.0.1", "::1", "localhost"):
+        print("sbox-dash: refusing to listen on anything but the loopback address", file=sys.stderr)
+        return 2
+    Handler.dash = dash
+    httpd = http.server.ThreadingHTTPServer((listen, port), Handler)
+    httpd.daemon_threads = True
+    stop = threading.Event()
+    threading.Thread(target=samplers, args=(dash, stop), daemon=True).start()
+    print(f"sbox-dash: listening on http://{listen}:{port}{dash.base_path}/"
+          f"{' (sample data)' if args.sample_data else ''}", file=sys.stderr, flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

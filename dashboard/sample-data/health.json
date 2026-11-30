@@ -1,0 +1,126 @@
+{
+ "version": 1,
+ "generated": "2026-11-30T09:00:00+00:00",
+ "host": "sbox.example.com",
+ "raid": [
+  {
+   "name": "md2",
+   "state": "active",
+   "level": "raid5",
+   "members": [
+    "sda3",
+    "sdb3",
+    "sdc3",
+    "sdd3"
+   ],
+   "failed_members": [],
+   "devices_total": 4,
+   "devices_up": 4,
+   "redundant": true,
+   "degraded": false,
+   "sync": {
+    "action": "check",
+    "percent": 42.7
+   }
+  },
+  {
+   "name": "md0",
+   "state": "active",
+   "level": "raid1",
+   "members": [
+    "sda1",
+    "sdb1"
+   ],
+   "failed_members": [],
+   "devices_total": 2,
+   "devices_up": 2,
+   "redundant": true,
+   "degraded": false,
+   "sync": null
+  }
+ ],
+ "smart": [
+  {
+   "device": "/dev/sda",
+   "type": "sat",
+   "passed": true,
+   "temperature": 31,
+   "standby": false
+  },
+  {
+   "device": "/dev/sdb",
+   "type": "sat",
+   "passed": true,
+   "temperature": 32,
+   "standby": false
+  },
+  {
+   "device": "/dev/sdc",
+   "type": "sat",
+   "passed": true,
+   "temperature": 33,
+   "standby": false
+  },
+  {
+   "device": "/dev/sdd",
+   "type": "sat",
+   "passed": true,
+   "temperature": 34,
+   "standby": false
+  }
+ ],
+ "disks": [
+  {
+   "device": "/dev/md2",
+   "mount": "/",
+   "total": 23900000000000,
+   "used": 15200000000000,
+   "free": 8700000000000,
+   "used_pct": 63.6
+  }
+ ],
+ "failed_units": [],
+ "certs": [
+  {
+   "host": "sbox.example.com",
+   "not_after": "2027-02-10T12:00:00+00:00",
+   "days_left": 72,
+   "issuer": "CN=E7,O=Let's Encrypt,C=US",
+   "self_signed": false
+  }
+ ],
+ "wireguard": {
+  "interface": "wg1000",
+  "up": true,
+  "peers": [
+   {
+    "name": "seed",
+    "address": "10.100.0.2",
+    "latest_handshake": 1796031489,
+    "rx": 52000000000,
+    "tx": 1900000000
+   }
+  ]
+ },
+ "fail2ban": {
+  "running": true,
+  "jails": [
+   {
+    "name": "sshd",
+    "banned": 3,
+    "total": 41
+   },
+   {
+    "name": "nginx-http-auth",
+    "banned": 1,
+    "total": 7
+   },
+   {
+    "name": "recidive",
+    "banned": 0,
+    "total": 2
+   }
+  ]
+ },
+ "conditions": []
+}

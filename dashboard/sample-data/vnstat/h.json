@@ -1,0 +1,53 @@
+{
+ "vnstatversion": "2.13",
+ "jsonversion": "2",
+ "interfaces": [
+  {
+   "name": "eth0",
+   "alias": "",
+   "created": {
+    "date": {
+     "year": 2026,
+     "month": 11,
+     "day": 30
+    },
+    "timestamp": 1796031380
+   },
+   "updated": {
+    "date": {
+     "year": 2026,
+     "month": 11,
+     "day": 30
+    },
+    "time": {
+     "hour": 9,
+     "minute": 37
+    },
+    "timestamp": 1796031440
+   },
+   "traffic": {
+    "total": {
+     "rx": 151993,
+     "tx": 8091
+    },
+    "hour": [
+     {
+      "id": 1,
+      "date": {
+       "year": 2026,
+       "month": 11,
+       "day": 30
+      },
+      "time": {
+       "hour": 9,
+       "minute": 0
+      },
+      "timestamp": 1796029200,
+      "rx": 151993,
+      "tx": 8091
+     }
+    ]
+   }
+  }
+ ]
+}

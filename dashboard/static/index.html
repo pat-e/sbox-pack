@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>sbox dashboard</title>
+<style>
+:root {
+  --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
+  --accent: #2f6fdb; --ok: #1f9d55; --warn: #d69e2e; --bad: #d64545; --bar: #e9edf3;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #11151c; --card: #1a2029; --text: #e6e9ef; --muted: #98a2b3; --line: #2a313c;
+          --accent: #6ea0ff; --ok: #3ccf7e; --warn: #f0b93a; --bad: #ff6b6b; --bar: #262d38; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; padding: 14px 16px;
+         border-bottom: 1px solid var(--line); background: var(--card); }
+header h1 { font-size: 17px; margin: 0; }
+header .meta { color: var(--muted); font-size: 13px; }
+header .status { margin-left: auto; font-size: 12px; color: var(--muted); }
+main { display: grid; gap: 14px; padding: 14px 16px 32px; max-width: 1400px; margin: 0 auto;
+       grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+section.wide { grid-column: 1 / -1; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--muted); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+.kv .k { color: var(--muted); }
+.big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+.tile { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.tile .label { color: var(--muted); font-size: 12px; }
+.bar { height: 8px; background: var(--bar); border-radius: 4px; overflow: hidden; margin-top: 4px; }
+.bar > span { display: block; height: 100%; background: var(--accent); }
+.bar.yellow > span { background: var(--warn); } .bar.red > span { background: var(--bad); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+.green .dot, .dot.green { background: var(--ok); } .yellow .dot, .dot.yellow { background: var(--warn); }
+.red .dot, .dot.red { background: var(--bad); }
+.pill { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; border: 1px solid var(--line); }
+.pill.critical, .pill.failed, .pill.exited { color: var(--bad); border-color: var(--bad); }
+.pill.warning, .pill.stale { color: var(--warn); border-color: var(--warn); }
+.pill.active, .pill.running, .pill.healthy { color: var(--ok); border-color: var(--ok); }
+.muted { color: var(--muted); }
+button { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 5px; cursor: pointer;
+         border: 1px solid var(--line); background: var(--bg); color: var(--text); margin: 1px 2px; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: wait; }
+.alert { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.alert:last-child { border-bottom: 0; }
+.alert .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.alert.acked { opacity: .55; }
+canvas { width: 100%; height: 90px; display: block; }
+.legend { font-size: 12px; color: var(--muted); }
+.legend b { font-variant-numeric: tabular-nums; color: var(--text); }
+.err { color: var(--bad); font-size: 12px; }
+#toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--card);
+         border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; display: none; max-width: 90vw; }
+@media (max-width: 420px) { main { padding: 10px 10px 24px; } section { padding: 10px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>sbox</h1>
+  <span class="meta" id="host"></span>
+  <span class="meta" id="uptime"></span>
+  <span class="status" id="status">loading…</span>
+</header>
+<main>
+  <section class="wide">
+    <h2>At a glance</h2>
+    <div class="tiles" id="glance"></div>
+  </section>
+  <section class="wide">
+    <h2>Network <span class="muted" id="iface"></span></h2>
+    <canvas id="netgraph" width="1200" height="180"></canvas>
+    <div class="legend">down <b id="rx">–</b> &nbsp; up <b id="tx">–</b></div>
+  </section>
+  <section><h2>Alerts</h2><div id="alerts"></div></section>
+  <section><h2>Services</h2><div class="scroll"><table id="services"></table></div></section>
+  <section><h2>System</h2><div class="kv" id="system"></div></section>
+  <section><h2>Disks</h2><div id="disks"></div></section>
+  <section><h2>RAID and SMART</h2><div id="raid"></div></section>
+  <section><h2>Containers <span class="muted" id="dockerage"></span></h2><div class="scroll"><table id="docker"></table></div></section>
+  <section><h2>Traffic</h2><div class="kv" id="traffic"></div></section>
+  <section><h2>Last 10 days / top 5 days</h2><div class="scroll"><table id="days"></table></div></section>
+  <section><h2>Certificates and timers</h2><div id="certs"></div></section>
+  <section><h2>WireGuard</h2><div id="wg"></div></section>
+  <section><h2>fail2ban</h2><div id="f2b"></div></section>
+</main>
+<div id="toast"></div>
+<script>
+"use strict";
+// Everything below builds DOM nodes with textContent; nothing from the
+// server is ever parsed as HTML.
+const $ = (id) => document.getElementById(id);
+function el(tag, props, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "class") n.className = v; else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null) n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return n;
+}
+function fill(node, ...kids) { node.replaceChildren(...kids.flat().filter((k) => k != null)); }
+function iec(n) {
+  if (n == null || isNaN(n)) return "?";
+  const u = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]; let i = 0; n = Number(n);
+  while (Math.abs(n) >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return i === 0 ? n.toFixed(0) + " B" : n.toFixed(1) + " " + u[i];
+}
+function rate(bps) { // bytes/s -> bits/s, decimal (how links are sold)
+  const b = bps * 8, u = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]; let i = 0, n = b;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return n.toFixed(i ? 1 : 0) + " " + u[i];
+}
+function dur(s) {
+  if (s == null) return "?";
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${Math.floor(s)}s`;
+}
+function ago(sec) { return sec == null ? "?" : dur(sec) + " ago"; }
+function bar(pct, level) {
+  // Width through the CSSOM: the CSP allows no style attributes.
+  const fillSpan = el("span"); fillSpan.style.width = Math.min(100, Math.max(0, Number(pct) || 0)) + "%";
+  return el("div", { class: "bar " + (level || "") }, fillSpan);
+}
+function pill(text, cls) { return el("span", { class: "pill " + (cls ?? text), text }); }
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.style.display = "none"; }, 4000); }
+
+async function get(path) {
+  const r = await fetch(path, { cache: "no-store", credentials: "same-origin" });
+  if (!r.ok) throw new Error(path + ": HTTP " + r.status);
+  return r.json();
+}
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Sbox-Dash": "1" }, body: JSON.stringify(body) });
+  let data = {}; try { data = await r.json(); } catch (e) { /* empty body */ }
+  if (!r.ok) throw new Error(data.error || data.output || "HTTP " + r.status);
+  return data;
+}
+
+// ---- live network (1 s) and IOWait (10 s, computed by the server) ----
+const hist = []; let lastLive = null;
+function drawGraph() {
+  const c = $("netgraph"), g = c.getContext("2d"), w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  const max = Math.max(1, ...hist.map((p) => Math.max(p.rx, p.tx)));
+  const style = getComputedStyle(document.documentElement);
+  for (const [key, color] of [["rx", style.getPropertyValue("--accent")], ["tx", style.getPropertyValue("--ok")]]) {
+    g.beginPath(); g.lineWidth = 3; g.strokeStyle = color.trim();
+    hist.forEach((p, i) => { const x = w - (hist.length - 1 - i) * (w / 119), y = h - 6 - (p[key] / max) * (h - 12);
+      i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+}
+async function live() {
+  try {
+    const d = await get("api/live"); lastLive = d;
+    $("iface").textContent = d.interface ? "(" + d.interface + ")" : "";
+    $("rx").textContent = rate(d.rx_per_s); $("tx").textContent = rate(d.tx_per_s);
+    hist.push({ rx: d.rx_per_s, tx: d.tx_per_s }); if (hist.length > 120) hist.shift();
+    drawGraph();
+  } catch (e) { $("status").textContent = e.message; }
+}
+
+// ---- overview (60 s) ----
+function renderGlance(o) {
+  const l = o.load, m = o.memory, io = lastLive ? lastLive.iowait_pct : null;
+  const tiles = [
+    el("div", { class: "tile " + l.level }, el("div", { class: "label" }, el("span", { class: "dot" }), "Load"),
+      el("div", { class: "big", text: l.percent + " %" }), el("div", { class: "muted", text: `${l["1"]} / ${l["5"]} / ${l["15"]} on ${o.cpus} cores` })),
+    el("div", { class: "tile" }, el("div", { class: "label", text: "RAM used" }), el("div", { class: "big", text: m.used_pct + " %" }),
+      bar(m.used_pct, m.used_pct > 90 ? "red" : m.used_pct > 75 ? "yellow" : ""), el("div", { class: "muted", text: `${m.used_h} of ${m.total_h}` })),
+    el("div", { class: "tile" }, el("div", { class: "label", text: "IOWait" }), el("div", { class: "big", text: io == null ? "…" : io + " %" })),
+  ];
+  for (const d of o.disks) {
+    tiles.push(el("div", { class: "tile" }, el("div", { class: "label", text: "Disk " + d.mount }),
+      el("div", { class: "big", text: d.used_pct + " %" }), bar(d.used_pct, d.used_pct > 90 ? "red" : d.used_pct > 75 ? "yellow" : ""),
+      el("div", { class: "muted", text: `${d.free_h} free` })));
+  }
+  tiles.push(el("div", { class: "tile" }, el("div", { class: "label", text: "Uptime" }), el("div", { class: "big", text: dur(o.uptime_s) })));
+  fill($("glance"), tiles);
+}
+function renderSystem(o) {
+  const l = o.load, m = o.memory, rows = [
+    ["Load 1 / 5 / 15", `${l["1"]} / ${l["5"]} / ${l["15"]}`], ["Percent utilized", l.percent + " %"], ["CPU cores", o.cpus],
+    ["RAM used", m.used_h], ["RAM available", m.available_h], ["RAM total", m.total_h],
+    ["Failed units", o.failed_units.length ? o.failed_units.join(", ") : "none"],
+    ["Health data", o.health_generated || "missing (sbox-health.timer)"]];
+  fill($("system"), rows.flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
+}
+function renderDisks(o) {
+  fill($("disks"), o.disks.length ? el("table", {}, el("tr", {}, el("th", { text: "Mount" }), el("th", { class: "num", text: "Used" }),
+    el("th", { class: "num", text: "Free" }), el("th", { class: "num", text: "Total" })),
+    o.disks.map((d) => el("tr", {}, el("td", {}, d.mount, bar(d.used_pct, d.used_pct > 90 ? "red" : "")), el("td", { class: "num", text: d.used_h }),
+      el("td", { class: "num", text: d.free_h }), el("td", { class: "num", text: d.total_h })))) : el("span", { class: "muted", text: "no data" }));
+}
+function renderRaid(o) {
+  const out = [];
+  for (const md of o.raid) {
+    const state = md.degraded ? "degraded" : md.state;
+    out.push(el("div", {}, el("b", { text: md.name }), " ", md.level || "", " ", pill(state, md.degraded || md.state !== "active" ? "critical" : "active"),
+      md.redundant ? "" : el("span", { class: "muted", text: " no redundancy" }),
+      md.sync ? el("span", { class: "muted", text: ` ${md.sync.action} ${md.sync.percent}%` }) : "",
+      el("div", { class: "muted", text: (md.members || []).join(" ") + (md.failed_members && md.failed_members.length ? " — failed: " + md.failed_members.join(" ") : "") })));
+  }
+  if (o.smart.length) out.push(el("table", {}, el("tr", {}, el("th", { text: "Disk" }), el("th", { text: "SMART" }), el("th", { class: "num", text: "°C" })),
+    o.smart.map((s) => el("tr", {}, el("td", { text: s.device }),
+      el("td", {}, s.standby ? pill("standby", "") : s.passed === true ? pill("passed", "active") : s.passed === false ? pill("FAILED", "critical") : pill("?", "")),
+      el("td", { class: "num", text: s.temperature ?? "" })))));
+  fill($("raid"), out.length ? out : el("span", { class: "muted", text: "no RAID arrays, no SMART data" }));
+}
+async function act(unit, action, btn) {
+  if ((action === "stop" || action === "disable") && !confirm(`${action} ${unit}?`)) return;
+  btn.disabled = true;
+  try { await post("api/action", { unit, action }); toast(`${action} ${unit}: done`); await overview(); }
+  catch (e) { toast(`${action} ${unit}: ${e.message}`); }
+  finally { btn.disabled = false; }
+}
+function renderServices(o) {
+  const rows = [el("tr", {}, el("th", { text: "Service" }), el("th", { text: "State" }), el("th", { text: "Boot" }), el("th", { text: "" }))];
+  for (const s of o.services) {
+    const state = s.ActiveState || "unknown", enabled = s.UnitFileState === "enabled";
+    const btns = s.actions.filter((a) => !(a === "enable" && enabled) && !(a === "disable" && !enabled))
+      .map((a) => { const b = el("button", { text: a }); b.addEventListener("click", () => act(s.unit, a, b)); return b; });
+    rows.push(el("tr", {}, el("td", { title: s.unit, text: s.label }), el("td", {}, pill(state + (s.SubState && s.SubState !== state ? "/" + s.SubState : ""), state)),
+      el("td", { class: "muted", text: s.UnitFileState || "?" }), el("td", {}, btns)));
+  }
+  fill($("services"), o.services.length ? rows : el("tr", {}, el("td", { class: "muted", text: "no whitelisted services" })));
+}
+function renderAlerts(o) {
+  const open = o.alerts.filter((a) => !a.acked).length;
+  fill($("alerts"), o.alerts.length ? o.alerts.map((a) => {
+    const btn = a.acked ? null : el("button", { text: "ack" });
+    if (btn) btn.addEventListener("click", async () => { btn.disabled = true;
+      try { await post("api/ack", { id: a.id }); await overview(); } catch (e) { toast(e.message); btn.disabled = false; } });
+    return el("div", { class: "alert" + (a.acked ? " acked" : "") }, pill(a.severity),
+      el("div", { class: "msg" }, el("div", { text: a.message }), el("div", { class: "muted", text: `${a.source} · ${a.count}× · last ${a.last_seen}` })), btn);
+  }) : el("span", { class: "muted", text: "no open alerts" }));
+  document.title = (open ? `(${open}) ` : "") + "sbox dashboard";
+}
+function renderDocker(o) {
+  const d = o.docker;
+  $("dockerage").textContent = d.age == null ? "" : `(${ago(d.age)})`;
+  if (!d.available && !d.containers.length) { fill($("docker"), el("tr", {}, el("td", { class: "muted", text: "Docker is not installed" }))); return; }
+  fill($("docker"), d.stale ? el("caption", {}, pill("stale: sbox-docker-status.timer is not updating", "stale")) : null,
+    el("tr", {}, el("th", { text: "Name" }), el("th", { text: "State" }), el("th", { text: "Status" }), el("th", { text: "Image" })),
+    d.containers.map((c) => el("tr", {}, el("td", { text: c.name }), el("td", {}, pill(c.state)), el("td", { text: c.status }),
+      el("td", { class: "muted", text: c.image }))));
+}
+function renderCerts(o) {
+  const out = o.certs.map((c) => el("div", {}, el("b", { text: c.host }), " ",
+    pill(c.self_signed ? "self-signed" : c.days_left + " days", c.self_signed || c.days_left < 20 ? "warning" : "active"),
+    el("div", { class: "muted", text: `until ${c.not_after} · ${c.issuer}` })));
+  if (o.timers.length) {
+    const ts = (us) => us ? new Date(us / 1000).toLocaleString() : "–";
+    out.push(el("table", {}, el("tr", {}, el("th", { text: "Timer" }), el("th", { text: "Last" }), el("th", { text: "Next" })),
+      o.timers.map((t) => el("tr", {}, el("td", { text: t.unit }), el("td", { class: "muted", text: ts(t.last) }), el("td", { text: ts(t.next) })))));
+  }
+  fill($("certs"), out.length ? out : el("span", { class: "muted", text: "no data" }));
+}
+function renderWg(o) {
+  const w = o.wireguard;
+  if (!w) { fill($("wg"), el("span", { class: "muted", text: "WireGuard is not installed" })); return; }
+  const now = o.now;
+  fill($("wg"), el("div", {}, pill(w.up ? "up" : "down", w.up ? "active" : "critical"), " ", w.interface),
+    el("table", {}, el("tr", {}, el("th", { text: "Peer" }), el("th", { text: "Handshake" }), el("th", { class: "num", text: "Rx / Tx" })),
+      (w.peers || []).map((p) => el("tr", {}, el("td", { text: `${p.name} (${p.address})` }),
+        el("td", { text: p.latest_handshake ? ago(now - p.latest_handshake) : "never" }),
+        el("td", { class: "num", text: `${iec(p.rx)} / ${iec(p.tx)}` })))));
+}
+function renderF2b(o) {
+  const f = o.fail2ban;
+  if (!f) { fill($("f2b"), el("span", { class: "muted", text: "no data" })); return; }
+  fill($("f2b"), el("div", {}, pill(f.running ? "running" : "stopped", f.running ? "active" : "critical")),
+    el("table", {}, el("tr", {}, el("th", { text: "Jail" }), el("th", { class: "num", text: "Banned now" }), el("th", { class: "num", text: "Total" })),
+      (f.jails || []).map((j) => el("tr", {}, el("td", { text: j.name }), el("td", { class: "num", text: j.banned }), el("td", { class: "num", text: j.total })))));
+}
+let lastOverview = null;
+async function overview() {
+  try {
+    const o = await get("api/overview"); lastOverview = o;
+    $("host").textContent = o.host || ""; $("uptime").textContent = "up " + dur(o.uptime_s);
+    for (const f of [renderGlance, renderSystem, renderDisks, renderRaid, renderServices, renderAlerts, renderDocker, renderCerts, renderWg, renderF2b]) {
+      try { f(o); } catch (e) { console.error(f.name, e); }
+    }
+    $("status").textContent = "updated " + new Date().toLocaleTimeString();
+  } catch (e) { $("status").textContent = e.message; }
+}
+
+// ---- vnstat (10 min) ----
+async function network() {
+  try {
+    const n = await get("api/network");
+    if (!n.available) { fill($("traffic"), el("span", { class: "muted", text: n.error || "vnstat has no data yet" })); fill($("days")); return; }
+    const pair = (r) => r ? `↓ ${iec(r.rx)}  ↑ ${iec(r.tx)}` : "–";
+    fill($("traffic"), [["This hour", n.this_hour], ["Last hour", n.last_hour], ["Today", n.today], ["This month", n.this_month], ["All time", n.all_time]]
+      .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: pair(v) })]));
+    const row = (r) => el("tr", {}, el("td", { text: r.label }), el("td", { class: "num", text: iec(r.rx) }), el("td", { class: "num", text: iec(r.tx) }),
+      el("td", { class: "num", text: iec(r.rx + r.tx) }));
+    const head = (t) => el("tr", {}, el("th", { text: t }), el("th", { class: "num", text: "Down" }), el("th", { class: "num", text: "Up" }), el("th", { class: "num", text: "Total" }));
+    fill($("days"), head("Day"), n.last_days.slice().reverse().map(row), head("Top days"), n.top_days.map(row));
+  } catch (e) { fill($("traffic"), el("span", { class: "err", text: e.message })); }
+}
+
+live(); overview(); network();
+setInterval(live, 1000);
+setInterval(overview, 60000);
+setInterval(() => { if (lastOverview) renderGlance(lastOverview); }, 10000); // IOWait
+setInterval(network, 600000);
+</script>
+</body>
+</html>

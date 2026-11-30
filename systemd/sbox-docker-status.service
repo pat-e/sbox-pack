@@ -1,0 +1,17 @@
+# /etc/systemd/system/sbox-docker-status.service, installed by sbox-pack's
+# dashboard app. Started by sbox-docker-status.timer: writes
+# /run/sbox-pack/docker-status.json (docker ps -a, a few fields) so the
+# dashboard can show containers without access to the Docker socket.
+[Unit]
+Description=sbox-pack container status for the dashboard
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sbox-pack/scripts/sbox-docker-status
+RuntimeDirectory=sbox-pack
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

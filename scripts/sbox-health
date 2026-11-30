@@ -12,6 +12,9 @@ What it reads:
                 minutes in /run/sbox-pack/smart-cache.json
   disks         /proc/mounts + statvfs for real block devices (not /boot)
   failed units  systemctl list-units --state=failed
+  WireGuard     wg show wg1000 dump (handshakes, transfer; peer names from
+                /etc/sbox-pack/wireguard/peers), when the app is installed
+  fail2ban      fail2ban-client status [jail]: bans now and in total
   certificates  /etc/nginx/ssl/*/fullchain.pem, the copies nginx serves
                 (read directly, so the data survives a reboot of /run)
 
@@ -223,6 +226,67 @@ def certificates(ssl_dir: Path) -> list[dict[str, Any]]:
     return certs
 
 
+def parse_wg_dump(text: str, names: Mapping[str, tuple[str, str]]) -> list[dict[str, Any]]:
+    """Peers from `wg show <if> dump` (first line is the interface itself).
+
+    names maps a peer's public key to (name, address) from the peer files of
+    sbox-wg-install.sh. Key material other than the public key is dropped.
+    """
+    peers = []
+    for line in text.splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) < 8:
+            continue
+        name, address = names.get(f[0], ("?", f[3].split("/")[0]))
+        peers.append({"name": name, "address": address, "latest_handshake": int(f[4]) or None,
+                      "rx": int(f[5]), "tx": int(f[6])})
+    return peers
+
+
+def wireguard(state_dir: Path, iface: str = "wg1000") -> dict[str, Any] | None:
+    """The exit node's interface and peers, or None when the app is not installed."""
+    if not (state_dir / "peers").is_dir():
+        return None
+    names: dict[str, tuple[str, str]] = {}
+    for peer in sorted((state_dir / "peers").glob("*.peer")):
+        kv = dict(line.split("=", 1) for line in peer.read_text().splitlines() if "=" in line and not line.startswith("#"))
+        if "PUBLIC_KEY" in kv:
+            names[kv["PUBLIC_KEY"]] = (peer.stem, kv.get("ADDRESS", "?"))
+    res = run(["wg", "show", iface, "dump"], timeout=10)
+    if res is None or res.returncode != 0:
+        return {"interface": iface, "up": False,
+                "peers": [{"name": n, "address": a, "latest_handshake": None, "rx": 0, "tx": 0} for n, a in names.values()]}
+    return {"interface": iface, "up": True, "peers": parse_wg_dump(res.stdout, names)}
+
+
+def parse_f2b_jails(text: str) -> list[str]:
+    """Jail names from `fail2ban-client status`."""
+    m = re.search(r"Jail list:\s*(.*)$", text, re.M)
+    return [j.strip() for j in m.group(1).split(",") if j.strip()] if m else []
+
+
+def parse_f2b_jail(text: str) -> tuple[int, int]:
+    """(currently banned, total banned) from `fail2ban-client status <jail>`."""
+    cur = re.search(r"Currently banned:\s*(\d+)", text)
+    tot = re.search(r"Total banned:\s*(\d+)", text)
+    return int(cur.group(1)) if cur else 0, int(tot.group(1)) if tot else 0
+
+
+def fail2ban() -> dict[str, Any] | None:
+    """Bans per jail, or None when fail2ban is not installed."""
+    if not shutil.which("fail2ban-client"):
+        return None
+    res = run(["fail2ban-client", "status"], timeout=15)
+    if res is None or res.returncode != 0:
+        return {"running": False, "jails": []}
+    jails = []
+    for name in parse_f2b_jails(res.stdout):
+        jr = run(["fail2ban-client", "status", name], timeout=15)
+        banned, total = parse_f2b_jail(jr.stdout) if jr is not None and jr.returncode == 0 else (0, 0)
+        jails.append({"name": name, "banned": banned, "total": total})
+    return {"running": True, "jails": jails}
+
+
 def conditions(snapshot: Mapping[str, Any]) -> list[dict[str, str]]:
     found: list[dict[str, str]] = []
     for md in snapshot["raid"]:
@@ -288,6 +352,8 @@ def main(env: Mapping[str, str]) -> int:
         "disks": disk_usage(parse_mounts((proc / "mounts").read_text())),
         "failed_units": failed_units(),
         "certs": certificates(Path(env.get("SBOX_NGINX_SSL", "/etc/nginx/ssl"))),
+        "wireguard": wireguard(Path(env.get("SBOX_WG_STATE", "/etc/sbox-pack/wireguard"))),
+        "fail2ban": fail2ban(),
     }
     snapshot["conditions"] = conditions(snapshot)
     write_json(run_dir / "health.json", snapshot)

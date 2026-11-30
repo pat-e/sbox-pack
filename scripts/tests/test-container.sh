@@ -143,7 +143,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent,wireguard,cli-tools,openspeedtest' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent,wireguard,cli-tools,openspeedtest,dashboard' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -154,7 +154,8 @@ ok "install finished"
 id -nG seed | tr ' ' '\n' | grep -qx sudo || fail "seed is not in group sudo"
 sudo -l -U seed | grep -q '(ALL : ALL) ALL' || fail "seed has no sudo rule"
 if sudo -l -U seed | grep -q NOPASSWD; then fail "seed has a NOPASSWD rule"; fi
-if grep -rqs NOPASSWD /etc/sudoers /etc/sudoers.d; then fail "a NOPASSWD rule exists"; fi
+# The only NOPASSWD rule is the dashboard's (checked in detail below).
+if grep -rls NOPASSWD /etc/sudoers /etc/sudoers.d | grep -vqx /etc/sudoers.d/sbox-dash; then fail "a NOPASSWD rule exists besides sbox-dash"; fi
 hash=$(getent shadow seed | cut -d: -f2)
 PW="${pw}" HASH="${hash}" perl -e 'exit(crypt($ENV{PW}, $ENV{HASH}) eq $ENV{HASH} ? 0 : 1)' || fail "the password does not work for seed"
 ok "master user: uid 1000, sudo with password, password set"
@@ -628,6 +629,47 @@ grep -q 'limiting requests' /var/log/nginx/error.log || fail "nginx did not log 
 fail2ban-regex /var/log/nginx/error.log /etc/fail2ban/filter.d/nginx-limit-req.conf | grep -Eq '^Lines: .*[1-9][0-9]* matched' || fail "fail2ban's nginx-limit-req filter does not match the rate-limit lines"
 ok "openspeedtest: pinned tree, public page (no-store, HSTS, relative assets), 30 MB download, HTTP/2 upload read completely, 429 + fail2ban on bursts"
 
+# dashboard app: user, generated sudo rule, the server as sboxdash behind
+# nginx (no systemd here, so it is started by hand like the unit would).
+[ -f /var/lib/sbox-pack/installed/dashboard ] || fail "dashboard is not marked installed"
+[ "$(getent passwd sboxdash | cut -d: -f6,7)" = "/nonexistent:/usr/sbin/nologin" ] || fail "sboxdash account: $(getent passwd sboxdash)"
+sd=/etc/sudoers.d/sbox-dash
+[ "$(stat -c '%a %U' $sd)" = "440 root" ] && visudo -cf $sd >/dev/null || fail "sudoers rule"
+if grep -q '\*' $sd; then fail "wildcard in the sudoers rule"; fi
+for line in "reload nginx.service" "restart nginx.service" "restart rtorrent@seed.service" "enable --now vsftpd.service" \
+  "stop wg-quick@wg1000.service" "restart fail2ban.service" "restart vnstat.service"; do
+  grep -q "/usr/bin/systemctl $line" $sd || fail "sudoers lacks: $line"
+done
+if grep -q "stop nginx.service" $sd; then fail "the dashboard may stop nginx"; fi
+runuser -u sboxdash -- sudo -n -l /usr/bin/systemctl restart vsftpd.service >/dev/null || fail "sboxdash may not restart vsftpd"
+for cmd in "/usr/bin/systemctl stop ssh.service" "/usr/bin/systemctl stop nginx.service" "/bin/sh -c id" \
+  "/usr/bin/systemctl restart vsftpd.service --now"; do
+  if runuser -u sboxdash -- sudo -n -l $cmd >/dev/null 2>&1; then fail "sboxdash may run: $cmd"; fi
+done
+grep -q "allowed_hosts = \[\"$host\"\]" /etc/sbox-dash/config.toml || fail "dashboard allowed_hosts: $(grep allowed_hosts /etc/sbox-dash/config.toml)"
+python3 -c 'import json; d = json.load(open("/run/sbox-pack/docker-status.json")); assert d["docker"] is True and "containers" in d, d' || fail "docker-status.json"
+/opt/sbox-pack/scripts/sbox-health >/dev/null 2>&1
+python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); assert d["wireguard"]["interface"] == "wg1000" and [p["name"] for p in d["wireguard"]["peers"]] == ["seed"] and "fail2ban" in d, d' || fail "health.json has no WireGuard/fail2ban data"
+install -d -o sboxdash -g sboxdash -m 0750 /var/lib/sbox-dash
+runuser -u sboxdash -- python3 -I /opt/sbox-pack/dashboard/sbox_dash.py --config /etc/sbox-dash/config.toml >/tmp/dash.log 2>&1 &
+for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8333/panel/ && break; sleep 0.2; done
+D="https://127.0.0.1/panel"
+( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/dash.netrc )
+dw() { curl -sk --netrc-file /root/dash.netrc -H "Host: $host" "$@"; }
+[ "$(curl -sk -o /dev/null -w '%{http_code}' -H "Host: $host" $D/)" = 401 ] || fail "/panel/ without a login"
+hdr=$(dw -D - -o /tmp/panel.html $D/)
+printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q '<title>sbox dashboard</title>' /tmp/panel.html || fail "/panel/ with the login: $(printf '%s' "$hdr" | head -n 1)"
+printf '%s' "$hdr" | grep -qi "^content-security-policy: default-src 'none'; script-src 'sha256-" || fail "no CSP on /panel/"
+dw $D/api/overview | python3 -c 'import json, sys; o = json.load(sys.stdin); u = [s["unit"] for s in o["services"]]; assert "rtorrent@seed.service" in u and "wg-quick@wg1000.service" in u and o["memory"]["total"] > 0, u' || fail "overview API"
+post() { dw -s -o /tmp/post.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
+[ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://evil.example" -d '{"unit":"vsftpd.service","action":"restart"}' $D/api/action)" = 403 ] || fail "foreign Origin accepted"
+[ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"ssh.service","action":"stop"}' $D/api/action)" = 403 ] || fail "non-whitelisted unit accepted"
+post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"vsftpd.service","action":"restart"}' $D/api/action >/dev/null
+# No systemd in the container: systemctl fails, but sudo let it run.
+if grep -qi 'password is required' /tmp/post.out || ! grep -q "seed restart vsftpd.service" /tmp/dash.log; then cat /tmp/post.out /tmp/dash.log; fail "the whitelisted action did not reach systemctl via sudo"; fi
+pkill -u sboxdash -f sbox_dash.py; rm -f /root/dash.netrc
+ok "dashboard: sboxdash (nologin), sudoers 0440 validated and wildcard-free (whitelisted lines only), /panel behind basic auth with CSP, API, CSRF/whitelist refusals, action via sudo logged with the user"
+
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
 [ "$st" -eq 0 ] && grep -q 'already installed. Refreshing' /tmp/err2 || { cat /tmp/err2; fail "second run: status $st"; }
@@ -649,6 +691,9 @@ if grep -q '51000' /etc/sbox-pack/pending/nftables.conf; then fail "51000 still 
 sbox install wireguard >/tmp/out5 2>&1 || { cat /tmp/out5; fail "sbox install wireguard again"; }
 [ "$key" = "$(sha256sum </etc/wireguard/wg1000.key)" ] && grep -q 'Name = seed' /etc/wireguard/wg1000.conf || fail "reinstall did not keep the server key and peer"
 ok "sbox remove wireguard: port, fragment and sysctl gone, keys kept; reinstall brings back the same server"
+sbox remove dashboard >/tmp/out6 2>&1 || { cat /tmp/out6; fail "sbox remove dashboard"; }
+[ ! -e /etc/sudoers.d/sbox-dash ] && [ ! -e /etc/nginx/apps/panel.conf ] || fail "remove left the sudo rule or /panel"
+ok "sbox remove dashboard: sudo rule and /panel gone"
 INNER
 
 # --- full: a real WireGuard tunnel ------------------------------------------
