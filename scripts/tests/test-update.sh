@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# test-update.sh — `sbox update` end to end, without GitHub:
+#   - two scratch releases of the public files: A, and B with a migration
+#     (scripts/release.sh, like test-release.sh)
+#   - served by a small web server inside a debian:13 container, which
+#     SBOX_RAW_URL / SBOX_GITHUB_API point at
+#   - install A with its own install.sh, then:
+#       sbox update --check names B
+#       a tampered file in B stops the update; A stays, nothing is left over
+#       sbox update installs B, keeps A as /opt/sbox-pack.prev, runs B's
+#       migration once and notes it in ~/install_log.txt
+#       a second update runs no migration again
+#       sbox rollback brings A back
+# Run by check.sh with SBOX_CHECK_FULL=1. Needs git and Docker (the
+# container downloads Debian packages). Exit codes: 0 ok, 1 failed,
+# 77 skipped (no Docker).
+
+set -Eeuo pipefail
+
+script_path=$(readlink -f "${BASH_SOURCE[0]}")
+ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+IMAGE="${SBOX_TEST_IMAGE:-debian:13}"
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+  printf 'skipped: Docker is not usable\n'
+  exit 77
+fi
+command -v git >/dev/null 2>&1 || fail "git is needed"
+
+work=$(mktemp -d)
+trap 'rm -rf "${work}"' EXIT
+repo="${work}/repo"
+mkdir -p "${repo}"
+# Only what git would publish: never the private brief or private/.
+(
+  cd "${ROOT}"
+  git ls-files -z --cached --others --exclude-standard |
+    while IFS= read -r -d '' f; do
+      [[ -f "${f}" ]] && printf '%s\0' "${f}"
+    done |
+    tar --null -T - -cf -
+) | tar -xf - -C "${repo}"
+[[ ! -e "${repo}/readme_bot.md" && ! -e "${repo}/private" ]] || fail "private files reached the scratch clone"
+
+g() {
+  git -C "${repo}" "$@"
+}
+g init -q -b main
+g config user.name "update test"
+g config user.email "update-test@example.invalid"
+g config commit.gpgsign false
+g config tag.gpgSign false
+g add -A
+g commit -q -m "scratch A"
+A=v0.9.0-rc.1
+B=v0.9.0-rc.2
+bash "${repo}/scripts/release.sh" --skip-check "${A}" >/dev/null 2>&1 || fail "release ${A}"
+cat >"${repo}/scripts/migrations/0001-update-test.sh" <<'MIG'
+#!/usr/bin/env bash
+# Test migration: proves that sbox update runs it, once, from the new tree.
+set -Eeuo pipefail
+printf '%s\n' "$(cat /opt/sbox-pack/VERSION)" >>/var/lib/sbox-pack/update-test-migration.log
+MIG
+g add -A
+g commit -q -m "scratch B: a migration"
+bash "${repo}/scripts/release.sh" --skip-check "${B}" >/dev/null 2>&1 || fail "release ${B}"
+
+srv="${work}/srv"
+for t in "${A}" "${B}"; do
+  mkdir -p "${srv}/raw/pat-e/sbox-pack/${t}"
+  g archive "${t}" | tar -xf - -C "${srv}/raw/pat-e/sbox-pack/${t}"
+done
+mkdir -p "${srv}/api/repos/pat-e/sbox-pack"
+printf '[{"name": "%s"}, {"name": "%s"}, {"name": "v0.8.0-rc.1"}]\n' "${B}" "${A}" >"${srv}/api/repos/pat-e/sbox-pack/tags"
+chmod -R a+rX "${srv}"
+
+printf 'update test in %s (downloads packages)\n' "${IMAGE}"
+docker run --rm -i --network bridge -v "${srv}:/srv:ro" -e A="${A}" -e B="${B}" "${IMAGE}" bash -s <<'INNER'
+set -u
+fail() { printf 'FAIL: %s\n' "$*"; exit 1; }
+ok() { printf 'ok: %s\n' "$*"; }
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null && apt-get install -y -qq python3 curl ca-certificates >/dev/null 2>&1 || fail "apt"
+cp -a /srv /tmp/srv
+python3 -m http.server 8099 --bind 127.0.0.1 --directory /tmp/srv >/dev/null 2>&1 &
+for i in $(seq 50); do curl -fs -o /dev/null http://127.0.0.1:8099/api/repos/pat-e/sbox-pack/tags && break; sleep 0.2; done
+export SBOX_RAW_URL=http://127.0.0.1:8099/raw SBOX_GITHUB_API=http://127.0.0.1:8099/api
+rel=/tmp/srv/raw/pat-e/sbox-pack
+
+pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
+umask 077; printf '%s\n' "${pw}" >/root/pw; umask 022
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=' 'SBOX_SSH_PORT=2222' 'SBOX_TZ=Etc/UTC' >/root/answers
+curl -fsSL -o /root/install.sh "${SBOX_RAW_URL}/pat-e/sbox-pack/${A}/install.sh"
+bash /root/install.sh --answers /root/answers --password-stdin </root/pw >/tmp/install.out 2>&1 || { tail -n 30 /tmp/install.out; fail "install ${A}"; }
+[ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] || fail "installed VERSION: $(cat /opt/sbox-pack/VERSION)"
+ok "installed ${A} from the local release server"
+
+sbox update --check >/tmp/check.out 2>&1 || { cat /tmp/check.out; fail "sbox update --check"; }
+grep -q "^installed: ${A}$" /tmp/check.out && grep -q "^newest: *${B}$" /tmp/check.out || { cat /tmp/check.out; fail "--check does not name ${B}"; }
+ok "sbox update --check: ${A} -> ${B}"
+
+printf 'tampered\n' >>"${rel}/${B}/scripts/sbox"
+sbox update >/tmp/bad.out 2>&1 && fail "a tampered release was installed"
+grep -q 'checksum mismatch for scripts/sbox' /tmp/bad.out || { tail -n 5 /tmp/bad.out; fail "no checksum error"; }
+[ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] || fail "the tampered update changed the tree"
+if ls -d /opt/sbox-pack.staging.* >/dev/null 2>&1; then fail "a staging directory was left behind"; fi
+[ ! -e /var/lib/sbox-pack/update-test-migration.log ] || fail "the migration ran from a refused release"
+cp -a "/srv/raw/pat-e/sbox-pack/${B}/scripts/sbox" "${rel}/${B}/scripts/sbox"
+ok "a tampered file stops the update: ${A} stays, nothing left over"
+
+sbox update >/tmp/up.out 2>&1 || { tail -n 30 /tmp/up.out; fail "sbox update"; }
+[ "$(cat /opt/sbox-pack/VERSION)" = "${B}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${A}" ] || fail "trees after update: $(cat /opt/sbox-pack/VERSION) / $(cat /opt/sbox-pack.prev/VERSION 2>&1)"
+[ "$(readlink /usr/local/sbin/sbox)" = /opt/sbox-pack/scripts/sbox ] || fail "sbox link"
+[ "$(cat /var/lib/sbox-pack/update-test-migration.log)" = "${B}" ] || fail "migration log: $(cat /var/lib/sbox-pack/update-test-migration.log 2>&1)"
+[ -f /var/lib/sbox-pack/migrations/0001-update-test.sh ] || fail "no migration marker"
+(cd /opt/sbox-pack && sha256sum --quiet -c <(grep -E "  ($(find . -type f ! -name SHA256SUMS -printf '%P\n' | sed 's/[.]/[.]/g' | paste -sd'|'))$" SHA256SUMS)) || fail "the new tree does not match its SHA256SUMS"
+[ -f /opt/sbox-pack/scripts/install/base.sh ] && [ -f /opt/sbox-pack/scripts/lib/common.sh ] || fail "the new tree lacks core or base files"
+[ ! -e /opt/sbox-pack/scripts/install/sonarr.sh ] || fail "the update fetched an app that is not installed"
+[ "$(stat -c '%a %U' /opt/sbox-pack /opt/sbox-pack/scripts/sbox | paste -sd,)" = "755 root,755 root" ] || fail "tree modes"
+grep -q "sbox update ${A} -> ${B}" /home/seed/install_log.txt && grep -q "updated from ${A} to ${B}" /home/seed/install_log.txt || fail "no update notes"
+grep -q 'apt-get full-upgrade' /tmp/up.out || fail "packages were not upgraded"
+ok "sbox update: ${B} checked and installed, ${A} kept as .prev, migration ran, notes written, packages upgraded"
+
+sbox update >/tmp/up2.out 2>&1 || { tail -n 20 /tmp/up2.out; fail "second sbox update"; }
+grep -q "${B} is the newest release" /tmp/up2.out || fail "second update did not see itself as newest"
+[ "$(wc -l </var/lib/sbox-pack/update-test-migration.log)" -eq 1 ] || fail "the migration ran twice"
+ok "second update: up to date, migration not repeated"
+
+sbox rollback >/tmp/rb.out 2>&1 || { cat /tmp/rb.out; fail "sbox rollback"; }
+[ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${B}" ] || fail "rollback did not swap"
+ok "sbox rollback: back to ${A}"
+INNER
+printf 'update tests passed\n'
