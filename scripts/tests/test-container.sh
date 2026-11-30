@@ -110,11 +110,15 @@ run bash /src/install.sh --local --dry-run --answers /tmp/bad-answers
 [ "$st" -eq 1 ] && grep -q 'must not contain SBOX_MASTER_PASSWORD' /tmp/err || fail "a password in the answers file: status $st"
 run bash /src/install.sh --local --password-stdin </dev/null
 [ "$st" -eq 2 ] || fail "--password-stdin without --answers: status $st"
-run bash /src/install.sh
-[ "$st" -eq 1 ] && grep -q -- '--local' /tmp/err || fail "unpinned tag install: status $st"
+# main's install.sh hands over to a release tag. Offline here, so it stops
+# before anything is written; a branch name is refused before any download.
+run bash /src/install.sh </dev/null
+[ "$st" -eq 1 ] && grep -qE 'curl is required|could not ask GitHub' /tmp/err || { cat /tmp/err; fail "unpinned install offline: status $st"; }
+SBOX_REF=main run bash /src/install.sh </dev/null
+[ "$st" -eq 1 ] && grep -q 'not a release tag' /tmp/err || { cat /tmp/err; fail "SBOX_REF=main: status $st"; }
 SBOX_STAGE1=0 run bash /src/scripts/install-stage2.sh
 [ "$st" -eq 2 ] || fail "stage 2 run directly: status $st"
-ok "refusals: answers password, stdin without answers, unpinned tag, stage 2"
+ok "refusals: answers password, stdin without answers, unpinned install offline, branch ref, stage 2"
 
 cp /etc/os-release /tmp/os-release.real
 printf '%s\n' 'ID=ubuntu' 'VERSION_ID="24.04"' >/etc/os-release

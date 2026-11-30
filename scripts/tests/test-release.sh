@@ -103,6 +103,20 @@ g archive "${tag}" | tar -xf - -C "${tree}"
 ) || fail "the release tree does not verify (step $?)"
 ok "release tree verifies with install.sh's own checks"
 
+# main's install.sh: which release a plain .../main/install.sh link installs.
+bash -c '
+  set -Eeuo pipefail
+  source "$1"
+  pick() { printf "%s\n" "$@" | newest_tag; }
+  [[ "$(pick v0.1.0-rc.5 v0.1.0-rc.10 v0.1.0-rc.9)" == v0.1.0-rc.10 ]] || exit 31
+  [[ "$(pick v0.1.0-rc.5 v0.1.0 v0.2.0-rc.1)" == v0.1.0 ]] || exit 32
+  [[ "$(pick v0.9.0 v0.10.0 main v1.0)" == v0.10.0 ]] || exit 33
+  if pick main refs/heads/main >/dev/null; then exit 34; fi
+  json="[{\"name\": \"v0.1.0-rc.4\",\"commit\":{\"sha\":\"a\"}},{\"name\":\"v0.1.0-rc.5\"}]"
+  [[ "$(tag_names <<<"${json}" | newest_tag)" == v0.1.0-rc.5 ]] || exit 35
+' _ "${repo}/install.sh" || fail "newest_tag/tag_names (step $?)"
+ok "main's install.sh picks the newest final release, else the newest pre-release"
+
 set +e
 bash "${repo}/scripts/release.sh" --skip-check "${tag}" >/dev/null 2>&1
 again=$?

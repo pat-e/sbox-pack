@@ -384,12 +384,14 @@ bash "${ROOT}/scripts/sbox" --help >/dev/null
 bash "${ROOT}/scripts/bootstrap.sh" --help >/dev/null
 ok "help"
 
+# main's unpinned install.sh hands over to a release tag (online, so not run
+# here); a branch name is refused before any download.
 set +e
-bash "${ROOT}/install.sh" >"${work}/unpin.out" 2>"${work}/unpin.err"
+SBOX_REF=main bash "${ROOT}/install.sh" >"${work}/unpin.out" 2>"${work}/unpin.err" </dev/null
 unpin_status=$?
 set -e
-[[ "${unpin_status}" -eq 1 ]] || fail "unpinned install.sh status ${unpin_status}"
-grep -q -- '--local' "${work}/unpin.err" || fail "unpinned install.sh should point at --local"
+[[ "${unpin_status}" -eq 1 ]] || fail "SBOX_REF=main: status ${unpin_status}"
+grep -q 'not a release tag' "${work}/unpin.err" || fail "SBOX_REF=main should be refused as a branch"
 if grep -q 'sudo:' "${work}/unpin.err"; then
   fail "unpinned install.sh tried to use sudo"
 fi
