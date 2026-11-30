@@ -74,6 +74,25 @@ class VnstatTest(unittest.TestCase):
         self.assertEqual(v["top_days"][0]["rx"], 200)
         self.assertEqual(len(v["top_days"]), 5)
 
+    def test_fresh_vnstat_is_collecting(self) -> None:
+        # What a new vnStat database returns: the interface, a zero total, no rows.
+        fresh = json.dumps({"jsonversion": "2", "interfaces": [{"name": "eth0", "traffic": {
+            "total": {"rx": 0, "tx": 0}, "fiveminute": [], "hour": [], "day": [], "month": [], "year": [], "top": []}}]})
+
+        class Fresh(dash.SampleAdapter):
+            def vnstat(self, iface: str, mode: str) -> str:
+                return fresh
+
+        config = dash.load_config(DASH / "config.example.toml")
+        d = dash.Dashboard(config, Fresh(SAMPLE, config.get("paths", {})), (DASH / "static" / "index.html").read_text())
+        n = d.network()
+        self.assertTrue(n["available"] and n["collecting"])
+        self.assertEqual(d.vn_cache[2], dash.VNSTAT_EMPTY_CACHE_SECONDS)  # asks again soon
+        real = dash.Dashboard(config, dash.SampleAdapter(SAMPLE, config.get("paths", {})),
+                              (DASH / "static" / "index.html").read_text())
+        self.assertNotIn("collecting", real.network())
+        self.assertEqual(real.vn_cache[2], dash.VNSTAT_CACHE_SECONDS)
+
     def test_wrong_version(self) -> None:
         with self.assertRaises(ValueError):
             dash.parse_vnstat({"d": json.dumps({"jsonversion": "1", "interfaces": []})})

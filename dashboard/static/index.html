@@ -290,8 +290,10 @@ function renderCerts(o) {
     el("div", { class: "muted", text: `until ${c.not_after} · ${c.issuer}` })));
   if (o.timers.length) {
     const ts = (us) => us ? new Date(us / 1000).toLocaleString() : "–";
+    // While a timer's job is still running, systemd has no next time yet.
+    const next = (t) => t.next ? ts(t.next) : t.last && o.now - t.last / 1e6 < 120 ? "running now" : "–";
     out.push(el("table", {}, el("tr", {}, el("th", { text: "Timer" }), el("th", { text: "Last" }), el("th", { text: "Next" })),
-      o.timers.map((t) => el("tr", {}, el("td", { text: t.unit }), el("td", { class: "muted", text: ts(t.last) }), el("td", { text: ts(t.next) })))));
+      o.timers.map((t) => el("tr", {}, el("td", { text: t.unit }), el("td", { class: "muted", text: ts(t.last) }), el("td", { text: next(t) })))));
   }
   fill($("certs"), out.length ? out : el("span", { class: "muted", text: "no data" }));
 }
@@ -348,7 +350,12 @@ async function overview() {
 async function network() {
   try {
     const n = await get("api/network");
-    if (!n.available) { fill($("traffic"), el("span", { class: "muted", text: n.error || "vnstat has no data yet" })); fill($("days")); return; }
+    // No rows yet (fresh install): say why, and look again in a minute
+    // instead of at the usual 10-minute refresh.
+    if (!n.available || n.collecting) {
+      fill($("traffic"), el("span", { class: "muted", text: n.error || "vnStat is collecting. It saves its counters every 5 minutes, so the first numbers appear about 5 minutes after it starts. This box fills in by itself." }));
+      fill($("days")); clearTimeout(network.retry); network.retry = setTimeout(network, 60000); return;
+    }
     const pair = (r) => r ? `↓ ${iec(r.rx)}  ↑ ${iec(r.tx)}` : "–";
     fill($("traffic"), [["This hour", n.this_hour], ["Last hour", n.last_hour], ["Today", n.today], ["This month", n.this_month], ["All time", n.all_time]]
       .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: pair(v) })]));
