@@ -2395,46 +2395,94 @@ sbox_update_run() {
   exec bash "${root}/scripts/sbox" update --continue
 }
 
-# Before the Docker apps are updated (all images follow :latest), the
-# master's ~/docker (every app's settings and databases) is saved as one 7z
-# archive, ~/backup/docker-before-update.7z (maintainer's wish, 2026-11-30:
-# 7-Zip, one archive only). The containers are stopped meanwhile, so the
-# databases are consistent; update-docker.sh starts them again. The new
-# archive replaces the old one only when it is complete. Not readable by
-# others (0600, the master's): it holds the apps' API keys. A failed backup
-# stops the Docker update (the containers start again unchanged).
-# Restore: cd ~ && docker compose -f docker/docker-compose.yml down &&
-#   mv docker docker.broken && 7z x backup/docker-before-update.7z && cd docker && docker compose up -d
-sbox_docker_backup() {
-  local user group home dir dest tmp
+# Docker app updates, one app at a time (maintainer's wish, 2026-11-30: no
+# big backup, nothing stopped without a reason). All images follow :latest.
+#   1. docker compose pull: new images are downloaded; containers keep running.
+#   2. For each enabled app, the image its container runs is compared with
+#      the image the compose file names now (pulled, or changed by a pin in
+#      docker-compose.override.yml).
+#   3. Only an app with a new image is stopped, its ~/docker/<app> saved as
+#      ~/backup/docker/<app>-before-update.7z (7-Zip; one archive per app,
+#      replaced only when the new one is complete; 0600, the master's: it
+#      holds the app's keys) and started again on the new image.
+#   4. docker compose up -d for the other apps only recreates a container
+#      whose settings changed; untouched apps keep running.
+# A failed backup leaves that app on its old image (with a warning); the
+# other apps update. SBOX_UPDATE_NO_BACKUP=1 (sbox update --no-backup)
+# skips the backups. Restore: docker/README.md.
+
+# The enabled apps and the image each should run: "app image" per line.
+_sbox_compose_images() {
+  sbox_compose config --format json 2>/dev/null |
+    python3 -c 'import json, sys
+for name, svc in sorted(json.load(sys.stdin).get("services", {}).items()):
+    if svc.get("image"):
+        print(name, svc["image"])'
+}
+
+# Save ~/docker/<app> as ~/backup/docker/<app>-before-update.7z (the app is
+# stopped by the caller).
+sbox_docker_app_backup() {
+  local app=$1 user group home dest tmp
   user=$(master_user)
   group=$(id -gn "${user}")
   home=$(sbox_master_home)
-  dir=$(sbox_docker_dir)
-  dest="${home}/backup/docker-before-update.7z"
-  [[ -d "${dir}" ]] || return 0
-  if sbox_dry_run; then
-    log "Would stop the containers and save ${dir} as ${dest}."
-    return 0
-  fi
-  command -v 7z >/dev/null 2>&1 || pkg_install 7zip || return 1
-  sbox_run install -d -m 0700 -o "${user}" -g "${group}" "${home}/backup"
-  tmp="${home}/backup/.docker-before-update.7z.new"
+  [[ -d "$(sbox_docker_dir)/${app}" ]] || return 0
+  dest="${home}/backup/docker/${app}-before-update.7z"
+  tmp="${home}/backup/docker/.${app}-before-update.7z.new"
+  command -v 7z >/dev/null 2>&1 || pkg_install 7zip >&2 || return 1
+  install -d -m 0700 -o "${user}" -g "${group}" "${home}/backup" "${home}/backup/docker"
   rm -f -- "${tmp}"
-  log "Saving ${dir} as ${dest} (containers stopped meanwhile)."
-  sbox_compose stop || return 1
   # Jellyfin's cache and transcodes are rebuilt by Jellyfin; logs are not needed.
   if ! (cd "${home}" && 7z a -t7z -mx=5 -bd -bso0 -bsp0 \
     -x'!docker/jellyfin/cache' -x'!docker/jellyfin/transcodes' -xr'!logs' -xr'!*.log' \
-    "${tmp}" "$(basename "${dir}")"); then
+    "${tmp}" "docker/${app}"); then
     rm -f -- "${tmp}"
-    sbox_compose start || true
     return 1
   fi
   chown "${user}:${group}" "${tmp}"
   chmod 0600 "${tmp}"
   mv -f -- "${tmp}" "${dest}"
-  log "Saved ${dest} ($(du -h "${dest}" | cut -f1)). Restore: see docker/README.md (Restoring ~/docker)."
+  log "Saved ~/docker/${app} as ${dest} ($(du -h "${dest}" | cut -f1))."
+}
+
+# Steps 2-4 above, after the pull. Prints nothing on stdout.
+sbox_docker_update_apps() {
+  local app image cur new
+  local -a same_apps=() new_apps=() held_apps=()
+  while read -r app image; do
+    [[ -n "${app}" ]] || continue
+    cur=$(docker inspect -f '{{.Image}}' "${app}" 2>/dev/null) || cur=""
+    new=$(docker image inspect -f '{{.Id}}' "${image}" 2>/dev/null) || new=""
+    if [[ -z "${cur}" || -z "${new}" || "${cur}" == "${new}" ]]; then
+      same_apps+=("${app}")
+      continue
+    fi
+    log "${app}: new image (${image})."
+    if sbox_dry_run; then
+      log "Would stop ${app}, save ~/docker/${app} and start it on the new image."
+      continue
+    fi
+    sbox_compose stop "${app}"
+    if [[ "${SBOX_UPDATE_NO_BACKUP:-0}" != 1 ]] && ! sbox_docker_app_backup "${app}"; then
+      warn "Saving ~/docker/${app} failed, so ${app} stays on its old image (it runs as before). Free some space, then: sudo sbox update"
+      sbox_compose start "${app}"
+      held_apps+=("${app}")
+      continue
+    fi
+    sbox_compose up -d "${app}"
+    new_apps+=("${app}")
+  done < <(_sbox_compose_images)
+  if ! sbox_dry_run && ((${#same_apps[@]})); then
+    # Recreates only containers whose settings changed; the rest keep running.
+    sbox_compose up -d "${same_apps[@]}"
+  fi
+  if ((${#new_apps[@]})); then
+    sbox_note "Updated Docker apps: ${new_apps[*]}. Their settings from before are in ~/backup/docker/<app>-before-update.7z."
+  else
+    log "No Docker app has a new image."
+  fi
+  ((${#held_apps[@]} == 0)) || sbox_note "Not updated (backup failed): ${held_apps[*]}."
 }
 
 # Everything after the self-update: run by the new tree.
@@ -2454,15 +2502,7 @@ sbox_update_rest() {
     fi
   done
   if sbox_marker_installed docker; then
-    if [[ "${SBOX_UPDATE_NO_BACKUP:-0}" == 1 ]]; then
-      warn "No backup of ~/docker (--no-backup)."
-    elif ! sbox_docker_backup; then
-      warn "Saving ~/docker failed, so the Docker apps were not updated (they run as before). Free some space or check the message above, then: sudo sbox update"
-      sbox_finish
-      return 0
-    fi
     bash "$(sbox_root)/scripts/update-docker.sh"
-    sbox_note "Before this update ~/docker was saved as ~/backup/docker-before-update.7z (only the newest is kept)."
   fi
   sbox_finish
   sbox_release_cache_prune
