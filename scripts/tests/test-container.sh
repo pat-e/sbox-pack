@@ -247,6 +247,9 @@ nginx -s reload && sleep 1
 for f in /src/nginx/apps/*.conf; do
   path=$(awk '$1 == "location" { print (($2 == "=" || $2 == "^~") ? $3 : $2); exit }' "$f")
   case "$path" in */) req="${path}x" ;; *) req="$path" ;; esac
+  # A regex location names the request to try in a "# Test request:" line.
+  t=$(awk '/^# Test request: / { print $4; exit }' "$f")
+  [ -z "$t" ] || req=$t
   code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1${req}")
   if grep -Eqi '^#.*authenticated: yes' "$f"; then
     [ "$code" = 401 ] || fail "$(basename "$f"): $req answers $code without a login, want 401"

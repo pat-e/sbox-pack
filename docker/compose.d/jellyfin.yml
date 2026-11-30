@@ -1,0 +1,20 @@
+# Jellyfin (linuxserver.io), optional and off by default. Pinned: Jellyfin
+# migrates its database on upgrade, so a new tag ships with a new sbox-pack
+# release. ~/tv (Sonarr's library) is mounted read-only at the same path.
+# Not published: 7359/udp (client discovery only works inside a LAN).
+services:
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:12.4ubu2604-ls61
+    container_name: jellyfin
+    profiles: ["jellyfin"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+    volumes:
+      - ./jellyfin:/config
+      - ${SBOX_HOME}/tv:${SBOX_HOME}/tv:ro
+    ports:
+      - "127.0.0.1:8096:8096"

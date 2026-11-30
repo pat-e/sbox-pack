@@ -28,7 +28,7 @@ maintainer's explicit OK.
 |---|---|
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt must fetch the token without a login |
 | `/filebrowser` | FileBrowser has its own login |
-| `/jellyfin` | Jellyfin has its own login (apps and TVs cannot do basic auth) |
+| `/jellyfin` | Jellyfin has its own login (apps and TVs cannot do basic auth). Its first-run wizard API (`~* ^/jellyfin/startup`) is behind basic auth: until the wizard is done, Jellyfin lets anyone create the admin account |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | API key / calendar clients; Sonarr answers 401 without the key |
 | `/prowlarr/api/` | API key; Prowlarr answers 401 without it |
 | `= /qui` | only a redirect to `/qui/`, which is authenticated |
@@ -50,6 +50,7 @@ behind basic auth sees the master's password.
 | `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`) | FileBrowser |
 | `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
+| `/jellyfin` | jellyfin (optional) | `http://127.0.0.1:8096` (`BaseUrl /jellyfin` in network.xml); `/jellyfin/startup…` with basic auth | Jellyfin |
 | `/speedtest/` | openspeedtest | files in `/srv/openspeedtest`; `downloading` and `upload` have their own locations ([speedtest/README.md](../../speedtest/README.md)) | none (public, rate-limited) |
 | `/rutorrent/` | rtorrent | files in `/srv/rutorrent`, PHP via php-fpm; `conf/`, `share/`, `tests/` denied | basic auth (ruTorrent's CSRF check on) |
 | `= /<master>` | rtorrent | `scgi_pass unix:/run/rtorrent/<master>.sock` (rTorrent's XMLRPC, for Sonarr's rTorrent client) | basic auth |
