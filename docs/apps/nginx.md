@@ -50,6 +50,8 @@ behind basic auth sees the master's password.
 | `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`) | FileBrowser |
 | `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
+| `/rutorrent/` | rtorrent | files in `/srv/rutorrent`, PHP via php-fpm; `conf/`, `share/`, `tests/` denied | basic auth (ruTorrent's CSRF check on) |
+| `= /<master>` | rtorrent | `scgi_pass unix:/run/rtorrent/<master>.sock` (rTorrent's XMLRPC, for Sonarr's rTorrent client) | basic auth |
 
 **`return` bypasses basic auth.** nginx handles `return` (and `rewrite ... last`)
 in its rewrite phase, before the access phase where `auth_basic` checks the

@@ -141,7 +141,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -238,11 +238,12 @@ ok "basic auth: 0640 root:www-data bcrypt file, login password works, a wrong on
 # installed): nginx -t, then each one's auth as its comment states it.
 # Nothing listens behind them, so a location without basic auth answers 502
 # (or its redirect), one with basic auth 401.
+mkdir -p /tmp/apps.bak && cp -a /etc/nginx/apps/. /tmp/apps.bak/
 cp /src/nginx/apps/*.conf /etc/nginx/apps/
 nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t rejects the app locations"; }
 nginx -s reload && sleep 1
 for f in /src/nginx/apps/*.conf; do
-  path=$(awk '$1 == "location" { print ($2 == "=" ? $3 : $2); exit }' "$f")
+  path=$(awk '$1 == "location" { print (($2 == "=" || $2 == "^~") ? $3 : $2); exit }' "$f")
   case "$path" in */) req="${path}x" ;; *) req="$path" ;; esac
   code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1${req}")
   if grep -Eqi '^#.*authenticated: yes' "$f"; then
@@ -266,7 +267,7 @@ sleep 1
 got=$(curl -sk --netrc-file /root/netrc https://127.0.0.1/sonarr/)
 kill "$echo_pid"
 [ "$got" = "auth=" ] || fail "the backend got the Authorization header: $got"
-rm -f /etc/nginx/apps/*.conf /root/netrc; nginx -s reload
+rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
 ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
@@ -298,13 +299,13 @@ nft add table ip filter && nft add chain ip filter DOCKER-USER
 nft -f "$fw" && nft -f "$fw" || fail "the staged rules do not load (twice)"
 rules=$(nft list chain inet sbox input)
 printf '%s\n' "$rules" | grep -q 'policy drop' || fail "input policy is not drop"
-printf '%s\n' "$rules" | grep -Eq 'tcp dport \{ (21-22|21), 80, 443, 2222, 40000-40100 \} accept' || fail "ports: $(printf '%s\n' "$rules" | grep dport)"
+printf '%s\n' "$rules" | grep -Eq 'tcp dport \{ (21-22|21), 80, 443, 2222, 4196-5696, 40000-40100 \} accept' || fail "ports: $(printf '%s\n' "$rules" | grep dport)"
 nft list table ip filter >/dev/null || fail "loading our rules removed the Docker stand-in table"
 $(awk -F= '$1 == "ExecStop" && $2 != "" { print $2 }' /src/nftables/nftables.service.d-sbox.conf | sed 's/^-//')
 nft list table ip filter >/dev/null || fail "the unit's ExecStop removed the Docker stand-in table"
 if nft list table inet sbox >/dev/null 2>&1; then fail "ExecStop left our table"; fi
 /opt/sbox-pack/nftables/sbox-nft-apply --show | grep -q 'policy drop' || fail "sbox-nft-apply --show"
-ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH/FTP open, Docker's table survives load and stop"
+ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH/FTP/rTorrent open, Docker's table survives load and stop"
 
 # fail2ban app: config test, our jails on, filters against their sample logs.
 [ -f /var/lib/sbox-pack/installed/fail2ban ] || fail "fail2ban is not marked installed"
@@ -432,6 +433,110 @@ if id -nG seed | tr ' ' '\n' | grep -qx tester; then fail "seed is still in grou
 kill "$vs_pid" 2>/dev/null
 rm -f /root/ftp.netrc /root/seed.netrc /root/bad.netrc
 ok "sbox deluser: needs --yes to delete the home, removes account, group and home"
+
+# rtorrent app: built from the newest GitHub release. No systemd, so the
+# socket unit is imitated with systemd-socket-activate (same LISTEN_FDS
+# hand-over, socket made <master>:www-data 0660 like SocketUser/SocketGroup).
+[ -f /var/lib/sbox-pack/installed/rtorrent ] || fail "rtorrent is not marked installed"
+rt_tag=$(awk -F= '$1 == "RTORRENT" { print $2 }' /var/lib/sbox-pack/rtorrent.versions)
+ru_tag=$(awk -F= '$1 == "RUTORRENT" { print $2 }' /var/lib/sbox-pack/rtorrent.versions)
+latest_rt=$(curl -fsSL https://api.github.com/repos/rakshasa/rtorrent/releases/latest | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')
+[ "$rt_tag" = "$latest_rt" ] || fail "installed rTorrent $rt_tag, newest release $latest_rt"
+/usr/local/bin/rtorrent -h | head -n 1 | grep -q "version ${rt_tag#v}" || fail "the binary is not ${rt_tag}"
+if ldd /usr/local/bin/rtorrent | grep -q libtorrent; then fail "libtorrent is linked dynamically"; fi
+grep -q 'matches GitHub' /tmp/err || fail "no digest check in the install log"
+[ -f /srv/rutorrent/php/rtorrent.php ] && [ ! -e /srv/rutorrent/share ] && [ ! -e /srv/rutorrent/tests ] || fail "/srv/rutorrent is not a clean release tree"
+[ "$(stat -c '%a %U %G' /srv/rutorrent/conf/config.local.php)" = "640 root www-data" ] || fail "config.local.php is $(stat -c '%a %U %G' /srv/rutorrent/conf/config.local.php)"
+grep -q 'unix:///run/rtorrent/seed.sock' /srv/rutorrent/conf/config.local.php || fail "config.local.php has the wrong socket"
+[ "$(stat -c '%a %U' /var/lib/rutorrent)" = "770 www-data" ] || fail "/var/lib/rutorrent is $(stat -c '%a %U' /var/lib/rutorrent)"
+[ "$(stat -c %U /home/seed/.rtorrent.rc)" = seed ] || fail ".rtorrent.rc is not seed's"
+grep -qx "network.listen.port.range.set = 4196-5696" /home/seed/.rtorrent.rc || fail ".rtorrent.rc port range"
+getfacl -p /home/seed 2>/dev/null | grep -qx 'user:www-data:--x' || fail "www-data cannot pass through the home"
+getfacl -p /home/seed/torrents/rtorrent 2>/dev/null | grep -qx 'default:user:www-data:r-x' || fail "no default ACL on ~/torrents"
+if runuser -u www-data -- ls /home/seed/docker >/dev/null 2>&1; then fail "www-data can list ~/docker"; fi
+[ -f /etc/systemd/system/rtorrent@.socket ] && [ -f /etc/systemd/system/rtorrent@.service ] || fail "units missing"
+grep -q 'fastcgi_pass unix:/run/php/php[0-9.]*-fpm.sock;' /etc/nginx/apps/rutorrent.conf || fail "rutorrent.conf has no php-fpm socket"
+ok "rtorrent: newest release $rt_tag built (digests checked, static libtorrent), ruTorrent $ru_tag, config, profiles, ACLs, units, nginx"
+
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd >/dev/null 2>&1 || fail "could not install systemd-socket-activate"
+php_v=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
+mkdir -p /run/php && "php-fpm${php_v}" -D || fail "php-fpm does not start"
+mkdir -p /run/rtorrent
+( cd /home/seed && exec systemd-socket-activate -l /run/rtorrent/seed.sock \
+    setpriv --reuid=seed --regid=seed --init-groups env HOME=/home/seed /usr/local/bin/rtorrent -o system.daemon.set=true ) >/tmp/rt.out 2>&1 &
+for i in $(seq 50); do [ -S /run/rtorrent/seed.sock ] && break; sleep 0.2; done
+chown seed:www-data /run/rtorrent/seed.sock && chmod 0660 /run/rtorrent/seed.sock
+( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/web.netrc )
+web() { curl -sk --netrc-file /root/web.netrc --max-time 30 "$@"; }
+xml='<?xml version="1.0"?><methodCall><methodName>system.client_version</methodName></methodCall>'
+got=$(web -H 'Content-Type: text/xml' --data "$xml" https://127.0.0.1/seed)
+printf '%s' "$got" | grep -q "<string>${rt_tag#v}</string>" || { cat /tmp/rt.out; fail "XMLRPC through nginx: $got"; }
+[ "$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: text/xml' --data "$xml" https://127.0.0.1/seed)" = 401 ] || fail "XMLRPC without a login"
+[ "$(web -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/)" = 200 ] || fail "ruTorrent's page"
+[ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/)" = 401 ] || fail "ruTorrent without a login"
+[ "$(web -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/conf/config.local.php)" = 403 ] || fail "conf/ is served"
+[ "$(web -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/php/getplugins.php)" = 200 ] || fail "PHP through php-fpm: $(web https://127.0.0.1/rutorrent/php/getplugins.php | head -c 300)"
+[ "$(web -o /dev/null -w '%{http_code}' --data mode=list https://127.0.0.1/rutorrent/plugins/httprpc/action.php)" = 403 ] || fail "a POST without Origin passed the CSRF check"
+list=$(web -H 'Origin: https://127.0.0.1' --data mode=list https://127.0.0.1/rutorrent/plugins/httprpc/action.php)
+printf '%s' "$list" | grep -q '"t"' || fail "httprpc list: $list"
+(cd /srv/rutorrent && runuser -u www-data -- php env_check.php) >/tmp/envcheck.out 2>&1 || { cat /tmp/envcheck.out; fail "ruTorrent's env_check.php fails"; }
+sbox update rtorrent --check >/tmp/upd.out 2>&1 || { cat /tmp/upd.out; fail "sbox update rtorrent --check"; }
+grep -Eq "^rTorrent +installed ${rt_tag} +newest ${rt_tag}" /tmp/upd.out || fail "update --check: $(cat /tmp/upd.out)"
+pkill -f 'rtorrent -o system.daemon.set=true'; pkill -f systemd-socket-activate; rm -f /root/web.netrc
+ok "rTorrent via the socket: XMLRPC at /seed and ruTorrent (PHP, httprpc) behind basic auth, conf/ denied, CSRF on, env_check.php passes, update --check"
+
+# ~/.rtorrent.rc that rTorrent 0.16 cannot use is moved aside and replaced;
+# one that works is kept. sbox_rt_restart and sbox_rt_failure_reason are
+# swapped for the socket-activate stand-in (no systemd here).
+cat >/root/rt-stub.sh <<'EOS'
+sbox_rt_restart() {
+  pkill -f 'rtorrent -o system.daemon.set=true' || true
+  pkill -f systemd-socket-activate || true
+  sleep 1
+  rm -f /run/rtorrent/seed.sock /home/seed/.sessions/rtorrent.lock
+  ( cd /home/seed && exec systemd-socket-activate -l /run/rtorrent/seed.sock \
+      setpriv --reuid=seed --regid=seed --init-groups env HOME=/home/seed /usr/local/bin/rtorrent -o system.daemon.set=true ) >/tmp/rt.out 2>&1 &
+  for i in $(seq 50); do [ -S /run/rtorrent/seed.sock ] && break; sleep 0.2; done
+  chown seed:www-data /run/rtorrent/seed.sock && chmod 0660 /run/rtorrent/seed.sock
+  for i in $(seq 8); do sbox_rt_ping /run/rtorrent/seed.sock >/dev/null 2>&1 && return 0; sleep 0.5; done
+  return 1
+}
+sbox_rt_failure_reason() { cat /tmp/rt.out; }
+EOS
+ensure() { bash -c 'set -Eeuo pipefail; . /opt/sbox-pack/scripts/lib/common.sh; . /opt/sbox-pack/scripts/lib/rtorrent.sh; . /root/rt-stub.sh; sbox_rt_ensure_running seed /home/seed'; }
+rc=/home/seed/.rtorrent.rc
+cp -p "$rc" /root/rc.fresh
+grep -qx 'pieces.memory.max.set = [0-9]*M' "$rc" || fail "no piece cache size in the rc"
+# A Swizzin/0.15-era rc: names rTorrent 0.16 no longer knows.
+printf '%s\n' 'directory.default.set = /home/seed/torrents/rtorrent' 'encoding.add = UTF-8' \
+  'network.port_range.set = 4196-5696' 'network.scgi.open_local = /var/run/seed/.rtorrent.sock' \
+  'schedule2 = watch_directory,5,5,load.start=/home/seed/rwatch/*.torrent' 'session.path.set = /home/seed/.sessions/' >"$rc"
+chown seed:seed "$rc"
+ensure >/tmp/rc1 2>&1 || { cat /tmp/rc1; fail "a 0.15-era rc was not replaced"; }
+old=$(ls /home/seed/.rtorrent.rc.sbox-old-* 2>/dev/null | head -n 1)
+[ -n "$old" ] && grep -q 'encoding.add' "$old" || fail "the old rc was not kept aside"
+cmp -s "$rc" /root/rc.fresh || fail "the replacement is not sbox-pack's rc"
+[ "$(stat -c %U "$rc")" = seed ] || fail "the fresh rc is not seed's"
+grep -q 'does not start with' /tmp/rc1 && grep -q 'running with the fresh' /tmp/rc1 || { cat /tmp/rc1; fail "replacement messages"; }
+# A working rc of the user's own is kept.
+printf '%s\n' '# my own setting' 'throttle.max_uploads.global.set = 123' >>"$rc"
+rm -f /home/seed/.rtorrent.rc.sbox-old-*
+ensure >/tmp/rc2 2>&1 || { cat /tmp/rc2; fail "a working rc"; }
+grep -qx 'throttle.max_uploads.global.set = 123' "$rc" && ! ls /home/seed/.rtorrent.rc.sbox-old-* >/dev/null 2>&1 || fail "a working rc was replaced"
+# One that starts but never answers on the socket (no open_systemd line).
+grep -v '^network.scgi.open_systemd' /root/rc.fresh >"$rc" && chown seed:seed "$rc"
+ensure >/tmp/rc3 2>&1 || { cat /tmp/rc3; fail "an rc without the socket line"; }
+grep -q '^network.scgi.open_systemd' "$rc" || fail "an rc without the socket line was kept"
+pkill -f 'rtorrent -o system.daemon.set=true'; pkill -f systemd-socket-activate
+# First install: an rc already in the home is not used at all, even a
+# working one. (Same tags installed, so nothing is rebuilt.)
+printf '%s\n' '# copied from the old server' 'throttle.max_uploads.global.set = 77' >"$rc" && chown seed:seed "$rc"
+rm -f /home/seed/.rtorrent.rc.sbox-old-* /var/lib/sbox-pack/installed/rtorrent
+sbox install rtorrent >/tmp/rc4 2>&1 || { tail -n 20 /tmp/rc4; fail "sbox install rtorrent with an rc in the home"; }
+cmp -s "$rc" /root/rc.fresh || fail "the first install used the existing rc"
+grep -q 'copied from the old server' /home/seed/.rtorrent.rc.sbox-old-* || fail "the existing rc was not set aside"
+rm -f /home/seed/.rtorrent.rc.sbox-old-*
+ok "~/.rtorrent.rc: the first install sets an existing one aside; later a 0.15-era one and one without the socket are replaced, a working one is kept"
 
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?

@@ -1,0 +1,30 @@
+# /etc/systemd/system/rtorrent@.service, installed by sbox-pack's rtorrent app.
+# rTorrent for one user (the master user: rtorrent@<master>), as a plain
+# daemon: no screen, no tmux, no KillMode=none. It reads ~/.rtorrent.rc and
+# gets its SCGI socket from rtorrent@<user>.socket (network.scgi.open_systemd).
+# systemctl stop sends SIGTERM; rTorrent saves its session and exits.
+[Unit]
+Description=rTorrent for %i
+Documentation=https://github.com/rakshasa/rtorrent/wiki
+After=network-online.target
+Wants=network-online.target
+Requires=rtorrent@%i.socket
+After=rtorrent@%i.socket
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+WorkingDirectory=~
+# A lock left by a crash would stop rTorrent from starting.
+ExecStartPre=-/bin/rm -f %h/.sessions/rtorrent.lock
+ExecStart=/usr/local/bin/rtorrent -o system.daemon.set=true
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
