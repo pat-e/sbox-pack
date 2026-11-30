@@ -15,11 +15,6 @@
   "last": 1796040000000000
  },
  {
-  "unit": "sbox-geoip-update.timer",
-  "next": 1796400000000000,
-  "last": 1793880000000000
- },
- {
   "unit": "apt-daily-upgrade.timer",
   "next": 1796112000000000,
   "last": 1796025600000000

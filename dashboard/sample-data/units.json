@@ -4,16 +4,6 @@
   "SubState": "running",
   "UnitFileState": "enabled"
  },
- "php8.4-fpm.service": {
-  "ActiveState": "active",
-  "SubState": "running",
-  "UnitFileState": "enabled"
- },
- "rtorrent@seed.service": {
-  "ActiveState": "active",
-  "SubState": "running",
-  "UnitFileState": "enabled"
- },
  "vsftpd.service": {
   "ActiveState": "inactive",
   "SubState": "dead",

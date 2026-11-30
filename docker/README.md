@@ -85,4 +85,5 @@ official image. FileZilla is the maintainer's exception (jlesage).
 | filebrowser | `filebrowser/filebrowser:v2` | 127.0.0.1:19754 → `/filebrowser/` |
 | filezilla | `jlesage/filezilla` | 127.0.0.1:5800 → `/ftp/` |
 | jdownloader | `jlesage/jdownloader-2` | 127.0.0.1:5801 → `/jdown/` |
-| jellyfin (optional, not written yet) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |
+| jellyfin (optional) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |
+| rtorrent | `crazymax/rtorrent-rutorrent` (maintainer's choice: everything ruTorrent's plugins need in one image) | 127.0.0.1:8080 → `/rutorrent/`; 61963 tcp public; XMLRPC `http://rtorrent:8000/RPC2` on the Compose network only |

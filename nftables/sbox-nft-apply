@@ -3,7 +3,7 @@
 #
 # `sbox install`, the checklist and install.sh do this by themselves at the
 # end of a run (sbox_finish). This is the same step by hand, e.g. after
-# changing SBOX_SSH_PORT or SBOX_RTORRENT_PORTS in /etc/sbox-pack/sbox.conf.
+# changing SBOX_SSH_PORT in /etc/sbox-pack/sbox.conf.
 # The rules come from the installed apps (docs/apps/ports.md); loading them
 # arms sbox-nft-revert.timer, as described in scripts/lib/common.sh.
 #
