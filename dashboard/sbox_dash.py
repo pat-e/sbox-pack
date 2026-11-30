@@ -67,6 +67,23 @@ ACTION_ARGS: dict[str, tuple[str, ...]] = {
 }
 SYSTEMCTL = "/usr/bin/systemctl"
 UNIT_RE = re.compile(r"^[A-Za-z0-9@._-]{1,128}\.(service|timer)$")
+# An app link is a same-site path ("/sonarr/"), never a URL: no scheme, no
+# "//host", nothing the page would have to escape.
+LINK_PATH_RE = re.compile(r"^/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]*)*$")
+CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def parse_links(raw: object) -> list[dict[str, str]]:
+    """The [[links]] of the config that pass the checks; others are dropped."""
+    links: list[dict[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        path, label = str(item.get("path", "")), str(item.get("label", "")).strip()
+        container = str(item.get("container", ""))
+        if LINK_PATH_RE.match(path) and 0 < len(label) <= 40 and (not container or CONTAINER_RE.match(container)):
+            links.append({"label": label, "path": path, "container": container})
+    return links
 DOCKER_STALE_SECONDS = 120
 VNSTAT_CACHE_SECONDS = 600
 MAX_BODY = 4096
@@ -425,6 +442,7 @@ class Dashboard:
             if UNIT_RE.match(name) and all(a in ACTION_ARGS for a in actions):
                 self.whitelist[name] = actions
                 self.labels[name] = str(unit.get("label", name))
+        self.links = parse_links(config.get("links", []))
         self.timer_names = [str(t) for t in config.get("timers", {}).get("names", [])]
         self.iface = str(config.get("network", {}).get("interface", "")) or None
         self.page, self.csp = build_page(page)
@@ -523,6 +541,7 @@ class Dashboard:
                          for u in self.whitelist],
             "docker": docker_view(a.read_json(a.docker_status), time.time()),
             "timers": timers,
+            "links": self.links,
         }
 
     def network(self) -> dict[str, Any]:

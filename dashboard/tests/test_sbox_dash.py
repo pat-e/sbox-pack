@@ -116,6 +116,22 @@ class SecurityTest(unittest.TestCase):
         self.assertNotIn("unsafe-inline", csp)
         self.assertIn("default-src 'none'", csp)
 
+    def test_links(self) -> None:
+        good = {"label": "Sonarr", "path": "/sonarr/", "container": "sonarr"}
+        self.assertEqual(dash.parse_links([good, {"label": "Speed", "path": "/speedtest/"}]),
+                         [good, {"label": "Speed", "path": "/speedtest/", "container": ""}])
+        for bad in ({"label": "x", "path": "https://evil.example/"},   # a URL, not a path
+                    {"label": "x", "path": "//evil.example/"},          # protocol-relative
+                    {"label": "x", "path": "javascript:alert(1)"},
+                    {"label": "x", "path": "/a b/"},
+                    {"label": "x", "path": "/a/\"onmouseover=1"},
+                    {"label": "", "path": "/sonarr/"},
+                    {"label": "x" * 41, "path": "/sonarr/"},
+                    {"label": "x", "path": "/sonarr/", "container": "a;b"},
+                    "not a table"):
+            self.assertEqual(dash.parse_links([bad]), [], bad)
+        self.assertEqual(dash.parse_links("nope"), [])
+
     def test_docker_stale(self) -> None:
         fresh = dash.docker_view({"generated_ts": 1000, "containers": [{"name": "a", "state": "running"}]}, 1030)
         self.assertEqual((fresh["age"], fresh["stale"]), (30, False))
@@ -182,6 +198,8 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(o["memory"]["used_pct"], 37.5)
         self.assertEqual(len(o["services"]), 5)
         self.assertFalse(o["docker"]["stale"])
+        self.assertEqual([link["path"] for link in o["links"]],
+                         ["/speedtest/", "/prowlarr/", "/rutorrent/", "/sabnzbd/", "/sonarr/"])
 
     def test_action_rules(self) -> None:
         good = {"unit": "vsftpd.service", "action": "start"}
