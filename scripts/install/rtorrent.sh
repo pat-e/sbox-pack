@@ -19,10 +19,16 @@
 #     socket; otherwise it is moved aside the same way and written fresh
 #   - /srv/rutorrent (release tree) with conf/config.local.php, profiles in
 #     /var/lib/rutorrent; php-fpm (Debian's PHP, version detected)
-#   - ACLs: www-data may pass through the home and read ~/torrents (ruTorrent's
-#     save-path dialog, mediainfo, screenshots), nothing else in the home
+#   - ACLs: www-data may pass through the home and ~/.sessions and read
+#     ~/torrents (ruTorrent's save-path dialog, mediainfo, screenshots),
+#     nothing else in the home
 #   - nginx: /rutorrent/ (basic auth, PHP) and = /<master> (rTorrent's XMLRPC,
 #     basic auth; for Sonarr's rTorrent client)
+#   - what the plugins call: sox, unrar (from Debian's non-free section,
+#     added as /etc/apt/sources.list.d/sbox-non-free.sources if missing),
+#     unzip, 7zip, ffmpeg, mediainfo, php-sqlite3, python3-cloudscraper
+#   - GeoIP databases for the geoip plugin (DB-IP lite, CC BY 4.0) in
+#     /var/lib/sbox-pack/geoip, refreshed by sbox-geoip-update.timer
 #
 # Pin a version with SBOX_RTORRENT_TAG=vX.Y.Z / SBOX_RUTORRENT_TAG=vX.Y.Z.
 # Later updates: sudo sbox update rtorrent (scripts/update/rtorrent.sh).
@@ -55,9 +61,10 @@ home=$(sbox_master_home)
 sbox_rt_ports >/dev/null
 log "rtorrent app: rTorrent and ruTorrent from their GitHub releases, for ${user}."
 
+sbox_rt_enable_non_free
 pkg_install "${SBOX_RT_BUILD_DEPS[@]}" python3 acl \
   php-fpm php-cli php-curl php-mbstring php-xml php-zip \
-  curl gzip unzip 7zip mediainfo ffmpeg
+  curl gzip "${SBOX_RU_PLUGIN_PKGS[@]}"
 
 rt_tag=${SBOX_RTORRENT_TAG:-$(sbox_rt_latest_tag rakshasa/rtorrent)}
 ru_tag=${SBOX_RUTORRENT_TAG:-$(sbox_rt_latest_tag Novik/ruTorrent)}
@@ -90,6 +97,7 @@ else
 fi
 rm -f -- "${local_conf}"
 sbox_run install -d -m 0770 -o www-data -g www-data "${SBOX_RU_PROFILES}" "${SBOX_RU_PROFILES}/tmp"
+sbox_rt_geoip_setup
 
 # The master's directories, and www-data's narrow view into them.
 for d in "${home}/torrents" "${home}/torrents/rtorrent" "${home}/.sessions" "${home}/rwatch" \
@@ -97,6 +105,9 @@ for d in "${home}/torrents" "${home}/torrents/rtorrent" "${home}/.sessions" "${h
   sbox_master_dir "${d}"
 done
 sbox_run setfacl -m u:www-data:--x "${home}"
+# rutracker_check (and any plugin that looks up a torrent's session file by
+# its hash) needs to pass through the session directory; --x, no listing.
+sbox_run setfacl -m u:www-data:--x "${home}/.sessions"
 sbox_run setfacl -R -m u:www-data:rX,d:u:www-data:rX "${home}/torrents"
 
 # ~/.rtorrent.rc. On the first install an rc found in the home (e.g. one

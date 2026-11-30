@@ -1,0 +1,18 @@
+# /etc/apt/sources.list.d/sbox-non-free.sources, installed by sbox-pack's
+# rtorrent app, only when the system's own sources lack Debian's non-free
+# section. It is there for one package: unrar, which ruTorrent's unpack
+# plugin calls for RAR archives and which Debian ships only in non-free.
+# apt installs nothing from it unless asked by name; packages already
+# installed keep coming from main. Security updates for unrar come through
+# the second entry.
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: @SUITE@ @SUITE@-updates
+Components: non-free
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+
+Types: deb
+URIs: http://deb.debian.org/debian-security
+Suites: @SUITE@-security
+Components: non-free
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
