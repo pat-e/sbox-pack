@@ -125,6 +125,12 @@ python3 dashboard/sbox_dash.py --config dashboard/config.example.toml --sample-d
 
 and open http://127.0.0.1:8333/panel/.
 
+## Config files and your edits
+
+sbox-pack installs whole config files and keeps **no `.bak` copies** next to them. Where it replaces one of Debian's files (`/etc/vsftpd.conf`, `/etc/smartd.conf`, `/etc/fuse.conf`, `/etc/glances/glances.conf`, `/etc/nftables.conf`), Debian's original settings stay in the file as comment lines right above sbox-pack's (`#setting=value`): move the `#` to switch back. `sudo sbox remove <app> --purge` gives such a file back to its Debian package.
+
+Edit them freely. sbox-pack remembers what it installed (`/var/lib/sbox-pack/files.sha256`). When an install or update would replace a file you changed, your version is first copied to `~/backup/<date>/<full path>` (only you can read it), and a notice shows the `diff -u` command to compare it with the new one.
+
 ## Security notes
 
 - The master user's `sudo` always asks for a password. sbox-pack's only NOPASSWD rule is a fixed, wildcard-free whitelist that lets the dashboard start/stop specific services.

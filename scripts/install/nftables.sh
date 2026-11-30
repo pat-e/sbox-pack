@@ -4,7 +4,7 @@
 #
 # What it sets up, and who reads it:
 #   - /etc/nftables.conf with only "table inet sbox" (Debian's file, which
-#     starts with "flush ruleset", is kept as .bak-DATE). nftables.service
+#     starts with "flush ruleset", is at its end, commented). nftables.service
 #     loads it at boot.
 #   - /etc/systemd/system/nftables.service.d/10-sbox.conf: stopping the
 #     service deletes only that table instead of flushing every rule.

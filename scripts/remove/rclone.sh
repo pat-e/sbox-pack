@@ -2,8 +2,8 @@
 # remove/rclone.sh — uninstall rclone.
 #
 # apt-get remove rclone (purge with --purge). fuse3 stays (other programs may
-# use it), and so does /etc/fuse.conf; --purge puts Debian's back from the
-# oldest fuse.conf.bak-<date>. The users' remotes in ~/.config/rclone/rclone.conf are never
+# use it), and so does /etc/fuse.conf; --purge hands it back to the fuse3
+# package (Debian's own file again). The users' remotes in ~/.config/rclone/rclone.conf are never
 # touched: they hold the cloud credentials, which are the user's.
 #
 # Usage: rclone.sh [--purge] [--dry-run]
@@ -35,10 +35,6 @@ if dpkg-query -W -f '${Status}' rclone 2>/dev/null | grep -q 'install ok install
     -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" rclone
 fi
 if ((purge)); then
-  oldest=$(find /etc -maxdepth 1 -name 'fuse.conf.bak-*' | sort | head -n 1)
-  if [[ -n "${oldest}" ]]; then
-    sbox_run cp -a -- "${oldest}" /etc/fuse.conf
-    log "Put back ${oldest} as /etc/fuse.conf."
-  fi
+  sbox_restore_debian_file /etc/fuse.conf fuse3
 fi
 log "rclone removed. Remotes in ~/.config/rclone stay."

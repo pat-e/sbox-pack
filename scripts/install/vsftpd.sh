@@ -56,7 +56,6 @@ fi
 if grep -qx /usr/sbin/nologin /etc/shells; then
   log "/usr/sbin/nologin is already in /etc/shells."
 else
-  backup_file /etc/shells
   sbox_run add-shell /usr/sbin/nologin
 fi
 

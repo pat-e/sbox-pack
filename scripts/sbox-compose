@@ -19,8 +19,8 @@
 # Usage: sbox-compose render | diff | install [--dry-run]
 #   render   print the generated file
 #   diff     show what install would change (diff -u)
-#   install  check it with `docker compose config`, keep a .bak-DATE of the
-#            old file, write the new one (root)
+#   install  check it with `docker compose config`, write the new one (root);
+#            a hand-edited old one is copied to ~/backup first
 # Exit codes: 0 ok, 1 error, 2 usage.
 
 set -Eeuo pipefail
@@ -137,8 +137,11 @@ cmd_install() {
     rm -f -- "${tmp}"
     die "docker compose rejects the new file, so ${target} was not changed: ${err}"
   fi
-  backup_file "${target}"
+  # A hand edit goes to ~/backup first (edits belong in
+  # docker-compose.override.yml, which this never touches).
+  sbox_keep_edits "${target}"
   mv -f -- "${tmp}" "${target}"
+  sbox_file_record "${target}"
   log "Wrote ${target}."
 }
 

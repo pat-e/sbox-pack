@@ -7,7 +7,7 @@
 #   - RAID, only when /proc/mdstat lists md arrays:
 #     /etc/mdadm/mdadm.conf.d/sbox.conf (PROGRAM sbox-alert). Debian's
 #     mdadm.conf is not touched; mdmonitor.service reads both on restart.
-#   - SMART: /etc/smartd.conf (Debian's copy kept as .bak-DATE) with daily
+#   - SMART: /etc/smartd.conf (Debian's line in it, commented) with daily
 #     short and weekly long self-tests and warnings to sbox-alert. When
 #     smartctl finds no disks (a VM), smartd is disabled instead: it would
 #     only fail there.

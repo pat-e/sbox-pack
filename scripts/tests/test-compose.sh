@@ -184,7 +184,7 @@ printf '%s\n' 'SBOX_MASTER=seed' >"${work}/sbox.conf"
 printf '%s\n' 'PUID=1000' 'COMPOSE_PROFILES=beta' >"${dk}/.env"
 helper() {
   # shellcheck disable=SC2016 # the inner bash expands SBOX_ROOT
-  env -i PATH="${bin}:/usr/bin:/bin" HOME="${work}" STUB_LOG="${work}/log" \
+  env -i PATH="${bin}:/usr/bin:/bin" HOME="${work}" STUB_LOG="${work}/log" SBOX_FILES_DB="${work}/files.sha256" SBOX_EDITS_DIR="${work}/backup" \
     SBOX_ROOT="${tree}" SBOX_CONF="${work}/sbox.conf" SBOX_LOG="${work}/install.log" \
     SBOX_DOCKER_DIR="${dk}" SBOX_MARKERS="${work}/markers" \
     bash -c 'source "${SBOX_ROOT}/scripts/lib/common.sh"; '"$1" >"${work}/out" 2>&1

@@ -9,7 +9,7 @@
 #     uses) on install; it is disabled and stopped right away. glances is
 #     for the terminal: run `glances` over SSH.
 #     /etc/glances/glances.conf: Debian's file with the [containers] plugin
-#     off (Debian's copy kept as .bak-<date>).
+#     off (Debian's line right above it, commented).
 #   - eza and PowerShell (pwsh): from the apt sources bootstrap.sh added
 #     (deb.gierens.de, packages.microsoft.com); amd64 only.
 #

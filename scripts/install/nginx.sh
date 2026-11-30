@@ -84,7 +84,6 @@ else
     die "htpasswd could not write the password file."
   }
   pw=""
-  backup_file "${htfile}"
   install -m 0640 -o root -g www-data "${tmp}" "${htfile}"
   rm -f -- "${tmp}"
   log "Wrote ${htfile}: the web login is ${MASTER} with the same password as the Linux account."

@@ -5,7 +5,7 @@
 # closes 21 and 40000-40100 and fail2ban drops its vsftpd jail. The package
 # and the FTP-only accounts stay (delete those with sbox deluser first if you
 # want them gone). /etc/vsftpd.conf and /etc/vsftpd.chroot_list stay unless
-# --purge, which puts back Debian's vsftpd.conf from the oldest backup.
+# --purge, which hands vsftpd.conf back to the vsftpd package (Debian's file).
 #
 # Usage: vsftpd.sh [--purge] [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -38,10 +38,6 @@ if [[ -n "${members}" ]]; then
 fi
 if ((purge)); then
   sbox_run rm -f /etc/vsftpd.chroot_list
-  oldest=$(find /etc -maxdepth 1 -name 'vsftpd.conf.bak-*' | sort | head -n 1)
-  if [[ -n "${oldest}" ]]; then
-    sbox_run cp -a -- "${oldest}" /etc/vsftpd.conf
-    log "Put back ${oldest} as /etc/vsftpd.conf."
-  fi
+  sbox_restore_debian_file /etc/vsftpd.conf vsftpd
 fi
 log "vsftpd stopped.$( ((purge)) || printf ' Its config stays; --purge restores the Debian default.')"
