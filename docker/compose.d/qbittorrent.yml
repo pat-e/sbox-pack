@@ -7,6 +7,7 @@ services:
   qbittorrent:
     image: lscr.io/linuxserver/qbittorrent:5.3.1_v2.1.3-ls491
     container_name: qbittorrent
+    hostname: ${SBOX_HOSTNAME}
     profiles: ["qbittorrent"]
     restart: unless-stopped
     environment:

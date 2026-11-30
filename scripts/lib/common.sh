@@ -1481,6 +1481,32 @@ sbox_install_keyring() {
 # or when a test points SBOX_COMPOSE_ENV at a scratch file.
 # ---------------------------------------------------------------------------
 
+# The hostname every container gets (SBOX_HOSTNAME in ~/docker/.env,
+# maintainer's decision 2026-11-30): the server's own name as the install
+# recorded it, else hostname -f. Linux allows 64 characters for a hostname;
+# a longer name falls back to the short one.
+sbox_container_hostname() {
+  local name
+  name=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null || true)
+  sbox_hostname_ok "${name}" || name=$(hostname -f 2>/dev/null || hostname)
+  if ((${#name} > 63)) || ! sbox_hostname_ok "${name}"; then
+    name=$(hostname -s 2>/dev/null || hostname)
+  fi
+  printf '%s\n' "${name}"
+}
+
+# ~/docker/.env files from before a key existed get it (the compose file
+# would otherwise refuse to render). Run by sbox-compose install.
+sbox_compose_env_ensure() {
+  local file
+  file=$(sbox_compose_env_file)
+  [[ -f "${file}" ]] || return 0
+  if ! grep -q '^SBOX_HOSTNAME=' "${file}"; then
+    sbox_conf_set SBOX_HOSTNAME "$(sbox_container_hostname)" "${file}"
+    log "Added SBOX_HOSTNAME to ${file}."
+  fi
+}
+
 sbox_compose_env_file() {
   if [[ -n "${SBOX_COMPOSE_ENV:-}" ]]; then
     printf '%s\n' "${SBOX_COMPOSE_ENV}"
