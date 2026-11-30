@@ -57,6 +57,7 @@ What the installer does:
    - **An existing login user can be used**, such as the first user the Debian installer makes you create (it is offered as the default). After a yes/no notice, that user keeps its home, files and SSH keys, joins group `sudo` and gets the master password as its login password (type its current password to keep it).
    - It is the only user allowed over SSH and the only FTP user not chrooted.
    - Its password is also used for the web apps' basic auth.
+   - It is also the login of every app that has one of its own (qBittorrent, qui, FileBrowser, Syncthing, Sonarr, Prowlarr, Jellyfin), so no app starts with a random first password. Those apps keep their own login behind the web login; only password hashes are stored.
 2. **App checklist**: only the apps you tick are downloaded and installed. Some apps ask their own questions while they install (hostname for Let's Encrypt, fail2ban ignore list, WireGuard keys, …). The answers stay on your server.
 3. **SSH port** (always, from the `base` app). At the very end of the run, sshd switches to that port, allows only the master user and refuses root. You then log in again **in a new terminal** and confirm in the dialog. If you choose Undo, or don't answer within 3 minutes, the previous SSH settings come back by themselves, so a mistake can't lock you out.
 
@@ -96,6 +97,7 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `sudo sbox update [--check]` | Update sbox-pack, then packages and containers (see below) |
 | `sudo sbox update rclone [--check]` | Install rclone's newest release from GitHub |
 | `sudo sbox rollback` | Go back to the previous sbox-pack version |
+| `sudo sbox logins [app...]` | Set the apps' own logins to the master user and password |
 | `sudo sbox adduser <name>` | Create an **FTP-only** user (no shell, no SSH, no sudo) |
 | `sudo sbox deluser <name>` | Delete an FTP-only user |
 | `sudo sbox passwd <name>` | Change an FTP-only user's password |

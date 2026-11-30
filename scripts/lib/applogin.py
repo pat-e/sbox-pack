@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""App logins: set an app's own login to the master user (sbox_app_login).
+
+sbox-pack runs this as the master user (runuser), so every file it writes in
+~/docker stays the master's and a planted link cannot make root write
+elsewhere. The password, or the bcrypt hash made from it by htpasswd, comes
+on stdin, never as an argument (arguments are visible in the process list).
+
+Subcommands (the containers that read these files are stopped meanwhile):
+  qbittorrent-conf CONF USER          the WebUI user and PBKDF2 password hash
+                                      in qBittorrent.conf (stdin: password)
+  syncthing-conf CONFIG_XML USER      <gui><user>/<password> (stdin: bcrypt)
+  filebrowser-users IN OUT USER       the master's entry for `filebrowser users
+                                      import --overwrite` (stdin: bcrypt)
+  arr-api BASE CONFIG_XML VER USER    Sonarr/Prowlarr: Forms login through
+                                      their API, key from config.xml (stdin:
+                                      password; the container is running)
+  jellyfin-wizard BASE USER           Jellyfin's first-start wizard with USER
+                                      as admin (stdin: password); exit 3 when
+                                      the wizard was already done
+Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (jellyfin-wizard).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+# qBittorrent's own scheme (Utils::Password::PBKDF2): PBKDF2-HMAC-SHA512,
+# 100 000 iterations, 16-byte salt, 64-byte key, stored as
+# @ByteArray(<salt base64>:<key base64>).
+QBT_ITERATIONS = 100_000
+
+
+def secret_from_stdin() -> str:
+    value = sys.stdin.readline().rstrip("\r\n")
+    if not value:
+        sys.exit("applogin: nothing on stdin")
+    return value
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Replace path keeping its mode; the new file is created 0600 first."""
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def qbt_hash(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    key = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, QBT_ITERATIONS, 64)
+    return f"@ByteArray({base64.b64encode(salt).decode()}:{base64.b64encode(key).decode()})"
+
+
+def qbittorrent_conf(text: str, user: str, value: str) -> str:
+    """Set the WebUI user and password hash; every other line stays.
+
+    qBittorrent 5 moves the web settings at its first start from
+    [Preferences] (WebUI\\Username=...) into a [WebUI] section (Username=...)
+    and records that in [Meta] MigrationVersion. So: into [WebUI] when that
+    section exists, else into [Preferences] (the next start moves them).
+    Old copies of the keys in the other place are dropped."""
+    lines = text.splitlines()
+    migrated = any(line.strip() == "[WebUI]" for line in lines)
+    target = "[WebUI]" if migrated else "[Preferences]"
+    if migrated:
+        ours = [f"Username={user}", f'Password_PBKDF2="{value}"']
+    else:
+        ours = [f"WebUI\\Username={user}", f'WebUI\\Password_PBKDF2="{value}"']
+    drop = {"[Preferences]": ("WebUI\\Username=", "WebUI\\Password_PBKDF2=", "WebUI\\Password_ha1="),
+            "[WebUI]": ("Username=", "Password_PBKDF2=", "Password_ha1=")}
+    out: list[str] = []
+    section = None
+    placed = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped
+            out.append(line)
+            if section == target and not placed:
+                out.extend(ours)
+                placed = True
+            continue
+        if section in drop and stripped.startswith(drop[section]):
+            continue
+        out.append(line)
+    if not placed:
+        out.extend(["", target, *ours])
+    return "\n".join(out) + "\n"
+
+
+def syncthing_conf(text: str, user: str, bcrypt: str) -> str:
+    root = ET.fromstring(text)
+    gui = root.find("gui")
+    if gui is None:
+        raise SystemExit("applogin: config.xml has no <gui> section")
+    for tag, val in (("user", user), ("password", bcrypt)):
+        node = gui.find(tag)
+        if node is None:
+            node = ET.SubElement(gui, tag)
+        node.text = val
+    return ET.tostring(root, encoding="unicode") + "\n"
+
+
+def filebrowser_users(users: list[dict[str, Any]], user: str, bcrypt: str) -> list[dict[str, Any]]:
+    """The master user alone, for `filebrowser users import --overwrite`:
+    the existing entry (same id) with the new hash, or a new admin (id 0)
+    modelled on the first user. Other users stay as they are."""
+    for u in users:
+        if u.get("username") == user:
+            entry = dict(u)
+            break
+    else:
+        entry = dict(users[0]) if users else {"scope": ".", "locale": "en", "viewMode": "mosaic"}
+        entry["id"] = 0
+    entry.update(username=user, password=bcrypt, lockPassword=False)
+    entry["perm"] = dict(entry.get("perm") or {}) | {
+        k: True for k in ("admin", "execute", "create", "rename", "modify", "delete", "share", "download")}
+    return [entry]
+
+
+def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None) -> tuple[int, Any]:
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, method=method, data=data,
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+            return resp.status, json.loads(raw) if raw.strip() else None
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+
+
+def arr_api(base: str, config_xml: Path, ver: str, user: str, password: str) -> None:
+    found = re.search(r"<ApiKey>([^<]+)</ApiKey>", config_xml.read_text(encoding="utf-8"))
+    if not found:
+        raise SystemExit(f"applogin: no API key in {config_xml}")
+    key = {"X-Api-Key": found.group(1)}
+    code, host = http("GET", f"{base}/api/{ver}/config/host", headers=key)
+    if code != 200 or not isinstance(host, dict):
+        raise SystemExit(f"applogin: GET config/host answered {code}")
+    host.update(authenticationMethod="forms", authenticationRequired="enabled",
+                username=user, password=password, passwordConfirmation=password)
+    code, new = http("PUT", f"{base}/api/{ver}/config/host/{host['id']}", host, headers=key)
+    if code not in (200, 202) or not isinstance(new, dict) or new.get("username") != user:
+        raise SystemExit(f"applogin: PUT config/host answered {code}")
+
+
+def jellyfin_wizard(base: str, user: str, password: str) -> int:
+    code, info = http("GET", f"{base}/System/Info/Public")
+    if code != 200 or not isinstance(info, dict):
+        raise SystemExit(f"applogin: Jellyfin answered {code}")
+    if info.get("StartupWizardCompleted"):
+        return 3
+    # The order matters: completing the wizard without the user step would
+    # leave Jellyfin's default user without a password.
+    steps: list[tuple[str, str, Any]] = [
+        ("GET", "Startup/User", None),
+        ("POST", "Startup/User", {"Name": user, "Password": password}),
+        ("POST", "Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False}),
+    ]
+    for method, path, body in steps:
+        code, _ = http(method, f"{base}/{path}", body)
+        if code not in (200, 204):
+            raise SystemExit(f"applogin: Jellyfin {method} {path} answered {code}; the wizard is not finished")
+    code, _ = http("POST", f"{base}/Startup/Complete")
+    if code not in (200, 204):
+        raise SystemExit(f"applogin: Jellyfin Startup/Complete answered {code}")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, args = argv[0], argv[1:]
+    if cmd == "qbittorrent-conf" and len(args) == 2:
+        conf = Path(args[0])
+        text = conf.read_text(encoding="utf-8") if conf.exists() else ""
+        write_atomic(conf, qbittorrent_conf(text, args[1], qbt_hash(secret_from_stdin())))
+    elif cmd == "syncthing-conf" and len(args) == 2:
+        conf = Path(args[0])
+        write_atomic(conf, syncthing_conf(conf.read_text(encoding="utf-8"), args[1], secret_from_stdin()))
+    elif cmd == "filebrowser-users" and len(args) == 3:
+        users = json.loads(Path(args[0]).read_text(encoding="utf-8")) or []
+        write_atomic(Path(args[1]), json.dumps(filebrowser_users(users, args[2], secret_from_stdin())))
+    elif cmd == "arr-api" and len(args) == 4:
+        arr_api(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
+    elif cmd == "jellyfin-wizard" and len(args) == 2:
+        return jellyfin_wizard(args[0], args[1], secret_from_stdin())
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

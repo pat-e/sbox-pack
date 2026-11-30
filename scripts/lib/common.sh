@@ -1647,6 +1647,174 @@ sbox_docker_app_install() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# App logins (maintainer's decision, 2026-11-30): every app with a login of
+# its own gets the master user and password, so there is no random first
+# password to dig out of a log. nginx's web login stays in front; this is
+# the app's own lock behind it, not a replacement. Only hashes are written
+# (qBittorrent PBKDF2, bcrypt from htpasswd, the apps' own hashing behind
+# their APIs); the password travels on stdin, never as an argument. The
+# per-app work is in scripts/lib/applogin.py, run as the master user.
+# Install scripts call sbox_app_login <app> fresh after the first start;
+# `sudo sbox logins` re-applies it on installed apps (servers from before,
+# or after a login was changed in the app).
+# ---------------------------------------------------------------------------
+
+SBOX_LOGIN_APPS="filebrowser jellyfin prowlarr qbittorrent qui sonarr syncthing"
+
+sbox_app_has_login() {
+  case " ${SBOX_LOGIN_APPS} " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
+# True when the password in the variable named $1 is the master's web login
+# (checked against the htpasswd file, password on stdin).
+sbox_master_password_ok() {
+  local -n _pwc=$1
+  local user file
+  user=$(master_user)
+  file="/etc/htpasswd.d/htpasswd.${user}"
+  [[ -f "${file}" ]] || die "${file} is missing. Install the nginx app first."
+  printf '%s\n' "${_pwc}" | htpasswd -v -i "${file}" "${user}" >/dev/null 2>&1
+}
+
+# The master password, checked against the web login. `sbox install` and
+# `sbox logins` ask once and hold it for the app scripts (sbox_hold_password).
+sbox_master_password_get() {
+  local -n _pwg=$1
+  ask_password _pwg
+  sbox_master_password_ok _pwg || {
+    _pwg=""
+    die "that is not the master password (the web login). Nothing was changed."
+  }
+}
+
+_sbox_applogin() {
+  runuser -u "$(master_user)" -- python3 -I "$(sbox_root)/scripts/lib/applogin.py" "$@"
+}
+
+# Wait up to $2 seconds for file $1 (and, with $3, for that text in it).
+_sbox_wait_file() {
+  local f=$1 secs=$2 text=${3:-} i
+  for ((i = 0; i < secs; i++)); do
+    if [[ -f "${f}" ]] && { [[ -z "${text}" ]] || grep -q -- "${text}" "${f}"; }; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# Wait up to $2 seconds until URL $1 answers with HTTP 200.
+_sbox_wait_url() {
+  local url=$1 secs=$2 i
+  for ((i = 0; i < secs; i++)); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${url}")" == 200 ]] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+_sbox_bcrypt() {
+  local -n _pwb=$1
+  printf '%s\n' "${_pwb}" | htpasswd -niB -C 10 "$(master_user)" | cut -d: -f2- | head -n 1
+}
+
+# sbox_app_login <app> [fresh]: set that app's own login to the master user.
+# fresh: right after the first start (FileBrowser then deletes its admin
+# with the random password).
+sbox_app_login() {
+  local app=$1 mode=${2:-update} pw="" user dir hash label
+  sbox_app_has_login "${app}" || return 0
+  label=$(sbox_app_field "${app}" label)
+  if sbox_dry_run; then
+    log "Would set the ${label} login to the master user."
+    return 0
+  fi
+  user=$(master_user)
+  dir=$(sbox_docker_dir)
+  sbox_master_password_get pw
+  log "Setting the ${label} login to ${user}."
+  case "${app}" in
+    qbittorrent)
+      local conf="${dir}/qbittorrent/qBittorrent/qBittorrent.conf"
+      _sbox_wait_file "${conf}" 120 || die "qBittorrent did not create ${conf}."
+      sbox_compose stop qbittorrent
+      printf '%s\n' "${pw}" | _sbox_applogin qbittorrent-conf "${conf}" "${user}"
+      sbox_compose start qbittorrent
+      ;;
+    syncthing)
+      local conf="${dir}/syncthing/config.xml"
+      _sbox_wait_file "${conf}" 120 "<gui" || die "Syncthing did not create ${conf}."
+      hash=$(_sbox_bcrypt pw)
+      sbox_compose stop syncthing
+      printf '%s\n' "${hash}" | _sbox_applogin syncthing-conf "${conf}" "${user}"
+      sbox_compose start syncthing
+      ;;
+    filebrowser)
+      local db="${dir}/filebrowser/database"
+      _sbox_wait_file "${db}/filebrowser.db" 120 || die "FileBrowser did not create its database."
+      hash=$(_sbox_bcrypt pw)
+      sbox_compose stop filebrowser
+      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json"
+      sbox_compose run --rm --no-deps -T --entrypoint filebrowser filebrowser \
+        users export /database/.sbox-users-in.json -d /database/filebrowser.db >/dev/null
+      printf '%s\n' "${hash}" | _sbox_applogin filebrowser-users "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${user}"
+      # In /database: the import may leave a users.backup.json in its
+      # working directory.
+      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
+        users import /database/.sbox-users.json --overwrite -d /database/filebrowser.db >/dev/null
+      # After the first start the only other user is "admin" with a random
+      # password nobody has seen; the master (an admin too) replaces it.
+      if [[ "${mode}" == fresh && "${user}" != admin ]]; then
+        sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
+          users rm admin -d /database/filebrowser.db >/dev/null 2>&1 || true
+      fi
+      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${db}/users.backup.json"
+      sbox_compose start filebrowser
+      ;;
+    sonarr | prowlarr)
+      local port=8989 ver=v3
+      [[ "${app}" == prowlarr ]] && port=9696 ver=v1
+      _sbox_wait_url "http://127.0.0.1:${port}/${app}/ping" 180 || die "${label} did not start (http://127.0.0.1:${port}/${app}/ping)."
+      _sbox_wait_file "${dir}/${app}/config.xml" 30 "<ApiKey>" || die "${label} has no API key yet."
+      printf '%s\n' "${pw}" | _sbox_applogin arr-api "http://127.0.0.1:${port}/${app}" "${dir}/${app}/config.xml" "${ver}" "${user}"
+      ;;
+    qui)
+      local out status=0
+      sbox_compose stop qui
+      out=$(printf '%s\n%s\n' "${pw}" "${pw}" | sbox_compose run --rm --no-deps -T qui create-user --config-dir /config --username "${user}" 2>&1) || status=$?
+      if [[ "${out}" == *"already exists"* ]]; then
+        out=$(printf '%s\n%s\n' "${pw}" "${pw}" | sbox_compose run --rm --no-deps -T qui change-password --config-dir /config --username "${user}" 2>&1) || status=$?
+        if [[ "${out}" == *"not found"* ]]; then
+          warn "qui already has an account with another name (it allows only one). Its login was not changed; change it in qui."
+          status=0
+          sbox_compose start qui
+          pw=""
+          return 0
+        fi
+      fi
+      sbox_compose start qui
+      ((status == 0)) || die "qui did not take the login: $(tail -n 1 <<<"${out}")"
+      ;;
+    jellyfin)
+      local status=0
+      _sbox_wait_url "http://127.0.0.1:8096/jellyfin/System/Info/Public" 300 || die "Jellyfin did not start."
+      printf '%s\n' "${pw}" | _sbox_applogin jellyfin-wizard "http://127.0.0.1:8096/jellyfin" "${user}" || status=$?
+      if ((status == 3)); then
+        warn "Jellyfin's first-start wizard was already done, so its users are Jellyfin's own (Dashboard > Users). Nothing was changed."
+        pw=""
+        return 0
+      fi
+      ((status == 0)) || die "Jellyfin's wizard did not finish."
+      ;;
+  esac
+  pw=""
+  sbox_note "${label} login: ${user} with the master password."
+}
+
 # An app's nginx locations: nginx/apps/<app>.conf and <app>-*.conf (one
 # location per file, e.g. sonarr-api.conf), as file names.
 sbox_app_nginx_files() {
@@ -1936,7 +2104,6 @@ sbox_update_run() {
     log "Would update sbox-pack ${tag} -> ${target} (checked download, ${tag} kept for sbox rollback), run its migrations, upgrade packages, run update hooks and refresh the Docker apps."
     return 0
   fi
-  sbox_notes_begin "sbox update ${tag} -> ${target}"
   log "Updating sbox-pack ${tag} -> ${target}."
   SBOX_UPDATE_STAGE=$(mktemp -d "${root}.staging.XXXXXX")
   chmod 0755 "${SBOX_UPDATE_STAGE}"
@@ -1944,6 +2111,8 @@ sbox_update_run() {
   sbox_stage_release "${target}" "${SBOX_UPDATE_STAGE}"
   sbox_commit_tree "${SBOX_UPDATE_STAGE}"
   SBOX_UPDATE_STAGE=""
+  # After the swap, so the heading names the new version.
+  sbox_notes_begin "sbox update ${tag} -> ${target}"
   sbox_note "sbox-pack updated from ${tag} to ${target}. Back to ${tag}: sudo sbox rollback"
   # The rest runs with the new release's code.
   exec bash "${root}/scripts/sbox" update --continue

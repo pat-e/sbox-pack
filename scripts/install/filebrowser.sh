@@ -40,5 +40,5 @@ sbox_master_dir "${home}/docker/filebrowser/config"
 sbox_master_dir "${home}/docker/filebrowser/database"
 sbox_master_seed "${SBOX_ROOT}/docker/seed/filebrowser/settings.json" "${dir}/filebrowser/config/settings.json"
 sbox_docker_app_install filebrowser
+sbox_app_login filebrowser fresh
 sbox_note "filebrowser app done: https://$(sbox_web_host)/filebrowser/"
-sbox_note "The first start creates user admin with a random password: cd ~/docker && docker compose logs filebrowser | grep -i password. Change it at once."

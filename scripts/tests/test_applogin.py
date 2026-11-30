@@ -1,0 +1,69 @@
+"""Unit tests for scripts/lib/applogin.py (the file edits behind sbox_app_login).
+
+The login itself is tested with the real images in test-applogin.sh."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("applogin", ROOT / "scripts" / "lib" / "applogin.py")
+assert spec is not None and spec.loader is not None
+applogin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(applogin)
+
+
+class QbittorrentTest(unittest.TestCase):
+    def test_hash_is_qbittorrents_pbkdf2(self) -> None:
+        value = applogin.qbt_hash("Test-Pass-123")
+        m = re.fullmatch(r"@ByteArray\(([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)\)", value)
+        assert m is not None
+        salt, key = base64.b64decode(m.group(1)), base64.b64decode(m.group(2))
+        self.assertEqual(len(salt), 16)
+        self.assertEqual(key, hashlib.pbkdf2_hmac("sha512", b"Test-Pass-123", salt, 100_000, 64))
+
+    def test_after_first_start_keys_go_to_webui_section(self) -> None:
+        conf = "[Meta]\nMigrationVersion=12\n\n[Preferences]\nWebUI\\Username=old\nX=1\n\n[WebUI]\nPort=10767\nUsername=admin\n"
+        out = applogin.qbittorrent_conf(conf, "seed", "H")
+        self.assertIn('[WebUI]\nUsername=seed\nPassword_PBKDF2="H"\nPort=10767\n', out)
+        self.assertNotIn("Username=admin", out)
+        self.assertNotIn("WebUI\\Username=old", out)
+        self.assertIn("X=1", out)
+
+    def test_before_first_start_keys_go_to_preferences(self) -> None:
+        self.assertEqual(applogin.qbittorrent_conf("", "seed", "H"),
+                         '\n[Preferences]\nWebUI\\Username=seed\nWebUI\\Password_PBKDF2="H"\n')
+        out = applogin.qbittorrent_conf("[Preferences]\nX=1\n", "seed", "H")
+        self.assertTrue(out.startswith('[Preferences]\nWebUI\\Username=seed\nWebUI\\Password_PBKDF2="H"\nX=1'))
+
+
+class OtherAppsTest(unittest.TestCase):
+    def test_syncthing_gui_user(self) -> None:
+        xml = '<configuration version="51"><gui enabled="true"><address>0.0.0.0:8384</address>' \
+              '<user>old</user></gui><options/></configuration>'
+        out = applogin.syncthing_conf(xml, "seed", "$2y$10$abc")
+        self.assertIn("<user>seed</user>", out)
+        self.assertIn("<password>$2y$10$abc</password>", out)
+        self.assertIn("<address>0.0.0.0:8384</address>", out)
+        with self.assertRaises(SystemExit):
+            applogin.syncthing_conf("<configuration/>", "seed", "x")
+
+    def test_filebrowser_entry(self) -> None:
+        admin = {"id": 1, "username": "admin", "password": "$2a$old", "scope": ".", "perm": {"admin": True}}
+        new = applogin.filebrowser_users([admin], "seed", "$2y$new")
+        self.assertEqual(len(new), 1)
+        self.assertEqual((new[0]["id"], new[0]["username"], new[0]["password"]), (0, "seed", "$2y$new"))
+        self.assertTrue(all(new[0]["perm"].values()))
+        self.assertEqual(admin["username"], "admin")  # the export is not changed in place
+        seed = {"id": 3, "username": "seed", "password": "$2a$x", "perm": {"admin": False}}
+        upd = applogin.filebrowser_users([admin, seed], "seed", "$2y$new")
+        self.assertEqual((upd[0]["id"], upd[0]["password"], upd[0]["perm"]["admin"]), (3, "$2y$new", True))
+
+
+if __name__ == "__main__":
+    unittest.main()

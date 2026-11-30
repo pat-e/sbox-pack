@@ -30,6 +30,7 @@ Usage: sbox <command> [options]
   sbox update [--check]        update sbox-pack, packages and containers (--check: only show)
   sbox update rclone           newest rclone release (--check)
   sbox rollback                switch back to /opt/sbox-pack.prev
+  sbox logins [app...]         set the apps' own logins to the master user
   sbox adduser <name>          create an FTP-only user (no shell, no SSH, no sudo)
   sbox deluser <name>          delete an FTP-only user
   sbox passwd <name>           change an FTP-only user's password
@@ -100,6 +101,22 @@ installed one is older (sbox update rclone --help: --version for a pin).
 
 A copy installed from a checkout (install.sh --local) is not updated; refresh
 it from the checkout with: sudo ./install.sh --local
+EOF
+}
+
+usage_logins() {
+  cat <<'EOF'
+Usage: sudo sbox logins [app...] [--dry-run]
+
+Set the login of the installed apps that have one of their own (FileBrowser,
+Jellyfin, Prowlarr, qBittorrent, qui, Sonarr, Syncthing) to the master user
+and the master password, like a fresh install does. Without apps: all of
+them that are installed. Asks for the master password once and checks it
+against the web login.
+
+For a server installed before sbox-pack did this, or after a login was
+changed in the app. qui allows one account: one with another name is left
+as it is. Jellyfin only while its first-start wizard is not done.
 EOF
 }
 
@@ -199,12 +216,72 @@ cmd_install() {
   if ! sbox_dry_run; then
     sbox_notes_begin "sbox install ${apps[*]}"
   fi
+  hold_password_for_logins "${apps[@]}"
   sbox_install_apps "${apps[@]}"
   sbox_finish
   local notes
   if ! sbox_dry_run && notes=$(sbox_notes_file) && [[ -f "${notes}" ]]; then
     log "Notes from this run are also saved in ${notes}."
   fi
+}
+
+# Apps with a login of their own get the master user (sbox_app_login).
+# Ask for the master password once, check it, and hold it for the app
+# scripts of this run; the EXIT trap shreds the held copy.
+hold_password_for_logins() {
+  local -a order=()
+  local app pw=""
+  sbox_dry_run && return 0
+  sbox_capture_lines order sbox_apps_resolve "$@"
+  for app in "${order[@]}"; do
+    if sbox_app_has_login "${app}" && { ! sbox_marker_installed "${app}" || [[ "${SBOX_REINSTALL:-0}" == 1 ]]; }; then
+      sbox_master_password_get pw
+      sbox_hold_password pw
+      pw=""
+      trap 'sbox_shred_password_file || true' EXIT
+      return 0
+    fi
+  done
+}
+
+cmd_logins() {
+  local -a apps=()
+  local app arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -h | --help)
+        usage_logins
+        exit 0
+        ;;
+      --dry-run) export SBOX_DRY_RUN=1 ;;
+      -*) usage_error "unknown option: ${arg}" ;;
+      *)
+        sbox_app_has_login "${arg}" || usage_error "${arg} has no login of its own (apps with one: ${SBOX_LOGIN_APPS})"
+        sbox_marker_installed "${arg}" || die "${arg} is not installed."
+        apps+=("${arg}")
+        ;;
+    esac
+  done
+  sbox_require_root "sbox logins"
+  master_user >/dev/null
+  if ((${#apps[@]} == 0)); then
+    for app in ${SBOX_LOGIN_APPS}; do
+      sbox_marker_installed "${app}" && apps+=("${app}")
+    done
+  fi
+  ((${#apps[@]} > 0)) || die "none of the apps with a login of their own is installed (${SBOX_LOGIN_APPS})."
+  if ! sbox_dry_run; then
+    local pw=""
+    sbox_master_password_get pw
+    sbox_hold_password pw
+    pw=""
+    trap 'sbox_shred_password_file || true' EXIT
+    sbox_notes_begin "sbox logins ${apps[*]}"
+  fi
+  for app in "${apps[@]}"; do
+    sbox_app_login "${app}"
+  done
+  log "Done: ${apps[*]} use the master user ($(master_user)) and the master password."
 }
 
 cmd_remove() {
@@ -528,6 +605,10 @@ main() {
     rollback)
       shift
       cmd_rollback "$@"
+      ;;
+    logins)
+      shift
+      cmd_logins "$@"
       ;;
     wg)
       shift

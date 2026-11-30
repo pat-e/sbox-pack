@@ -124,7 +124,7 @@ sbox update >/tmp/up.out 2>&1 || { tail -n 30 /tmp/up.out; fail "sbox update"; }
 [ -f /opt/sbox-pack/scripts/install/base.sh ] && [ -f /opt/sbox-pack/scripts/lib/common.sh ] || fail "the new tree lacks core or base files"
 [ ! -e /opt/sbox-pack/scripts/install/sonarr.sh ] || fail "the update fetched an app that is not installed"
 [ "$(stat -c '%a %U' /opt/sbox-pack /opt/sbox-pack/scripts/sbox | paste -sd,)" = "755 root,755 root" ] || fail "tree modes"
-grep -q "sbox update ${A} -> ${B}" /home/seed/install_log.txt && grep -q "updated from ${A} to ${B}" /home/seed/install_log.txt || fail "no update notes"
+grep -q "sbox update ${A} -> ${B} (${B})" /home/seed/install_log.txt && grep -q "updated from ${A} to ${B}" /home/seed/install_log.txt || fail "no update notes"
 grep -q 'apt-get full-upgrade' /tmp/up.out || fail "packages were not upgraded"
 ok "sbox update: ${B} checked and installed, ${A} kept as .prev, migration ran, notes written, packages upgraded"
 
