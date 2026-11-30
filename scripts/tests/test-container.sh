@@ -15,7 +15,9 @@
 # no NOPASSWD rule exists; the password works for the account but appears
 # nowhere in the log, /etc/sbox-pack or /opt/sbox-pack; the parked copy under
 # /run is gone; apt trusts the two extra repositories; `sbox list` works for
-# a normal user; a second run only refreshes the scripts.
+# a normal user; a second run only refreshes the scripts. Then a real
+# WireGuard tunnel between two containers (skipped without the host's
+# wireguard module).
 #
 # Only public files (what git would publish) are mounted, read-only.
 # SBOX_TEST_IMAGE overrides the image (default debian:13).
@@ -33,7 +35,7 @@ case "${1:-}" in
   "") ;;
   --full) FULL=1 ;;
   -h | --help)
-    sed -n '2,24p' "${script_path}"
+    sed -n '2,26p' "${script_path}"
     exit 0
     ;;
   *)
@@ -141,7 +143,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,rtorrent,wireguard' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -300,12 +302,18 @@ nft -f "$fw" && nft -f "$fw" || fail "the staged rules do not load (twice)"
 rules=$(nft list chain inet sbox input)
 printf '%s\n' "$rules" | grep -q 'policy drop' || fail "input policy is not drop"
 printf '%s\n' "$rules" | grep -Eq 'tcp dport \{ (21-22|21), 80, 443, 2222, 4196-5696, 40000-40100 \} accept' || fail "ports: $(printf '%s\n' "$rules" | grep dport)"
+printf '%s\n' "$rules" | grep -Eq 'udp dport \{ 4196-5696, 51000 \} accept' || fail "udp ports: $(printf '%s\n' "$rules" | grep 'udp dport')"
+fwd=$(nft list chain inet sbox forward) || fail "no forward chain (wireguard fragment not included)"
+printf '%s\n' "$fwd" | grep -q 'policy drop' || fail "forward policy is not drop"
+printf '%s\n' "$fwd" | grep -q 'iifname "wg1000" oifname "eth0" ip saddr 10.100.0.0/24 accept' || fail "forward: no wg1000 -> eth0 rule"
+nft list chain inet sbox postrouting | grep -q 'ip saddr 10.100.0.0/24 oifname "eth0" masquerade' || fail "no masquerade for the WireGuard subnet"
+grep -q '^# Fragments: wireguard.nft [0-9a-f]\{16\}$' "$fw" || fail "the staged rules do not name the fragment"
 nft list table ip filter >/dev/null || fail "loading our rules removed the Docker stand-in table"
 $(awk -F= '$1 == "ExecStop" && $2 != "" { print $2 }' /src/nftables/nftables.service.d-sbox.conf | sed 's/^-//')
 nft list table ip filter >/dev/null || fail "the unit's ExecStop removed the Docker stand-in table"
 if nft list table inet sbox >/dev/null 2>&1; then fail "ExecStop left our table"; fi
 /opt/sbox-pack/nftables/sbox-nft-apply --show | grep -q 'policy drop' || fail "sbox-nft-apply --show"
-ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH/FTP/rTorrent open, Docker's table survives load and stop"
+ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SSH/FTP/rTorrent/WireGuard open, WireGuard forward (drop policy) and NAT, Docker's table survives load and stop"
 
 # fail2ban app: config test, our jails on, filters against their sample logs.
 [ -f /var/lib/sbox-pack/installed/fail2ban ] || fail "fail2ban is not marked installed"
@@ -538,6 +546,34 @@ grep -q 'copied from the old server' /home/seed/.rtorrent.rc.sbox-old-* || fail 
 rm -f /home/seed/.rtorrent.rc.sbox-old-*
 ok "~/.rtorrent.rc: the first install sets an existing one aside; later a 0.15-era one and one without the socket are replaced, a working one is kept"
 
+# wireguard app: keys, config, peers. No systemd here, so wg1000 stays down
+# (a real tunnel is tested at the end of this file).
+[ -f /var/lib/sbox-pack/installed/wireguard ] || fail "wireguard is not marked installed"
+[ "$(stat -c '%a %U' /etc/wireguard /etc/wireguard/wg1000.conf /etc/wireguard/wg1000.key /etc/sbox-pack/wireguard /etc/sbox-pack/wireguard/seed.conf /etc/sbox-pack/wireguard/seed.vpn-client.env | sort -u | paste -sd,)" = "600 root,700 root" ] || fail "WireGuard file modes: $(stat -c '%a %U %n' /etc/wireguard/* /etc/sbox-pack/wireguard/*)"
+wgc=/etc/wireguard/wg1000.conf
+grep -qx 'SaveConfig = false' "$wgc" && grep -qx 'Address = 10.100.0.1/24' "$wgc" && grep -qx 'ListenPort = 51000' "$wgc" || fail "wg1000.conf: $(grep -v -e PrivateKey -e PresharedKey "$wgc")"
+if grep -Eq '^(PostUp|PostDown|PreUp|PreDown)' "$wgc"; then fail "wg1000.conf has hooks"; fi
+grep -qx 'AllowedIPs = 10.100.0.2/32' "$wgc" || fail "the first peer is not 10.100.0.2"
+wg-quick strip wg1000 >/dev/null || fail "wg-quick cannot parse wg1000.conf"
+grep -qx 'Endpoint = 198.51.100.7:51000' /etc/sbox-pack/wireguard/seed.conf || fail "client endpoint"
+grep -qx 'WIREGUARD_ENDPOINT_IP=198.51.100.7' /etc/sbox-pack/wireguard/seed.vpn-client.env || fail "VPN client env endpoint"
+[ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = 1 ] || grep -qx 'net.ipv4.ip_forward = 1' /etc/sysctl.d/90-sbox-forward.conf || fail "no forwarding sysctl"
+for secret in /etc/wireguard/wg1000.key /etc/sbox-pack/wireguard/peers/seed.psk; do
+  key=$(cat "$secret")
+  if grep -rqF -- "$key" /tmp/out /tmp/err /var/log/sbox-pack /etc/sbox-pack/sbox.conf; then fail "key material from $secret in the output or logs"; fi
+done
+grep -q 'private key' /etc/sbox-pack/wireguard/seed.vpn-client.env || fail "VPN client env has no warning comment"
+sbox wg peer add phone --dns 9.9.9.9 >/tmp/wg1 2>&1 || { cat /tmp/wg1; fail "sbox wg peer add"; }
+grep -qx 'AllowedIPs = 10.100.0.3/32' "$wgc" || fail "the second peer is not 10.100.0.3"
+if grep -qF -- "$(grep '^PrivateKey' /etc/sbox-pack/wireguard/phone.conf | cut -d' ' -f3)" /tmp/wg1; then fail "peer add printed the private key"; fi
+sbox wg peer list >/tmp/wg2 2>&1 && grep -q '^phone  *10.100.0.3' /tmp/wg2 || { cat /tmp/wg2; fail "sbox wg peer list"; }
+sbox wg peer show phone | grep -q 'phone.conf' || fail "sbox wg peer show"
+sbox wg peer remove phone >/dev/null 2>&1 && [ ! -e /etc/sbox-pack/wireguard/phone.conf ] || fail "sbox wg peer remove"
+if grep -q 'Name = phone' "$wgc"; then fail "the removed peer is still in wg1000.conf"; fi
+if sbox wg peer add 'Bad Name' >/dev/null 2>&1; then fail "peer add took a bad name"; fi
+sbox wg --status >/tmp/wg3 2>&1 && grep -q 'forward chain loaded' /tmp/wg3 || { cat /tmp/wg3; fail "sbox wg --status"; }
+ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client config + VPN client env, no key in logs, peer add/list/show/remove, --status"
+
 bash /src/install.sh --local </dev/null >/tmp/out2 2>/tmp/err2
 st=$?
 [ "$st" -eq 0 ] && grep -q 'already installed. Refreshing' /tmp/err2 || { cat /tmp/err2; fail "second run: status $st"; }
@@ -550,4 +586,66 @@ if id -nG seed | tr ' ' '\n' | grep -qx docker; then fail "seed is still in grou
 [ ! -e /var/lib/sbox-pack/installed/docker ] || fail "the docker marker is still there"
 [ -f /home/seed/docker/.env ] && [ -f /etc/docker/daemon.json ] || fail "remove without --purge deleted config"
 ok "sbox remove docker: seed out of group docker, config kept"
+
+key=$(sha256sum </etc/wireguard/wg1000.key)
+sbox remove wireguard >/tmp/out4 2>&1 || { cat /tmp/out4; fail "sbox remove wireguard"; }
+[ ! -e /etc/sbox-pack/nftables.d/wireguard.nft ] && [ ! -e /etc/sysctl.d/90-sbox-forward.conf ] || fail "remove left the fragment or the sysctl file"
+grep -q '^# Fragments: none$' /etc/sbox-pack/pending/nftables.conf || fail "the firewall still names the fragment"
+if grep -q '51000' /etc/sbox-pack/pending/nftables.conf; then fail "51000 still open"; fi
+sbox install wireguard >/tmp/out5 2>&1 || { cat /tmp/out5; fail "sbox install wireguard again"; }
+[ "$key" = "$(sha256sum </etc/wireguard/wg1000.key)" ] && grep -q 'Name = seed' /etc/wireguard/wg1000.conf || fail "reinstall did not keep the server key and peer"
+ok "sbox remove wireguard: port, fragment and sysctl gone, keys kept; reinstall brings back the same server"
 INNER
+
+# --- full: a real WireGuard tunnel ------------------------------------------
+# Two containers on their own Docker network: "srv" runs sbox-wg-install.sh
+# setup and loads the rendered firewall (forward policy drop, masquerade);
+# "peer" brings up the first peer's client config by hand (wg-quick would
+# write a sysctl a container may not) and reaches 1.1.1.1 only through the
+# tunnel. Needs the host's wireguard kernel module; skipped without it.
+printf 'WireGuard tunnel between two %s containers\n' "${IMAGE}"
+net="sbox-wg-test-$$"
+share="${work}/share"
+install -d -m 0777 "${share}"
+docker network create "${net}" >/dev/null
+trap 'docker rm -f "${net}-srv" >/dev/null 2>&1 || true; docker network rm "${net}" >/dev/null 2>&1 || true; rm -rf "${work}"' EXIT
+docker run -d --name "${net}-srv" --network "${net}" --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
+  -v "${src}:/src:ro" -v "${share}:/share" "${IMAGE}" bash -c '
+set -u
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null && apt-get install -y -qq wireguard-tools nftables python3 iproute2 >/dev/null || { echo "apt failed" >/share/srv.fail; exit 1; }
+if ! ip link add wgprobe type wireguard 2>/dev/null; then touch /share/skip; exit 0; fi
+ip link del wgprobe
+cp -a /src /opt/sbox-pack && useradd -m seed
+mkdir -p /etc/sbox-pack /var/lib/sbox-pack/installed && printf "SBOX_MASTER=seed\n" >/etc/sbox-pack/sbox.conf
+touch /var/lib/sbox-pack/installed/nftables /var/lib/sbox-pack/installed/wireguard
+SBOX_NONINTERACTIVE=1 bash /opt/sbox-pack/wireguard/sbox-wg-install.sh setup >/share/srv.log 2>&1 || { echo setup >/share/srv.fail; exit 1; }
+. /opt/sbox-pack/scripts/lib/common.sh
+SBOX_ROOT=/opt/sbox-pack sbox_firewall_render /root/nft.conf >/dev/null 2>&1
+nft add table ip filter && nft -f /root/nft.conf || { echo nft >/share/srv.fail; exit 1; }
+wg-quick up wg1000 >>/share/srv.log 2>&1 || { echo wg-quick >/share/srv.fail; exit 1; }
+install -m 0644 /etc/sbox-pack/wireguard/seed.conf /share/client.conf
+touch /share/ready
+for i in $(seq 90); do [ -f /share/done ] && break; sleep 1; done
+nft list chain inet sbox forward | grep -q "policy drop" || echo "forward policy" >/share/srv.fail
+' >/dev/null
+docker run --rm --network "${net}" --cap-add NET_ADMIN -v "${share}:/share" "${IMAGE}" bash -c '
+set -u
+fail() { printf "FAIL: %s\n" "$*"; touch /share/done; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null && apt-get install -y -qq wireguard-tools iproute2 iputils-ping >/dev/null || fail "apt in the peer"
+for i in $(seq 180); do [ -f /share/ready ] || [ -f /share/skip ] || [ -f /share/srv.fail ] && break; sleep 1; done
+[ ! -f /share/skip ] || { printf "skip: no wireguard kernel module on this host\n"; exit 0; }
+[ ! -f /share/srv.fail ] || fail "server: $(cat /share/srv.fail)"
+[ -f /share/ready ] || fail "the server did not come up"
+grep -v "^DNS" /share/client.conf >/etc/wireguard/wgc.conf && chmod 600 /etc/wireguard/wgc.conf
+addr=$(awk -F" = " "\$1 == \"Address\" { print \$2 }" /etc/wireguard/wgc.conf)
+ip link add wgc type wireguard && wg setconf wgc <(wg-quick strip wgc) && ip addr add "$addr" dev wgc && ip link set wgc up || fail "peer interface"
+ip route add 1.1.1.1/32 dev wgc
+ping -c 3 -W 3 1.1.1.1 >/dev/null || fail "no ping to 1.1.1.1 through the exit"
+wg show wgc latest-handshakes | awk "{ exit !(\$2 > 0) }" || fail "no handshake"
+touch /share/done
+printf "ok: WireGuard: the first peer reaches the internet through wg1000, forward chain (policy drop) and masquerade\n"
+'
+sleep 2
+[[ ! -f "${share}/srv.fail" ]] || { printf 'FAIL: server: %s\n' "$(cat "${share}/srv.fail")" >&2; exit 1; }
