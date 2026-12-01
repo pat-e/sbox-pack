@@ -82,3 +82,22 @@ container = "sabnzbd"
 label = "Sonarr"
 path = "/sonarr/"
 container = "sonarr"
+
+# Container buttons (Containers page): one entry per installed Docker app
+# (sbox_dash_containers in common.sh). /etc/sudoers.d/sbox-dash allows exactly
+# "systemctl start sbox-container@<action>-<name>.service" for these.
+[[containers]]
+name = "sonarr"
+actions = ["start", "stop", "restart"]
+
+[[containers]]
+name = "prowlarr"
+actions = ["start", "stop", "restart"]
+
+[[containers]]
+name = "sabnzbd"
+actions = ["start", "stop", "restart"]
+
+[[containers]]
+name = "rtorrent"
+actions = ["start", "stop", "restart"]

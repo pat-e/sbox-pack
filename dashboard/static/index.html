@@ -25,7 +25,7 @@ header .meta { color: var(--muted); font-size: 13px; }
 header .status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .layout { display: flex; align-items: flex-start; }
 .layout > main { flex: 1; min-width: 0; }
-main { display: grid; gap: 14px; padding: 14px 16px 32px; max-width: 1400px; margin: 0 auto;
+main { display: grid; gap: 14px; padding: 14px 16px 32px;
        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
 [hidden] { display: none !important; }
 /* The sidebar, like Swizzin's: the dashboard's pages, then the "Apps" menu.
@@ -357,14 +357,32 @@ function renderAlerts(o) {
   fill($("alerts"), o.alerts.length ? o.alerts.map(alertRow) : el("span", { class: "muted", text: "no alerts" }));
   document.title = (open ? `(${open}) ` : "") + "sbox dashboard";
 }
+// Container buttons: only for containers on the server's whitelist (the
+// installed Docker apps). The server runs sbox-container through sudo, which
+// does "docker compose start|stop|restart <app>"; the page never talks to
+// Docker. Stop and restart ask first: the app is gone for that moment.
+async function containerAct(name, action, btn) {
+  if ((action === "stop" || action === "restart") && !confirm(`${action} the container ${name}?`)) return;
+  const row = btn.closest("td"); for (const b of row.querySelectorAll("button")) b.disabled = true;
+  toast(`${action} ${name}: working…`);
+  try { await post("api/container", { container: name, action }); toast(`${action} ${name}: done`); }
+  catch (e) { toast(`${action} ${name}: ${e.message}`); }
+  finally { await overview(); }
+}
 function renderDocker(o) {
-  const d = o.docker;
+  const d = o.docker, allowed = o.container_actions || {};
   $("dockerage").textContent = d.age == null ? "" : `(${ago(d.age)})`;
   if (!d.available && !d.containers.length) { fill($("docker"), el("tr", {}, el("td", { class: "muted", text: "Docker is not installed" }))); return; }
+  const buttons = (c) => {
+    const may = allowed[c.name] || [], running = c.state === "running" || c.state === "restarting";
+    const want = running ? ["restart", "stop"] : ["start"];
+    return want.filter((a) => may.includes(a)).map((a) => { const b = el("button", { text: a });
+      b.addEventListener("click", () => containerAct(c.name, a, b)); return b; });
+  };
   fill($("docker"), d.stale ? el("caption", {}, pill("stale: sbox-docker-status.timer is not updating", "stale")) : null,
-    el("tr", {}, el("th", { text: "Name" }), el("th", { text: "State" }), el("th", { text: "Status" }), el("th", { text: "Image" })),
+    el("tr", {}, el("th", { text: "Name" }), el("th", { text: "State" }), el("th", { text: "Status" }), el("th", { text: "Image" }), el("th", { text: "" })),
     d.containers.map((c) => el("tr", {}, el("td", { text: c.name }), el("td", {}, pill(c.state)), el("td", { text: c.status }),
-      el("td", { class: "muted", text: c.image }))));
+      el("td", { class: "muted", text: c.image }), el("td", { class: "acts" }, d.stale ? null : buttons(c)))));
 }
 function renderCerts(o) {
   const out = o.certs.map((c) => el("div", {}, el("b", { text: c.host }), " ",

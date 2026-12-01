@@ -667,6 +667,9 @@ ok "openspeedtest: pinned tree, public page (no-store, HSTS, relative assets), 3
 sd=/etc/sudoers.d/sbox-dash
 [ "$(stat -c '%a %U' $sd)" = "440 root" ] && visudo -cf $sd >/dev/null || fail "sudoers rule"
 if grep -q '\*' $sd; then fail "wildcard in the sudoers rule"; fi
+# Container buttons: the unit is there; no Docker app installed here, so no line for one.
+[ -f '/etc/systemd/system/sbox-container@.service' ] || fail "sbox-container@.service is not installed"
+if grep -q 'sbox-container@' $sd; then fail "sudoers has container lines without a Docker app"; fi
 for line in "reload nginx.service" "restart nginx.service" "enable --now vsftpd.service" \
   "stop wg-quick@wg1000.service" "restart fail2ban.service" "restart vnstat.service"; do
   grep -q "/usr/bin/systemctl $line" $sd || fail "sudoers lacks: $line"

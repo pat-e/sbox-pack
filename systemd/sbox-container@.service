@@ -1,0 +1,20 @@
+# /etc/systemd/system/sbox-container@.service, installed by sbox-pack's
+# dashboard app (sbox_dash_refresh). One run = one container button of the
+# dashboard: the instance is "<action>-<app>", e.g. sbox-container@restart-sonarr,
+# and /opt/sbox-pack/scripts/sbox-container checks both again before it runs
+# "docker compose <action> <app>" as the master user in ~/docker.
+#
+# Why a unit: the dashboard (sboxdash) may only run the exact lines in
+# /etc/sudoers.d/sbox-dash, here "systemctl start sbox-container@<action>-<app>.service"
+# for each installed Docker app. The job then runs outside the dashboard's own
+# sandbox (ProtectHome= would hide ~/docker), and the dashboard never gets
+# the Docker socket, which would be root access.
+[Unit]
+Description=sbox-pack: %i (container button of the dashboard)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/sbox-pack/scripts/sbox-container --instance %i
+# A stop waits up to 10 s per container, a restart twice that; leave room.
+TimeoutStartSec=150

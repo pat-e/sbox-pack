@@ -14,15 +14,18 @@ How it runs (installed by the dashboard app):
     (sbox-health.timer: RAID, SMART, disks, certificates, WireGuard, fail2ban),
     /run/sbox-pack/docker-status.json (sbox-docker-status.timer; the dashboard
     never touches the Docker socket) and /var/lib/sbox-pack/alerts.json.
-  - Service buttons run `sudo -n /usr/bin/systemctl <action> <unit>` and
-    nothing else. /etc/sudoers.d/sbox-dash allows exactly those command lines
+  - Service buttons run `sudo -n /usr/bin/systemctl <action> <unit>`, and
+    container buttons `sudo -n /usr/bin/systemctl start
+    sbox-container@<action>-<app>.service` (a root oneshot that runs
+    `docker compose start|stop|restart <app>` as the master user; the
+    dashboard itself never gets the Docker socket). Nothing else. /etc/sudoers.d/sbox-dash allows exactly those command lines
     (no wildcards), and this program checks every request against the same
     whitelist (config.toml) before it calls sudo.
   - Acknowledging an alert only hides it here: the acks are kept in the
     dashboard's own file (/var/lib/sbox-dash/acks.json), so no root write is
     needed.
 
-Requests: GET only, except the two actions, which need POST with a JSON
+Requests: GET only, except the three actions, which need POST with a JSON
 body, the header X-Sbox-Dash: 1, and an Origin of https://<an allowed host>
 equal to the request's Host. Every answer has Cache-Control: no-store and a
 Content-Security-Policy that allows only the page's own inline script and
@@ -66,6 +69,10 @@ ACTION_ARGS: dict[str, tuple[str, ...]] = {
     "disable": ("disable", "--now"),
 }
 SYSTEMCTL = "/usr/bin/systemctl"
+# Container buttons: what the page may ask for. Each runs the root oneshot
+# sbox-container@<action>-<app>.service (docker compose <action> <app> as the
+# master user, scripts/sbox-container).
+CONTAINER_ACTIONS = ("start", "stop", "restart")
 UNIT_RE = re.compile(r"^[A-Za-z0-9@._-]{1,128}\.(service|timer)$")
 # An app link is a same-site path ("/sonarr/"), never a URL: no scheme, no
 # "//host", nothing the page would have to escape.
@@ -278,6 +285,20 @@ def validate_action(body: Any, whitelist: Mapping[str, list[str]]) -> tuple[str,
     return unit, action
 
 
+def validate_container_action(body: Any, allowed: Mapping[str, list[str]]) -> tuple[str, str] | str:
+    """{container, action} against the container whitelist: (container, action), or an error message."""
+    if not isinstance(body, dict) or set(body) != {"container", "action"}:
+        return "the body must be exactly {\"container\": ..., \"action\": ...}"
+    name, action = body.get("container"), body.get("action")
+    if not isinstance(name, str) or not isinstance(action, str):
+        return "container and action must be strings"
+    if name not in allowed:
+        return "container is not on the whitelist"
+    if action not in allowed[name] or action not in CONTAINER_ACTIONS:
+        return "action is not allowed for this container"
+    return name, action
+
+
 def visible_alerts(store: Mapping[str, Any] | None, acks: Mapping[str, str]) -> list[dict[str, Any]]:
     """Open alerts first (critical, warning, info), then acknowledged ones; resolved ones are left out."""
     order = {"critical": 0, "warning": 1, "info": 2}
@@ -332,6 +353,18 @@ class Adapter:
             out[name] = props
         return out
 
+    def addresses(self) -> list[str]:
+        """This machine's global IP addresses (`ip -j addr`), so the page also
+        works when it is opened by IP. Read again every minute (DHCP)."""
+        try:
+            res = subprocess.run(["ip", "-j", "addr", "show", "scope", "global"], capture_output=True, text=True,
+                                 timeout=5, check=False)
+            data = json.loads(res.stdout or "[]")
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return []
+        return [str(a["local"]) for iface in data if isinstance(iface, dict)
+                for a in iface.get("addr_info", []) if isinstance(a, dict) and a.get("local")]
+
     def timers(self) -> list[dict[str, Any]]:
         try:
             res = subprocess.run([SYSTEMCTL, "list-timers", "--all", "--output=json", "--no-pager"],
@@ -356,6 +389,14 @@ class Adapter:
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, str(exc)
         return res.returncode == 0, (res.stderr or res.stdout).strip()[:500]
+
+    def run_container(self, name: str, action: str) -> tuple[bool, str]:
+        cmd = ["sudo", "-n", SYSTEMCTL, "start", f"sbox-container@{action}-{name}.service"]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, str(exc)
+        return res.returncode == 0, (res.stderr or res.stdout).strip()[-500:]
 
     def load_acks(self) -> dict[str, str]:
         data = self.read_json(self.acks)
@@ -382,6 +423,7 @@ class SampleAdapter(Adapter):
         self.acks_mem: dict[str, str] = {}
         self.unit_state: dict[str, dict[str, str]] = self.read_json(base / "units.json") or {}
         self.actions: list[tuple[str, str]] = []
+        self.container_state: dict[str, str] = {}
         self._fake = [0, 0]
 
     def net_counters(self, iface: str) -> tuple[int, int]:
@@ -395,7 +437,12 @@ class SampleAdapter(Adapter):
         data = super().read_json(path)
         if path == self.docker_status and isinstance(data, dict):
             data = dict(data, generated_ts=time.time() - 20)
+            data["containers"] = [dict(c, state=self.container_state.get(c.get("name"), c.get("state")))
+                                  for c in data.get("containers", [])]
         return data
+
+    def addresses(self) -> list[str]:
+        return ["192.0.2.10", "2001:db8::10"]
 
     def units(self, names: list[str]) -> dict[str, dict[str, str]]:
         return {n: dict(self.unit_state.get(n, {"ActiveState": "inactive", "SubState": "dead",
@@ -419,6 +466,11 @@ class SampleAdapter(Adapter):
             state["UnitFileState"] = "enabled" if action == "enable" else "disabled"
         return True, "sample mode: nothing was run"
 
+    def run_container(self, name: str, action: str) -> tuple[bool, str]:
+        self.actions.append((name, action))
+        self.container_state[name] = "exited" if action == "stop" else "running"
+        return True, "sample mode: nothing was run"
+
     def load_acks(self) -> dict[str, str]:
         return dict(self.acks_mem)
 
@@ -437,6 +489,7 @@ class Dashboard:
         server = config.get("server", {})
         self.base_path = "/" + str(server.get("base_path", "/panel")).strip("/")
         self.allowed_hosts = [str(h) for h in server.get("allowed_hosts", [])]
+        self.addr_cache: tuple[float, list[str]] | None = None
         self.whitelist: dict[str, list[str]] = {}
         self.labels: dict[str, str] = {}
         for unit in config.get("units", []):
@@ -446,6 +499,12 @@ class Dashboard:
                 self.whitelist[name] = actions
                 self.labels[name] = str(unit.get("label", name))
         self.links = parse_links(config.get("links", []))
+        self.containers: dict[str, list[str]] = {}
+        for item in config.get("containers", []):
+            name = str(item.get("name", "")) if isinstance(item, dict) else ""
+            actions = [str(x) for x in item.get("actions", [])] if isinstance(item, dict) else []
+            if CONTAINER_RE.match(name) and actions and all(x in CONTAINER_ACTIONS for x in actions):
+                self.containers[name] = actions
         self.timer_names = [str(t) for t in config.get("timers", {}).get("names", [])]
         self.iface = str(config.get("network", {}).get("interface", "")) or None
         self.page, self.csp = build_page(page)
@@ -458,6 +517,17 @@ class Dashboard:
         self.net_prev: tuple[float, int, int] | None = None
         self.net_rate: dict[str, Any] = {"rx": 0.0, "tx": 0.0}
         self.vn_cache: tuple[float, dict[str, Any], float] | None = None  # (when, result, ttl)
+
+    def post_hosts(self) -> list[str]:
+        """Host names a POST may name: the configured ones, plus this
+        machine's own IP addresses (the page opened as https://<ip>/panel/).
+        Another site's name stays refused, also one that resolves to this
+        machine (DNS rebinding): its Host and Origin carry that name."""
+        now = time.monotonic()
+        if self.addr_cache is None or now - self.addr_cache[0] > 60:
+            addrs = [f"[{a}]" if ":" in a else a for a in self.adapter.addresses()]
+            self.addr_cache = (now, addrs)
+        return self.allowed_hosts + self.addr_cache[1]
 
     def interface(self) -> str | None:
         if self.iface:
@@ -545,6 +615,7 @@ class Dashboard:
             "docker": docker_view(a.read_json(a.docker_status), time.time()),
             "timers": timers,
             "links": self.links,
+            "container_actions": self.containers,
         }
 
     def network(self) -> dict[str, Any]:
@@ -570,6 +641,11 @@ class Dashboard:
     def action(self, unit: str, action: str, user: str) -> tuple[bool, str]:
         ok, out = self.adapter.run_action(unit, action)
         print(f"sbox-dash: {user or '-'} {action} {unit}: {'ok' if ok else 'failed'} {out}", file=sys.stderr, flush=True)
+        return ok, out
+
+    def container_action(self, name: str, action: str, user: str) -> tuple[bool, str]:
+        ok, out = self.adapter.run_container(name, action)
+        print(f"sbox-dash: {user or '-'} {action} container {name}: {'ok' if ok else 'failed'} {out}", file=sys.stderr, flush=True)
         return ok, out
 
     def ack(self, alert_id: str) -> bool:
@@ -656,10 +732,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 (stdlib name)
         sub = self.route()
-        if sub not in ("/api/action", "/api/ack"):
+        if sub not in ("/api/action", "/api/ack", "/api/container"):
             self.send_json(404, {"error": "not found"})
             return
-        err = check_post_headers(self.headers, self.dash.allowed_hosts, self.dash.origin_schemes)
+        err = check_post_headers(self.headers, self.dash.post_hosts(), self.dash.origin_schemes)
         if err:
             self.send_json(403, {"error": err})
             return
@@ -682,6 +758,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             ok = self.dash.ack(body["id"])
             self.send_json(200 if ok else 404, {"ok": ok})
+            return
+        if sub == "/api/container":
+            picked = validate_container_action(body, self.dash.containers)
+            if isinstance(picked, str):
+                self.send_json(403, {"error": picked})
+                return
+            ok, out = self.dash.container_action(*picked, user=user)
+            self.send_json(200 if ok else 502, {"ok": ok, "output": out})
             return
         checked = validate_action(body, self.dash.whitelist)
         if isinstance(checked, str):

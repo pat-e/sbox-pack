@@ -38,7 +38,8 @@ if [[ -f /etc/nginx/apps/panel.conf ]]; then
 fi
 if ((purge)); then
   sbox_run rm -f -- /etc/systemd/system/sbox-dash.service /etc/systemd/system/sbox-docker-status.service \
-    /etc/systemd/system/sbox-docker-status.timer /run/sbox-pack/docker-status.json
+    /etc/systemd/system/sbox-docker-status.timer /etc/systemd/system/sbox-container@.service \
+    /run/sbox-pack/docker-status.json
   sbox_run rm -rf -- /etc/sbox-dash /var/lib/sbox-dash
   sbox_systemctl daemon-reload
   if getent passwd sboxdash >/dev/null; then

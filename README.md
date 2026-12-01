@@ -132,7 +132,13 @@ follows later releases.
 
 ## Dashboard
 
-`https://<your host>/panel/` (your web login) shows load, RAM, IOWait, disks, RAID and SMART, certificates and timers, alerts (acknowledge them there), containers, WireGuard peers, fail2ban bans and network traffic (live, plus vnStat's hours, days and months). Its service buttons start, stop, restart, enable or disable the bare services of installed apps (nginx only reload/restart); containers are managed with `sbox` and `docker compose`.
+`https://<your host>/panel/` (your web login) has three pages:
+
+- **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services; system, disks and RAM; network traffic (live, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
+- **Containers**: every container with its state, status and image, and buttons to start, stop or restart an installed app (`docker compose start|stop|restart <app>`; a newly pulled image is only put in place by `sudo sbox update`, which saves the app first).
+- **Health**: alerts (acknowledge them there), failed units, RAID and SMART, certificates and timers, fail2ban bans and WireGuard peers. Blocks with nothing to show, such as RAID and SMART on a VM, are left out.
+
+The service buttons start, stop, restart, enable or disable the bare services of installed apps (nginx only reload/restart).
 
 It runs as the system user `sboxdash` on 127.0.0.1:8333. The buttons use sudo, limited by `/etc/sudoers.d/sbox-dash` to the exact `systemctl` command lines for the installed apps (generated after every install/remove, no wildcards). It never gets the Docker socket: a root timer writes the container list to a file it reads. Try it locally with fake data:
 
@@ -150,7 +156,7 @@ Edit them freely. sbox-pack remembers what it installed (`/var/lib/sbox-pack/fil
 
 ## Security notes
 
-- The master user's `sudo` always asks for a password. sbox-pack's only NOPASSWD rule is a fixed, wildcard-free whitelist that lets the dashboard start/stop specific services.
+- The master user's `sudo` always asks for a password. sbox-pack's only NOPASSWD rule is a fixed, wildcard-free whitelist that lets the dashboard start/stop specific services and the containers of installed apps. The dashboard never gets access to Docker itself (that would be root access): a container button starts a root job, `sbox-container@<action>-<app>.service`, which checks the request again.
 - FTP-only users get the shell `/usr/sbin/nologin`, are chrooted to their home, can't log in over SSH (`AllowUsers` / `DenyGroups`) and have no sudo.
 - SSH: root login is disabled, and only the master user is allowed.
 - Container ports bind to `127.0.0.1`. The only public ports are explicit P2P/sync exceptions.
