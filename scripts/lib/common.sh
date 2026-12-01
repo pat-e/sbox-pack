@@ -1955,12 +1955,10 @@ sbox_qbt_save_path() {
 }
 
 # Syncthing as sbox-pack sets it up (applogin.py syncthing-setup): no GUI
-# login of its own (single sign-on). With "first" (install/syncthing.sh, only
-# when it created Syncthing's config): also insecureAdminAccess (no "GUI has
-# no password" warning: nginx's login sits in front) and new folders under
-# ~/sync as a full path (Syncthing's "~" is /config in the container). Those
-# two are a starting point only; nothing sets them again later (maintainer's
-# wish 2026-12-01), so the user's own changes stay. Syncthing rewrites
+# login of its own (single sign-on). With "first" (sbox_syncthing_initial,
+# once per marker file): also insecureAdminAccess (no "GUI has no password"
+# warning: nginx's login sits in front) and new folders under ~/sync as a
+# full path (Syncthing's "~" is /config in the container). Syncthing rewrites
 # config.xml itself, so it is stopped first, and only when a change is due.
 sbox_syncthing_setup() {
   local first=${1:-} conf home
@@ -1980,6 +1978,40 @@ sbox_syncthing_setup() {
   sbox_compose stop syncthing
   _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}"
   sbox_compose start syncthing
+}
+
+# Syncthing's initial settings (sbox_syncthing_setup first), once per marker:
+# ~/docker/syncthing/adjusted.txt says they were set. While it exists nothing
+# sets them again, so the user's own changes stay; deleting it resets them on
+# the next `sudo sbox update` (or `sudo sbox update syncthing`), maintainer's
+# design 2026-12-01. Run by install/syncthing.sh and update/syncthing.sh.
+sbox_syncthing_initial() {
+  local marker home
+  marker="$(sbox_docker_dir)/syncthing/adjusted.txt"
+  home=$(sbox_master_home)
+  if [[ -e "${marker}" ]]; then
+    log "Syncthing's initial settings were set before (${marker} exists); kept."
+    return 0
+  fi
+  if sbox_dry_run; then
+    log "Would set Syncthing's initial settings (new folders under ${home}/sync, no \"no password\" warning) and write ${marker}."
+    return 0
+  fi
+  sbox_syncthing_setup first
+  # shellcheck disable=SC2016 # $1 is expanded by the inner sh, not here
+  runuser -u "$(master_user)" -- sh -c 'umask 022; cat >"$1"' sh "${marker}" <<EOF
+sbox-pack set Syncthing's initial settings on $(date -u +%Y-%m-%d):
+  - new folders start in ${home}/sync
+    (Actions > Settings > Defaults; Syncthing's "~" is /config in the container)
+  - no warning that the GUI has no password (insecureAdminAccess: nginx's
+    web login is in front of Syncthing)
+
+While this file exists, sbox-pack does not set them again, so your own
+changes stay. To get the initial settings back: delete this file, then run
+  sudo sbox update syncthing
+(or wait for the next "sudo sbox update").
+EOF
+  sbox_note "Syncthing: initial settings set (new folders under ${home}/sync); delete ~/docker/syncthing/adjusted.txt to get them back later."
 }
 
 # The Docker gateway of the Compose network: nginx's requests to a container
