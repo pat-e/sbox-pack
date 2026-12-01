@@ -129,6 +129,16 @@ docker start syncthing >/dev/null
 sbox logins >/tmp/logins.out 2>&1 || { tail -n 30 /tmp/logins.out; fail "sbox logins"; }
 grep -q '<insecureAdminAccess>false</insecureAdminAccess>' "${st}" || fail "sbox logins changed the user's insecureAdminAccess"
 grep -q 'path="/home/seed/mine"' "${st}" || fail "sbox logins changed the user's default folder path"
+# sbox update's hook keeps them while adjusted.txt exists; without it, it
+# sets the initial settings again (the reset) and writes the file back.
+grep -q 'delete this file' /home/seed/docker/syncthing/adjusted.txt || fail "no adjusted.txt after the first setup"
+[ "$(stat -c %U /home/seed/docker/syncthing/adjusted.txt)" = seed ] || fail "adjusted.txt is not seed's"
+sbox update syncthing >/tmp/sthook.out 2>&1 || { tail -n 20 /tmp/sthook.out; fail "sbox update syncthing"; }
+grep -q '<insecureAdminAccess>false</insecureAdminAccess>' "${st}" && grep -q 'path="/home/seed/mine"' "${st}" || fail "the update hook changed the user's Syncthing settings"
+rm /home/seed/docker/syncthing/adjusted.txt
+sbox update syncthing >/tmp/sthook.out 2>&1 || { tail -n 20 /tmp/sthook.out; fail "sbox update syncthing (reset)"; }
+grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" && grep -q 'path="/home/seed/sync"' "${st}" || fail "deleting adjusted.txt did not reset Syncthing's settings"
+[ -f /home/seed/docker/syncthing/adjusted.txt ] || fail "adjusted.txt not written again after the reset"
 grep -q 'Done: filebrowser prowlarr qbittorrent qui sonarr syncthing\.' /tmp/logins.out || { tail -n 5 /tmp/logins.out; fail "sbox logins summary"; }
 wait_apps
 check_access
@@ -143,7 +153,7 @@ docker start filebrowser >/dev/null
 bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null >/tmp/mig6.out 2>&1 || { tail -n 20 /tmp/mig6.out; fail "migration 0006"; }
 wait_apps
 check_access
-ok "sbox logins: refuses a wrong master password, re-applies on all six (Syncthing's own settings kept); migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
+ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt); migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
 # Docker update, one app at a time: only an app with a new image is stopped,
 # saved as ~/backup/docker/<app>-before-update.7z and started on the new
 # image; the others keep running. Sonarr gets a "new image" by retagging.

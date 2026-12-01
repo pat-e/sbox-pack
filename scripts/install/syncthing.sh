@@ -8,10 +8,10 @@
 #   - the container: GUI on 127.0.0.1:8384, sync on 22000 tcp/udp (public,
 #     published by Docker; docs/apps/ports.md); the master's home at the same path
 #   - nginx: /syncthing/ (basic auth)
-#   - Syncthing's settings (sbox_syncthing_setup): no second login; on the
-#     first setup only (no config.xml yet, e.g. not --import'ed) also no
-#     "no password" warning and new folders under ~/sync as a full path
-#     ("~" is /config in the container). Later changes are the user's.
+#   - no second login (single sign-on), and once (sbox_syncthing_initial,
+#     marker ~/docker/syncthing/adjusted.txt): new folders under ~/sync as a
+#     full path ("~" is /config in the container), no "no password" warning.
+#     Later changes are the user's; deleting the marker resets them.
 #
 # Usage: syncthing.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -36,13 +36,8 @@ esac
 sbox_require_root "the syncthing app"
 home=$(sbox_master_home)
 log "syncthing app: Syncthing in ~/docker."
-first=0
-[[ -e "$(sbox_docker_dir)/syncthing/config.xml" ]] || first=1
 sbox_docker_app_install syncthing \
   "${home}/sync"
-if ((first)); then
-  sbox_syncthing_setup first
-  sbox_note "Syncthing: new folders start under ${home}/sync (Settings > Defaults)."
-fi
+sbox_syncthing_initial
 sbox_app_login syncthing fresh
 sbox_note "syncthing app done: https://$(sbox_web_host)/syncthing/"
