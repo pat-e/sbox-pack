@@ -113,6 +113,27 @@ class SecurityTest(unittest.TestCase):
                      ["vsftpd.service", "start"]):
             self.assertIsInstance(dash.validate_action(body, self.WL), str, body)
 
+    def test_container_whitelist(self) -> None:
+        cw = {"sonarr": ["start", "stop", "restart"], "prowlarr": ["restart"]}
+        self.assertEqual(dash.validate_container_action({"container": "sonarr", "action": "stop"}, cw), ("sonarr", "stop"))
+        for body in ({"container": "docker", "action": "stop"},         # not listed
+                     {"container": "prowlarr", "action": "stop"},       # action not allowed for it
+                     {"container": "sonarr", "action": "kill"},         # never a container action
+                     {"container": "sonarr", "action": "stop", "x": 1},
+                     {"container": "sonarr; rm -rf /", "action": "stop"},
+                     {"container": "Sonarr", "action": "stop"},
+                     {"unit": "sonarr", "action": "stop"},
+                     ["sonarr", "stop"]):
+            self.assertIsInstance(dash.validate_container_action(body, cw), str, body)
+        self.assertIsInstance(dash.validate_container_action({"container": "x", "action": "kill"}, {"x": ["kill"]}), str)
+
+    def test_container_config(self) -> None:
+        config = dash.load_config(DASH / "config.example.toml")
+        config["containers"] = [*config["containers"], {"name": "bad name", "actions": ["stop"]},
+                                {"name": "evil", "actions": ["kill"]}]
+        d = dash.Dashboard(config, dash.SampleAdapter(SAMPLE, config.get("paths", {})), (DASH / "static" / "index.html").read_text())
+        self.assertEqual(sorted(d.containers), ["prowlarr", "rtorrent", "sabnzbd", "sonarr"])
+
     def test_csrf(self) -> None:
         ok = {"X-Sbox-Dash": "1", "Host": "sbox.example.com", "Origin": "https://sbox.example.com"}
         hosts = ["sbox.example.com"]
@@ -233,6 +254,47 @@ class HttpTest(unittest.TestCase):
         code, _, body = self.req("POST", "/panel/api/action", good, self.post_ok_headers())
         self.assertEqual((code, json.loads(body)["ok"]), (200, True))
         self.assertEqual(self.adapter.actions[before:], [("vsftpd.service", "start")])
+
+    def test_container_action(self) -> None:
+        h = self.post_ok_headers()
+        self.assertEqual(self.req("POST", "/panel/api/container", {"container": "sonarr", "action": "stop"})[0], 403)
+        self.assertEqual(self.req("POST", "/panel/api/container", {"container": "qbittorrent", "action": "stop"}, h)[0], 403)
+        self.assertEqual(self.req("POST", "/panel/api/container", {"unit": "nginx.service", "action": "stop"}, h)[0], 403)
+        before = len(self.adapter.actions)
+        code, _, body = self.req("POST", "/panel/api/container", {"container": "sonarr", "action": "stop"}, h)
+        self.assertEqual((code, json.loads(body)["ok"]), (200, True))
+        self.assertEqual(self.adapter.actions[before:], [("sonarr", "stop")])
+        o = json.loads(self.req("GET", "/panel/api/overview")[2])
+        self.assertEqual([c["state"] for c in o["docker"]["containers"] if c["name"] == "sonarr"], ["exited"])
+        self.assertEqual(o["container_actions"]["sonarr"], ["start", "stop", "restart"])
+        self.req("POST", "/panel/api/container", {"container": "sonarr", "action": "start"}, h)
+
+    def test_container_command(self) -> None:
+        seen: list[list[str]] = []
+
+        class Res:
+            returncode, stdout, stderr = 0, "", ""
+
+        orig = dash.subprocess.run
+        dash.subprocess.run = lambda cmd, **kw: seen.append(cmd) or Res()  # type: ignore[assignment]
+        try:
+            ok, _ = dash.Adapter({}).run_container("sonarr", "restart")
+        finally:
+            dash.subprocess.run = orig  # type: ignore[assignment]
+        self.assertTrue(ok)
+        self.assertEqual(seen, [["sudo", "-n", "/usr/bin/systemctl", "start", "sbox-container@restart-sonarr.service"]])
+
+    def test_post_by_ip(self) -> None:
+        # The page opened as https://<this machine's IP>/panel/: allowed.
+        # Another name (also one that points here) is still refused.
+        hosts = self.dash.post_hosts()
+        self.assertIn("192.0.2.10", hosts)
+        self.assertIn("[2001:db8::10]", hosts)
+        ok = {"X-Sbox-Dash": "1", "Host": "192.0.2.10", "Origin": "https://192.0.2.10"}
+        self.assertIsNone(dash.check_post_headers(ok, hosts))
+        self.assertIsNotNone(dash.check_post_headers(ok | {"Host": "192.0.2.99", "Origin": "https://192.0.2.99"}, hosts))
+        self.assertIsNotNone(dash.check_post_headers(ok | {"Host": "evil.example", "Origin": "https://evil.example"}, hosts))
+        self.assertIsNotNone(dash.check_post_headers(ok | {"Origin": "https://evil.example"}, hosts))
 
     def test_ack(self) -> None:
         h = self.post_ok_headers()

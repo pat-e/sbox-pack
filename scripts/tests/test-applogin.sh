@@ -178,6 +178,41 @@ docker tag "${orig}" lscr.io/linuxserver/sonarr:latest
 upd
 [ "$(docker inspect -f '{{.Image}}' sonarr)" = "${orig}" ] || fail "sonarr is not back on its image"
 ok "Docker update per app: nothing stopped without a new image; only sonarr stopped, saved (one 7z, seed, 0600, tests clean) and started on its new image, prowlarr and qbittorrent kept running"
+
+# The dashboard's container buttons: what sbox-container@<action>-<app>.service
+# runs (no systemd here, so the helper is called the way the unit calls it).
+sc=/opt/sbox-pack/scripts/sbox-container
+st() { docker inspect -f '{{.State.Status}}' "$1"; }
+qid=$(docker inspect -f '{{.Id}}' qbittorrent)
+bash "${sc}" --instance stop-sonarr >/tmp/sc.out 2>&1 || { cat /tmp/sc.out; fail "sbox-container stop-sonarr"; }
+[ "$(st sonarr)" = exited ] && [ "$(st qbittorrent)" = running ] || fail "stop: sonarr $(st sonarr), qbittorrent $(st qbittorrent)"
+grep -q 'docker compose stop sonarr (as seed' /tmp/sc.out || { cat /tmp/sc.out; fail "stop did not run docker compose as seed"; }
+bash "${sc}" --instance start-sonarr >/tmp/sc.out 2>&1 && [ "$(st sonarr)" = running ] || { cat /tmp/sc.out; fail "start-sonarr"; }
+bash "${sc}" --instance restart-qbittorrent >/tmp/sc.out 2>&1 && [ "$(st qbittorrent)" = running ] || { cat /tmp/sc.out; fail "restart-qbittorrent"; }
+[ "$(docker inspect -f '{{.Id}}' qbittorrent)" = "${qid}" ] || fail "restart recreated the qbittorrent container"
+for bad in "--instance kill-sonarr" "--instance stop-docker" "--instance stop-jellyfin" "--instance stop-nginx" \
+  "--instance stop-../x" "--instance stop" "stop sonarr extra"; do
+  # shellcheck disable=SC2086 # the cases are word lists on purpose
+  if bash "${sc}" ${bad} >/tmp/sc.out 2>&1; then fail "sbox-container accepted: ${bad}"; fi
+done
+[ "$(st sonarr)" = running ] && ! docker inspect jellyfin >/dev/null 2>&1 || fail "a refused request changed something"
+exec 8>/run/sbox-pack/update.lock && flock 8
+if bash "${sc}" --instance stop-sonarr >/tmp/sc.out 2>&1; then fail "sbox-container ran during an sbox update"; fi
+grep -q 'an sbox update is running' /tmp/sc.out || { cat /tmp/sc.out; fail "no update-lock message"; }
+exec 8>&-
+# The sudo rule for them, as the dashboard app writes it (exact lines, valid).
+mkdir -p /var/lib/sbox-pack/installed && touch /var/lib/sbox-pack/installed/dashboard
+SBOX_ROOT=/opt/sbox-pack bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_dash_render_sudoers /tmp/sd; sbox_dash_render_config /tmp/dc.toml'
+rm -f /var/lib/sbox-pack/installed/dashboard
+for a in start stop restart; do
+  for app in sonarr prowlarr qbittorrent qui syncthing filebrowser; do
+    grep -q "/usr/bin/systemctl start sbox-container@${a}-${app}.service" /tmp/sd || fail "sudoers lacks ${a}-${app}"
+  done
+done
+if grep -q 'sbox-container@[a-z]*-docker\|\*' /tmp/sd; then fail "sudoers names the docker app or a wildcard"; fi
+if command -v visudo >/dev/null; then visudo -cf /tmp/sd >/dev/null || fail "the sudoers rule does not validate"; fi
+grep -q '^name = "sonarr"' /tmp/dc.toml || fail "dashboard config lacks the sonarr container"
+ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
 printf 'all steps done\n'
 INNER
 out=$(docker run --rm --privileged -v /var/lib/docker -v /var/lib/containerd -v "${src}:/src:ro" "${IMAGE}" bash /src/.test-inner.sh </dev/null 2>&1) || status=$?

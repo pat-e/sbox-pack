@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# sbox-container — start, stop or restart one installed Docker app.
+#
+# The dashboard's container buttons (Containers page) start the unit
+# sbox-container@<action>-<app>.service, which runs this as root:
+# /etc/sudoers.d/sbox-dash allows the dashboard user exactly
+# "systemctl start sbox-container@<action>-<app>.service" for each installed
+# Docker app and action, nothing else, and the dashboard never gets the Docker
+# socket (that would be root access). This checks the request again and runs,
+# as the master user in ~/docker:
+#   docker compose start|stop|restart <app>
+# "start" only starts the existing container. It does not recreate it, so a
+# newly pulled image is never put in place here: that is sbox update's job,
+# which saves the app first. Afterwards the container status file of the
+# dashboard is refreshed (sbox-docker-status.service).
+#
+# Refused while an sbox update runs (the same lock), for an app that is not
+# installed, not a Docker app, or the docker app itself.
+#
+# Usage: sudo sbox-container start|stop|restart <app>
+#        sbox-container --instance <action>-<app>   (from the unit)
+# Exit codes: 0 ok, 1 error, 2 usage.
+
+set -Eeuo pipefail
+
+SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
+export SBOX_ROOT
+# shellcheck source=scripts/lib/common.sh
+source "${SBOX_ROOT}/scripts/lib/common.sh"
+
+case "${1:-}" in
+  -h | --help)
+    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+esac
+if [[ "${1:-}" == --instance && $# -eq 2 ]]; then
+  # <action>-<app>: the action has no "-", so it ends at the first one.
+  [[ "$2" == *-* ]] || usage_error "not an instance <action>-<app>: $2"
+  set -- "${2%%-*}" "${2#*-}"
+fi
+[[ $# -eq 2 ]] || usage_error "usage: sbox-container start|stop|restart <app>"
+action=$1 app=$2
+case " ${SBOX_CONTAINER_ACTIONS} " in
+  *" ${action} "*) ;;
+  *) usage_error "unknown action: ${action} (start, stop or restart)" ;;
+esac
+[[ "${app}" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || usage_error "not an app name: ${app}"
+sbox_require_root "sbox-container"
+sbox_app_known "${app}" || die "unknown app: ${app}"
+[[ "${app}" != docker && "$(sbox_app_field "${app}" type)" == docker ]] || die "${app} is not a Docker app."
+sbox_marker_installed "${app}" || die "${app} is not installed."
+
+# Not while sbox update swaps images (it holds this lock until it is done).
+install -d -m 0755 /run/sbox-pack
+exec 9>/run/sbox-pack/update.lock
+flock -n 9 || die "an sbox update is running; try again when it is done."
+
+sbox_compose "${action}" "${app}"
+if sbox_systemd_running; then
+  systemctl start sbox-docker-status.service >/dev/null 2>&1 || true
+fi
+log "Container ${app}: ${action} done."

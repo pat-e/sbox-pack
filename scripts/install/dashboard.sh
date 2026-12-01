@@ -12,6 +12,9 @@
 #     install/remove run): the service buttons and the exact command lines
 #     sboxdash may run with sudo
 #   - sbox-dash.service (dashboard/sbox_dash.py as sboxdash on 127.0.0.1:8333)
+#   - sbox-container@.service: the container buttons (start, stop, restart of
+#     an installed Docker app), a root oneshot per button press; installed by
+#     sbox_dash_refresh
 #   - nginx: /panel (basic auth)
 # The health data (RAID, SMART, disks, certificates, WireGuard, fail2ban) comes
 # from sbox-health.timer of the base app.
