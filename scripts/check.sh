@@ -166,6 +166,19 @@ if ((${#PYTHON[@]} > 0)); then
   rm -rf "${pycache}"
 fi
 
+# The dashboard page's script: a syntax error there leaves the whole page
+# empty, and no Python test would notice. node only parses it (--check).
+printf 'dashboard page script\n'
+if command -v node >/dev/null 2>&1; then
+  js=$(mktemp --suffix=.js)
+  python3 -c 'import re, sys; print(re.search(r"<script>(.*?)</script>", open(sys.argv[1]).read(), re.S).group(1))' \
+    dashboard/static/index.html >"${js}"
+  node --check "${js}" || { rm -f "${js}"; die "dashboard/static/index.html: the script does not parse"; }
+  rm -f "${js}"
+else
+  printf '  node is not installed; skipped\n'
+fi
+
 # nginx app locations (nginx/apps/*.conf): each states whether it is
 # authenticated, and one behind auth.conf must not use `return`, which runs
 # before auth_basic and would bypass the login (docs/apps/nginx.md). The one

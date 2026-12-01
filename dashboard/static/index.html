@@ -27,25 +27,38 @@ header .status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .layout > main { flex: 1; min-width: 0; }
 main { display: grid; gap: 14px; padding: 14px 16px 32px; max-width: 1400px; margin: 0 auto;
        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
-/* The "Apps" menu: a sidebar like Swizzin's, a tile grid on narrow screens. */
-nav#apps { flex: 0 0 210px; position: sticky; top: 0; padding: 14px 0 14px 16px; }
-nav#apps[hidden] { display: none; }
-nav#apps ul { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line);
+[hidden] { display: none !important; }
+/* The sidebar, like Swizzin's: the dashboard's pages, then the "Apps" menu.
+   On narrow screens the pages become a row of tabs and the apps a tile grid. */
+nav#side { flex: 0 0 210px; position: sticky; top: 0; padding: 14px 0 14px 16px; }
+nav#side h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 4px 6px; }
+nav#side ul { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line);
               border-radius: 8px; overflow: hidden; }
-nav#apps li + li { border-top: 1px solid var(--line); }
-nav#apps a { display: flex; align-items: center; gap: 10px; padding: 8px 12px; color: var(--text); text-decoration: none; }
-nav#apps a:hover, nav#apps a:focus-visible { background: var(--bg); color: var(--accent); }
-nav#apps .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-nav#apps .dot { margin: 0; }
+nav#side li + li { border-top: 1px solid var(--line); }
+nav#side a { display: flex; align-items: center; gap: 10px; padding: 8px 12px; color: var(--text); text-decoration: none; }
+nav#side a:hover, nav#side a:focus-visible { background: var(--bg); color: var(--accent); }
+#pages a[aria-current="page"] { color: var(--accent); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+section h3 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 14px 0 4px; }
+#pages .count { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 10px; font-size: 12px; text-align: center;
+                color: #fff; background: var(--bad); }
+nav#side .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+nav#side .dot { margin: 0; }
 .badge { flex: none; width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center;
          font-weight: 700; font-size: 12px; color: #fff; background: var(--accent); }
 @media (max-width: 800px) {
   .layout { display: block; }
-  nav#apps { position: static; padding: 10px 16px 0; }
-  nav#apps ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px;
+  nav#side { position: static; padding: 10px 16px 0; }
+  nav#side ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px;
                 background: none; border: 0; overflow: visible; }
-  nav#apps li, nav#apps li + li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  nav#side li, nav#side li + li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  #pages { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+  #pages a[aria-current="page"] { box-shadow: inset 0 -3px 0 var(--accent); }
 }
+/* Overview: three columns like Swizzin's panel (glance + services | system,
+   disks, RAM | network); fewer on narrow screens. */
+.col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ramline { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; margin-bottom: 6px; }
+.ramline .label { color: var(--muted); font-size: 12px; }
 section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
 section.wide { grid-column: 1 / -1; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
@@ -57,7 +70,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
 .kv .k { color: var(--muted); }
 .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 8px; }
 .tile { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
 .tile .label { color: var(--muted); font-size: 12px; }
 .bar { height: 8px; background: var(--bar); border-radius: 4px; overflow: hidden; margin-top: 4px; }
@@ -75,49 +88,69 @@ button { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 5px; c
          border: 1px solid var(--line); background: var(--bg); color: var(--text); margin: 1px 2px; }
 button:hover { border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: wait; }
+td.acts { white-space: nowrap; }
+button.boot { min-width: 70px; }
+button.boot.on { color: var(--ok); border-color: var(--ok); }
+button.boot.off { color: var(--muted); }
+#services td { padding: 4px 6px; }
 .alert { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .alert:last-child { border-bottom: 0; }
 .alert .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .alert.acked { opacity: .55; }
-canvas { width: 100%; height: 90px; display: block; }
+canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
 .legend { font-size: 12px; color: var(--muted); }
 .legend b { font-variant-numeric: tabular-nums; color: var(--text); }
 .err { color: var(--bad); font-size: 12px; }
 #toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--card);
          border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; display: none; max-width: 90vw; }
-@media (max-width: 420px) { main { padding: 10px 10px 24px; } section { padding: 10px; } nav#apps { padding: 10px 10px 0; } }
+@media (max-width: 420px) { main { padding: 10px 10px 24px; } section { padding: 10px; } nav#side { padding: 10px 10px 0; } }
 </style>
 </head>
 <body>
 <header>
   <h1>sbox</h1>
   <span class="meta" id="host"></span>
-  <span class="meta" id="uptime"></span>
   <span class="status" id="status">loading…</span>
 </header>
 <div class="layout">
-<nav id="apps" aria-label="Apps" hidden><ul id="applinks"></ul></nav>
+<nav id="side" aria-label="Dashboard">
+  <ul id="pages">
+    <li><a href="#overview" data-page="overview">Overview</a></li>
+    <li><a href="#containers" data-page="containers">Containers</a></li>
+    <li><a href="#health" data-page="health">Health <span class="count" id="alertcount" title="open alerts" hidden></span></a></li>
+  </ul>
+  <div id="apps" hidden><h3>Apps</h3><ul id="applinks"></ul></div>
+</nav>
+<!-- One page, three views: the hash (#containers, #health) picks which
+     blocks show. A block with nothing to show (no RAID or SMART on a VM,
+     WireGuard not installed, no open alert) is left out. -->
 <main>
-  <section class="wide">
-    <h2>At a glance</h2>
-    <div class="tiles" id="glance"></div>
-  </section>
-  <section class="wide">
-    <h2>Network <span class="muted" id="iface"></span></h2>
-    <canvas id="netgraph" width="1200" height="180"></canvas>
-    <div class="legend">down <b id="rx">–</b> &nbsp; up <b id="tx">–</b></div>
-  </section>
-  <section><h2>Alerts</h2><div id="alerts"></div></section>
-  <section><h2>Services</h2><div class="scroll"><table id="services"></table></div></section>
-  <section><h2>System</h2><div class="kv" id="system"></div></section>
-  <section><h2>Disks</h2><div id="disks"></div></section>
-  <section><h2>RAID and SMART</h2><div id="raid"></div></section>
-  <section><h2>Containers <span class="muted" id="dockerage"></span></h2><div class="scroll"><table id="docker"></table></div></section>
-  <section><h2>Traffic</h2><div class="kv" id="traffic"></div></section>
-  <section><h2>Last 10 days / top 5 days</h2><div class="scroll"><table id="days"></table></div></section>
-  <section><h2>Certificates and timers</h2><div id="certs"></div></section>
-  <section><h2>WireGuard</h2><div id="wg"></div></section>
-  <section><h2>fail2ban</h2><div id="f2b"></div></section>
+  <section class="wide" data-page="overview"><h2>Open alerts</h2><div id="openalerts"></div></section>
+  <div class="col" data-page="overview">
+    <section><h2>At a glance</h2><div class="tiles" id="glance"></div></section>
+    <section><h2>Services</h2><div class="scroll"><table id="services"></table></div></section>
+  </div>
+  <div class="col" data-page="overview">
+    <section><h2>System</h2><div class="kv" id="system"></div></section>
+    <section><h2>Disks</h2><div id="disks"></div></section>
+    <section><h2>RAM</h2><div id="ram"></div></section>
+  </div>
+  <div class="col" data-page="overview">
+    <section>
+      <h2>Network <span class="muted" id="iface"></span></h2>
+      <canvas id="netgraph" width="1200" height="140"></canvas>
+      <div class="legend">now: down <b id="rx">–</b> &nbsp; up <b id="tx">–</b></div>
+      <div class="scroll" id="traffic"></div>
+      <div class="scroll" id="days"></div>
+    </section>
+  </div>
+  <section class="wide" data-page="containers"><h2>Containers <span class="muted" id="dockerage"></span></h2><div class="scroll"><table id="docker"></table></div></section>
+  <section data-page="health"><h2>Alerts</h2><div id="alerts"></div></section>
+  <section data-page="health"><h2>System health</h2><div class="kv" id="health"></div></section>
+  <section data-page="health"><h2>RAID and SMART</h2><div id="raid"></div></section>
+  <section data-page="health"><h2>Certificates and timers</h2><div id="certs"></div></section>
+  <section data-page="health"><h2>fail2ban</h2><div id="f2b"></div></section>
+  <section data-page="health"><h2>WireGuard</h2><div id="wg"></div></section>
 </main>
 </div>
 <div id="toast"></div>
@@ -162,6 +195,24 @@ function pill(text, cls) { return el("span", { class: "pill " + (cls ?? text), t
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block";
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.style.display = "none"; }, 4000); }
 
+// ---- pages: the hash picks the view; empty sections stay hidden ----
+const PAGES = ["overview", "containers", "health"];
+let page = "overview";
+function sectionOf(id) { return $(id).closest("section"); }
+function applyVisibility() {
+  for (const s of document.querySelectorAll("main > [data-page]")) s.hidden = s.dataset.page !== page || s.dataset.empty === "1";
+  for (const a of document.querySelectorAll("#pages a")) {
+    if (a.dataset.page === page) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+}
+function showPage() {
+  const h = location.hash.slice(1);
+  page = PAGES.includes(h) ? h : "overview";
+  applyVisibility();
+}
+function setEmpty(id, empty) { sectionOf(id).dataset.empty = empty ? "1" : "0"; applyVisibility(); }
+window.addEventListener("hashchange", showPage);
+
 async function get(path) {
   const r = await fetch(path, { cache: "no-store", credentials: "same-origin" });
   if (!r.ok) throw new Error(path + ": HTTP " + r.status);
@@ -202,28 +253,30 @@ async function live() {
 // ---- overview (60 s) ----
 function renderGlance(o) {
   const l = o.load, m = o.memory, io = lastLive ? lastLive.iowait_pct : null;
-  const tiles = [
+  fill($("glance"), [
     el("div", { class: "tile " + l.level }, el("div", { class: "label" }, el("span", { class: "dot" }), "Load"),
-      el("div", { class: "big", text: l.percent + " %" }), el("div", { class: "muted", text: `${l["1"]} / ${l["5"]} / ${l["15"]} on ${o.cpus} cores` })),
+      el("div", { class: "big", text: l.percent + " %" }), el("div", { class: "muted", text: `${l["1"]} / ${l["5"]} / ${l["15"]}` })),
     el("div", { class: "tile" }, el("div", { class: "label", text: "RAM used" }), el("div", { class: "big", text: m.used_pct + " %" }),
-      bar(m.used_pct, m.used_pct > 90 ? "red" : m.used_pct > 75 ? "yellow" : ""), el("div", { class: "muted", text: `${m.used_h} of ${m.total_h}` })),
+      bar(m.used_pct, m.used_pct > 90 ? "red" : m.used_pct > 75 ? "yellow" : "")),
     el("div", { class: "tile" }, el("div", { class: "label", text: "IOWait" }), el("div", { class: "big", text: io == null ? "…" : io + " %" })),
-  ];
-  for (const d of o.disks) {
-    tiles.push(el("div", { class: "tile" }, el("div", { class: "label", text: "Disk " + d.mount }),
-      el("div", { class: "big", text: d.used_pct + " %" }), bar(d.used_pct, d.used_pct > 90 ? "red" : d.used_pct > 75 ? "yellow" : ""),
-      el("div", { class: "muted", text: `${d.free_h} free` })));
-  }
-  tiles.push(el("div", { class: "tile" }, el("div", { class: "label", text: "Uptime" }), el("div", { class: "big", text: dur(o.uptime_s) })));
-  fill($("glance"), tiles);
+    el("div", { class: "tile" }, el("div", { class: "label", text: "Uptime" }), el("div", { class: "big", text: dur(o.uptime_s) })),
+  ]);
 }
 function renderSystem(o) {
-  const l = o.load, m = o.memory, rows = [
-    ["Load 1 / 5 / 15", `${l["1"]} / ${l["5"]} / ${l["15"]}`], ["Percent utilized", l.percent + " %"], ["CPU cores", o.cpus],
-    ["RAM used", m.used_h], ["RAM available", m.available_h], ["RAM total", m.total_h],
-    ["Failed units", o.failed_units.length ? o.failed_units.join(", ") : "none"],
-    ["Health data", o.health_generated || "missing (sbox-health.timer)"]];
-  fill($("system"), rows.flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
+  const l = o.load;
+  fill($("system"), [["Load 1 / 5 / 15", `${l["1"]} / ${l["5"]} / ${l["15"]}`], ["Percent utilized", l.percent + " %"], ["CPU cores", o.cpus]]
+    .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
+}
+function renderRam(o) {
+  const m = o.memory;
+  fill($("ram"), el("div", { class: "ramline" },
+    [["Used", m.used_h], ["Available", m.available_h], ["Total", m.total_h]].map(([k, v]) => el("div", {}, el("div", { class: "label", text: k }), el("div", { text: v })))),
+    bar(m.used_pct, m.used_pct > 90 ? "red" : m.used_pct > 75 ? "yellow" : ""), el("div", { class: "muted", text: `RAM utilization at ${m.used_pct} %` }));
+}
+function renderHealth(o) {
+  fill($("health"), [["Failed units", o.failed_units.length ? o.failed_units.join(", ") : "none"],
+    ["Health data", o.health_generated || "missing (sbox-health.timer)"]]
+    .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
 }
 function renderDisks(o) {
   fill($("disks"), o.disks.length ? el("table", {}, el("tr", {}, el("th", { text: "Mount" }), el("th", { class: "num", text: "Used" }),
@@ -244,7 +297,9 @@ function renderRaid(o) {
     o.smart.map((s) => el("tr", {}, el("td", { text: s.device }),
       el("td", {}, s.standby ? pill("standby", "") : s.passed === true ? pill("passed", "active") : s.passed === false ? pill("FAILED", "critical") : pill("?", "")),
       el("td", { class: "num", text: s.temperature ?? "" })))));
-  fill($("raid"), out.length ? out : el("span", { class: "muted", text: "no RAID arrays, no SMART data" }));
+  // A VM has neither: then the box is left out instead of saying so.
+  fill($("raid"), out);
+  setEmpty("raid", out.length === 0);
 }
 async function act(unit, action, btn) {
   if ((action === "stop" || action === "disable") && !confirm(`${action} ${unit}?`)) return;
@@ -253,26 +308,53 @@ async function act(unit, action, btn) {
   catch (e) { toast(`${action} ${unit}: ${e.message}`); }
   finally { btn.disabled = false; }
 }
-function renderServices(o) {
-  const rows = [el("tr", {}, el("th", { text: "Service" }), el("th", { text: "State" }), el("th", { text: "Boot" }), el("th", { text: "" }))];
-  for (const s of o.services) {
-    const state = s.ActiveState || "unknown", enabled = s.UnitFileState === "enabled";
-    const btns = s.actions.filter((a) => !(a === "enable" && enabled) && !(a === "disable" && !enabled))
-      .map((a) => { const b = el("button", { text: a }); b.addEventListener("click", () => act(s.unit, a, b)); return b; });
-    rows.push(el("tr", {}, el("td", { title: s.unit, text: s.label }), el("td", {}, pill(state + (s.SubState && s.SubState !== state ? "/" + s.SubState : ""), state)),
-      el("td", { class: "muted", text: s.UnitFileState || "?" }), el("td", {}, btns)));
-  }
-  fill($("services"), o.services.length ? rows : el("tr", {}, el("td", { class: "muted", text: "no whitelisted services" })));
+// One short row per service, as in Swizzin's "Service Info": a status dot,
+// the buttons that make sense now (running: restart, stop; else start), and
+// the boot setting as a button that switches it. Every action the server
+// allows stays reachable; the server checks each one against its whitelist.
+function stateDot(state, title) {
+  const cls = state === "active" || state === "running" ? "green" : state === "failed" || state === "exited" || state === "dead" ? "red"
+    : state === "activating" || state === "reloading" || state === "restarting" || state === "stale" ? "yellow" : "";
+  return el("span", { class: "dot " + cls, title });
 }
-function renderAlerts(o) {
-  const open = o.alerts.filter((a) => !a.acked).length;
-  fill($("alerts"), o.alerts.length ? o.alerts.map((a) => {
+function renderServices(o) {
+  const rows = [];
+  for (const s of o.services) {
+    const state = s.ActiveState || "unknown", enabled = s.UnitFileState === "enabled", running = state === "active";
+    const can = (a) => s.actions.includes(a);
+    const button = (a, label) => { const b = el("button", { text: label || a }); b.addEventListener("click", () => act(s.unit, a, b)); return b; };
+    const btns = running ? [can("reload") && !can("stop") ? button("reload") : null, can("restart") ? button("restart") : null, can("stop") ? button("stop") : null]
+      : [can("start") ? button("start") : can("restart") ? button("restart") : null];
+    const boot = enabled ? (can("disable") ? button("disable", "enabled") : el("span", { class: "muted", text: "enabled" }))
+      : (can("enable") ? button("enable", "disabled") : el("span", { class: "muted", text: s.UnitFileState || "?" }));
+    if (boot.tagName === "BUTTON") { boot.className = "boot " + (enabled ? "on" : "off"); boot.title = enabled ? "starts at boot; click to disable" : "does not start at boot; click to enable"; }
+    rows.push(el("tr", {}, el("td", { title: s.unit }, stateDot(state, state + (s.SubState ? " / " + s.SubState : "")), s.label),
+      el("td", { class: "acts" }, btns), el("td", { class: "num" }, boot)));
+  }
+  // The Docker apps too, read-only (the dashboard has no Docker access):
+  // state from sbox-docker-status, names from the Apps menu.
+  const names = new Map((o.links || []).filter((l) => l.container).map((l) => [l.container, l.label]));
+  for (const c of (o.docker.containers || []).slice().sort((a, b) => (names.get(a.name) || a.name).localeCompare(names.get(b.name) || b.name))) {
+    const st = o.docker.stale ? "stale" : c.state;
+    rows.push(el("tr", {}, el("td", { title: "container " + c.name }, stateDot(st, "container " + st + (c.status ? " · " + c.status : "")), names.get(c.name) || c.name),
+      el("td", { class: "muted", text: "container" }), el("td")));
+  }
+  fill($("services"), rows.length ? rows : el("tr", {}, el("td", { class: "muted", text: "no whitelisted services" })));
+}
+function alertRow(a) {
     const btn = a.acked ? null : el("button", { text: "ack" });
     if (btn) btn.addEventListener("click", async () => { btn.disabled = true;
       try { await post("api/ack", { id: a.id }); await overview(); } catch (e) { toast(e.message); btn.disabled = false; } });
     return el("div", { class: "alert" + (a.acked ? " acked" : "") }, pill(a.severity),
       el("div", { class: "msg" }, el("div", { text: a.message }), el("div", { class: "muted", text: `${a.source} · ${a.count}× · last ${a.last_seen}` })), btn);
-  }) : el("span", { class: "muted", text: "no open alerts" }));
+}
+function renderAlerts(o) {
+  const openList = o.alerts.filter((a) => !a.acked), open = openList.length;
+  // Overview: only open alerts, and only while there are any. Security: all.
+  fill($("openalerts"), openList.map(alertRow));
+  setEmpty("openalerts", open === 0);
+  $("alertcount").textContent = open; $("alertcount").hidden = open === 0;
+  fill($("alerts"), o.alerts.length ? o.alerts.map(alertRow) : el("span", { class: "muted", text: "no alerts" }));
   document.title = (open ? `(${open}) ` : "") + "sbox dashboard";
 }
 function renderDocker(o) {
@@ -299,7 +381,8 @@ function renderCerts(o) {
 }
 function renderWg(o) {
   const w = o.wireguard;
-  if (!w) { fill($("wg"), el("span", { class: "muted", text: "WireGuard is not installed" })); return; }
+  setEmpty("wg", !w); // not installed: no box
+  if (!w) { fill($("wg")); return; }
   const now = o.now;
   fill($("wg"), el("div", {}, pill(w.up ? "up" : "down", w.up ? "active" : "critical"), " ", w.interface),
     el("table", {}, el("tr", {}, el("th", { text: "Peer" }), el("th", { text: "Handshake" }), el("th", { class: "num", text: "Rx / Tx" })),
@@ -338,8 +421,8 @@ let lastOverview = null;
 async function overview() {
   try {
     const o = await get("api/overview"); lastOverview = o;
-    $("host").textContent = o.host || ""; $("uptime").textContent = "up " + dur(o.uptime_s);
-    for (const f of [renderLinks, renderGlance, renderSystem, renderDisks, renderRaid, renderServices, renderAlerts, renderDocker, renderCerts, renderWg, renderF2b]) {
+    $("host").textContent = o.host || "";
+    for (const f of [renderLinks, renderGlance, renderSystem, renderRam, renderHealth, renderDisks, renderRaid, renderServices, renderAlerts, renderDocker, renderCerts, renderWg, renderF2b]) {
       try { f(o); } catch (e) { console.error(f.name, e); }
     }
     $("status").textContent = "updated " + new Date().toLocaleTimeString();
@@ -356,17 +439,17 @@ async function network() {
       fill($("traffic"), el("span", { class: "muted", text: n.error || "vnStat is collecting. It saves its counters every 5 minutes, so the first numbers appear about 5 minutes after it starts. This box fills in by itself." }));
       fill($("days")); clearTimeout(network.retry); network.retry = setTimeout(network, 60000); return;
     }
-    const pair = (r) => r ? `↓ ${iec(r.rx)}  ↑ ${iec(r.tx)}` : "–";
-    fill($("traffic"), [["This hour", n.this_hour], ["Last hour", n.last_hour], ["Today", n.today], ["This month", n.this_month], ["All time", n.all_time]]
-      .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: pair(v) })]));
-    const row = (r) => el("tr", {}, el("td", { text: r.label }), el("td", { class: "num", text: iec(r.rx) }), el("td", { class: "num", text: iec(r.tx) }),
-      el("td", { class: "num", text: iec(r.rx + r.tx) }));
     const head = (t) => el("tr", {}, el("th", { text: t }), el("th", { class: "num", text: "Down" }), el("th", { class: "num", text: "Up" }), el("th", { class: "num", text: "Total" }));
-    fill($("days"), head("Day"), n.last_days.slice().reverse().map(row), head("Top days"), n.top_days.map(row));
+    const row = (label, r) => el("tr", {}, el("td", { text: label }), el("td", { class: "num", text: r ? iec(r.rx) : "–" }),
+      el("td", { class: "num", text: r ? iec(r.tx) : "–" }), el("td", { class: "num", text: r ? iec(r.rx + r.tx) : "–" }));
+    fill($("traffic"), el("table", {}, head("Period"), [["This hour", n.this_hour], ["Last hour", n.last_hour], ["Today", n.today],
+      ["This month", n.this_month], ["All time", n.all_time]].map(([k, v]) => row(k, v))));
+    fill($("days"), el("h3", { text: "Last 10 days" }), el("table", {}, head("Date"), n.last_days.slice().reverse().map((r) => row(r.label, r))),
+      el("h3", { text: "Top days" }), el("table", {}, head("Date"), n.top_days.map((r) => row(r.label, r))));
   } catch (e) { fill($("traffic"), el("span", { class: "err", text: e.message })); }
 }
 
-live(); overview(); network();
+showPage(); live(); overview(); network();
 setInterval(live, 1000);
 setInterval(overview, 60000);
 setInterval(() => { if (lastOverview) renderGlance(lastOverview); }, 10000); // IOWait
