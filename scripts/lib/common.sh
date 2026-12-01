@@ -1309,7 +1309,11 @@ sbox_release_cache_prune() {
 # check it against SHA256SUMS.
 _sbox_release_file() {
   local tag=$1 url=$2 dest=$3 rel=$4 cache
-  install -d -m 0755 "$(dirname "${dest}")"
+  # Only a missing folder is created: install -d also resets the mode of an
+  # existing one, and dest may be a mktemp file, whose folder is /tmp
+  # (rc.18 to rc.26 left /tmp at 0755 that way, so apt's _apt user could
+  # no longer write there).
+  [[ -d "$(dirname "${dest}")" ]] || install -d -m 0755 "$(dirname "${dest}")"
   if cache=$(sbox_release_tree "${tag}") && [[ -f "${cache}/${rel}" && ! -L "${cache}/${rel}" ]]; then
     cp -- "${cache}/${rel}" "${dest}"
     return 0
@@ -1542,10 +1546,11 @@ pkg_install() {
     apt-get install -y -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" "${extra[@]+"${extra[@]}"}" "$@"
 }
 
+# Extra arguments go to apt-get update (sbox update passes --error-on=any).
 sbox_pkg_update() {
   log "Updating package lists."
   sbox_run env DEBIAN_FRONTEND=noninteractive \
-    apt-get update -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}"
+    apt-get update -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" "$@"
 }
 
 # Download a repository key and install only the key with the expected
@@ -2438,7 +2443,7 @@ sbox_update_run() {
     sbox_dry_run || sbox_notes_begin "sbox update (packages and containers)"
     # The current SHA256SUMS lists every migration this tree has: none runs.
     sbox_update_rest "${root}/SHA256SUMS"
-    log "sbox update done: packages and containers are up to date."
+    sbox_update_done "packages and containers are"
     return 0
   fi
   if sbox_dry_run; then
@@ -2549,11 +2554,28 @@ sbox_docker_update_apps() {
   ((${#held_apps[@]} == 0)) || sbox_note "Not updated (backup failed): ${held_apps[*]}."
 }
 
+# The last line of sbox update; $1 names what was updated.
+sbox_update_done() {
+  if [[ "${SBOX_APT_STALE:-0}" == 1 ]]; then
+    warn "sbox update done ($1), but Debian's package lists were NOT refreshed, so packages may be out of date. Run sudo apt-get update to see why."
+    sbox_note "sbox update: Debian's package lists could not be refreshed; packages may be out of date (sudo apt-get update shows why)."
+  else
+    log "sbox update done: $1 up to date."
+  fi
+}
+
 # Everything after the self-update: run by the new tree.
 sbox_update_rest() {
   local prev_sums=$1 app hook
   sbox_run_migrations "${prev_sums}"
-  sbox_pkg_update
+  # apt-get update only warns when a package list cannot be refreshed and
+  # then uses the old one, so the upgrade would find nothing new while
+  # sbox update said "up to date". --error-on=any makes that visible.
+  SBOX_APT_STALE=0
+  if ! sbox_pkg_update --error-on=any; then
+    SBOX_APT_STALE=1
+    warn "not every package list could be refreshed (see apt's messages above), so Debian updates may be missing. The rest of the update goes on."
+  fi
   log "Upgrading Debian packages (config files you or sbox-pack changed are kept)."
   sbox_run env DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y \
     -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" \

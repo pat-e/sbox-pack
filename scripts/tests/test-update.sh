@@ -137,7 +137,11 @@ cp -a "/releases/raw/pat-e/sbox-pack/${B}/scripts/sbox" "${rel}/${B}/scripts/sbo
 rm -f "/var/cache/sbox-pack/releases/.${B}.failed"
 ok "a tampered release (git and file by file) stops the update: ${A} stays, nothing cached or left over"
 
+# A server hit by the /tmp bug (rc.18 to rc.26): migration 0007 repairs it.
+chmod 0755 /tmp
 sbox update >/tmp/up.out 2>&1 || { tail -n 30 /tmp/up.out; fail "sbox update"; }
+[ "$(stat -c %a /tmp)" = 1777 ] && [ -f /var/lib/sbox-pack/migrations/0007-tmp-mode.sh ] || fail "migration 0007 did not set /tmp back to 1777: $(stat -c %a /tmp)"
+! grep -q 'package lists were NOT refreshed' /tmp/up.out || fail "apt could not refresh its lists during the update"
 grep -q "Fetching ${B} with git (file:///tmp/srv/repo.git)" /tmp/up.out && ! grep -q '^Fetching scripts/' /tmp/up.out || { grep -E 'git|^Fetching' /tmp/up.out | head; fail "the update did not take the release from git"; }
 [ -f "/var/cache/sbox-pack/releases/${B}/scripts/install/sonarr.sh" ] || fail "the cache does not hold the whole release"
 [ "$(stat -c %a /var/cache/sbox-pack/releases /var/cache/sbox-pack/git | sort -u)" = 700 ] || fail "cache modes"
@@ -164,6 +168,17 @@ ok "second update: up to date, migration not repeated"
 sbox rollback >/tmp/rb.out 2>&1 || { cat /tmp/rb.out; fail "sbox rollback"; }
 [ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${B}" ] || fail "rollback did not swap"
 ok "sbox rollback: back to ${A}"
+
+# Fetching an app's files (sbox install <app>) leaves /tmp as it is.
+SBOX_ROOT=/opt/sbox-pack bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_fetch scripts/install/flaresolverr.sh' >/tmp/fetch.out 2>&1 || { cat /tmp/fetch.out; fail "sbox_fetch"; }
+[ -f /opt/sbox-pack/scripts/install/flaresolverr.sh ] || fail "sbox_fetch did not install the file"
+[ "$(stat -c %a /tmp)" = 1777 ] || fail "sbox_fetch changed /tmp to $(stat -c %a /tmp)"
+# A package list apt cannot check: sbox update says so instead of "up to date".
+chmod 0755 /tmp
+bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; SBOX_APT_STALE=0; sbox_pkg_update --error-on=any || SBOX_APT_STALE=1; sbox_update_done "packages are"' >/tmp/stale.out 2>&1
+chmod 1777 /tmp
+grep -q 'package lists were NOT refreshed' /tmp/stale.out && ! grep -q 'up to date\.$' /tmp/stale.out || { tail -n 5 /tmp/stale.out; fail "a failed apt-get update was reported as up to date"; }
+ok "sbox_fetch keeps /tmp at 1777; an apt-get update that cannot check its lists is reported, not called up to date"
 
 # A newer release's install.sh on a server with an older sbox-pack (the
 # first VM test ran exactly this): it offers the update instead of refusing.
