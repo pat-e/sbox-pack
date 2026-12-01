@@ -80,6 +80,29 @@ class OtherAppsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             applogin.syncthing_conf("<configuration/>", "seed", "x")
 
+    def test_syncthing_setup(self) -> None:
+        xml = '<configuration version="51"><gui enabled="true"><address>0.0.0.0:8384</address>' \
+              '<user>old</user><password>$2a$x</password><insecureAdminAccess>false</insecureAdminAccess></gui>' \
+              '<defaults><folder id="" path="~" type="sendreceive" rescanIntervalS="3600"/></defaults></configuration>'
+        later, changed = applogin.syncthing_setup(xml, "/home/seed")
+        self.assertTrue(changed)
+        self.assertNotIn("<user>", later)
+        self.assertNotIn("<password>", later)
+        self.assertIn("<insecureAdminAccess>false</insecureAdminAccess>", later)  # the user's
+        self.assertIn('path="~"', later)
+        self.assertEqual(applogin.syncthing_setup(later, "/home/seed"), (later, False))
+        out, changed = applogin.syncthing_setup(xml, "/home/seed", first=True)
+        self.assertTrue(changed)
+        self.assertNotIn("<user>", out)
+        self.assertIn("<insecureAdminAccess>true</insecureAdminAccess>", out)
+        self.assertIn('path="/home/seed/sync"', out)
+        self.assertIn('rescanIntervalS="3600"', out)
+        self.assertEqual(applogin.syncthing_setup(out, "/home/seed", first=True), (out, False))  # idempotent
+        bare = applogin.syncthing_setup('<configuration><gui/></configuration>', "/home/seed/", first=True)[0]
+        self.assertIn("<insecureAdminAccess>true</insecureAdminAccess>", bare)
+        with self.assertRaises(SystemExit):
+            applogin.syncthing_setup("<configuration/>", "/home/seed")
+
     def test_filebrowser_entry(self) -> None:
         admin = {"id": 1, "username": "admin", "password": "$2a$old", "scope": ".", "perm": {"admin": True}}
         new = applogin.filebrowser_users([admin], "seed", "$2y$new")

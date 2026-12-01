@@ -114,11 +114,21 @@ grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /hom
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
 grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
 curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath | grep -qx '/home/seed/torrents/qbittorrent' || fail "qBittorrent reports another default save path: $(curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath)"
+# Syncthing's first setup: no "no password" warning, new folders under ~/sync.
+st=/home/seed/docker/syncthing/config.xml
+grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
+grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
 ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser (admin gone), qui and qBittorrent (for other apps) take the master login and refuse a wrong one"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }
+# The user changes Syncthing's first-setup settings: sbox logins keeps them.
+docker stop syncthing >/dev/null
+sed -i -e 's|<insecureAdminAccess>true<|<insecureAdminAccess>false<|' -e 's|path="/home/seed/sync"|path="/home/seed/mine"|' "${st}"
+docker start syncthing >/dev/null
 sbox logins >/tmp/logins.out 2>&1 || { tail -n 30 /tmp/logins.out; fail "sbox logins"; }
+grep -q '<insecureAdminAccess>false</insecureAdminAccess>' "${st}" || fail "sbox logins changed the user's insecureAdminAccess"
+grep -q 'path="/home/seed/mine"' "${st}" || fail "sbox logins changed the user's default folder path"
 grep -q 'Done: filebrowser prowlarr qbittorrent qui sonarr syncthing\.' /tmp/logins.out || { tail -n 5 /tmp/logins.out; fail "sbox logins summary"; }
 wait_apps
 check_access
@@ -133,7 +143,7 @@ docker start filebrowser >/dev/null
 bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null >/tmp/mig6.out 2>&1 || { tail -n 20 /tmp/mig6.out; fail "migration 0006"; }
 wait_apps
 check_access
-ok "sbox logins: refuses a wrong master password, re-applies on all six; migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
+ok "sbox logins: refuses a wrong master password, re-applies on all six (Syncthing's own settings kept); migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
 # Docker update, one app at a time: only an app with a new image is stopped,
 # saved as ~/backup/docker/<app>-before-update.7z and started on the new
 # image; the others keep running. Sonarr gets a "new image" by retagging.

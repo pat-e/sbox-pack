@@ -96,7 +96,7 @@ official image. FileZilla is the maintainer's exception (jlesage).
 | sabnzbd | `lscr.io/linuxserver/sabnzbd` | 127.0.0.1:65080 → `/sabnzbd/` |
 | qbittorrent | `lscr.io/linuxserver/qbittorrent` | 127.0.0.1:10767 → `/qbittorrent/`; 42181 tcp/udp public |
 | qui | `ghcr.io/autobrr/qui` | 127.0.0.1:10334 → `/qui/` |
-| syncthing | `lscr.io/linuxserver/syncthing` | 127.0.0.1:8384 → `/syncthing/`; 22000 tcp/udp public |
+| syncthing | `lscr.io/linuxserver/syncthing` | 127.0.0.1:8384 → `/syncthing/`; 22000 tcp/udp public; first setup: new folders start in `~/sync` (full path: `~` is `/config` in the container) and no "no password" warning (`insecureAdminAccess`); never set again, so your own changes stay |
 | flaresolverr | `ghcr.io/flaresolverr/flaresolverr` | 127.0.0.1:8191 (no web UI) |
 | filebrowser | `filebrowser/filebrowser:latest` | 127.0.0.1:19754 → `/filebrowser/` |
 | filezilla | `jlesage/filezilla` | 127.0.0.1:5800 → `/ftp/` |

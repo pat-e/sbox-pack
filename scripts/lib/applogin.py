@@ -18,7 +18,12 @@ Subcommands (the containers that read these files are stopped meanwhile):
   syncthing-conf CONFIG_XML USER      <gui><user>/<password> (stdin: bcrypt)
   filebrowser-users IN OUT USER       the master's entry for `filebrowser users
                                       import --overwrite` (stdin: bcrypt)
-  syncthing-noauth CONFIG_XML         no GUI login of its own (single sign-on)
+  syncthing-setup CONFIG_XML HOME [--first] [--check]
+                                      no GUI login of its own (single sign-on);
+                                      --first (first setup only): also
+                                      insecureAdminAccess and new folders
+                                      under HOME/sync; --check: exit 0 when a
+                                      change is due, 3 when not
   qbittorrent-bypass CONF CIDR        login bypass for CIDR only (the gateway)
   arr-external BASE CONFIG_XML VER    Sonarr/Prowlarr trust the proxy's login
                                       (the API still needs its key)
@@ -184,17 +189,44 @@ def syncthing_conf(text: str, user: str, bcrypt: str) -> str:
     return ET.tostring(root, encoding="unicode") + "\n"
 
 
-def syncthing_noauth(text: str) -> str:
-    """No GUI login of Syncthing's own: nginx's web login is the login
-    (single sign-on, maintainer's decision 2026-11-30)."""
+def syncthing_setup(text: str, home: str, first: bool = False) -> tuple[str, bool]:
+    """Syncthing as sbox-pack sets it up; returns (text, changed).
+
+    Always: no GUI login of Syncthing's own; nginx's web login is the login
+    (single sign-on, maintainer's decision 2026-11-30).
+
+    first (only on the first setup; afterwards these are the user's settings
+    and nothing changes them again, maintainer's wish 2026-12-01):
+    - <insecureAdminAccess>true: no warning on every page that the GUI has
+      no password (Syncthing cannot see nginx's login in front of it).
+    - The path a new folder starts with (<defaults><folder path>): Syncthing's
+      "~" is /config inside the container, so it becomes HOME/sync as a full
+      path (the home is mounted at the same path).
+    """
     root = ET.fromstring(text)
     gui = root.find("gui")
     if gui is None:
         raise SystemExit("applogin: config.xml has no <gui> section")
+    changed = False
     for tag in ("user", "password"):
         for node in gui.findall(tag):
             gui.remove(node)
-    return ET.tostring(root, encoding="unicode") + "\n"
+            changed = True
+    if first:
+        node = gui.find("insecureAdminAccess")
+        if node is None:
+            node = ET.SubElement(gui, "insecureAdminAccess")
+        if node.text != "true":
+            node.text = "true"
+            changed = True
+        folder = root.find("defaults/folder")
+        want = f"{home.rstrip('/')}/sync"
+        if folder is not None and folder.get("path") != want:
+            folder.set("path", want)
+            changed = True
+    if not changed:
+        return text, False
+    return ET.tostring(root, encoding="unicode") + "\n", True
 
 
 def qbittorrent_bypass(text: str, cidr: str) -> str:
@@ -331,9 +363,13 @@ def main(argv: list[str]) -> int:
     elif cmd == "filebrowser-users" and len(args) == 3:
         users = json.loads(Path(args[0]).read_text(encoding="utf-8")) or []
         write_atomic(Path(args[1]), json.dumps(filebrowser_users(users, args[2], secret_from_stdin())))
-    elif cmd == "syncthing-noauth" and len(args) == 1:
+    elif cmd == "syncthing-setup" and len(args) >= 2 and set(args[2:]) <= {"--first", "--check"}:
         conf = Path(args[0])
-        write_atomic(conf, syncthing_noauth(conf.read_text(encoding="utf-8")))
+        new_text, changed = syncthing_setup(conf.read_text(encoding="utf-8"), args[1], "--first" in args[2:])
+        if "--check" in args[2:]:
+            return 0 if changed else 3
+        if changed:
+            write_atomic(conf, new_text)
     elif cmd == "qbittorrent-bypass" and len(args) == 2 and re.fullmatch(r"[0-9.]+/32", args[1]):
         conf = Path(args[0])
         write_atomic(conf, qbittorrent_bypass(conf.read_text(encoding="utf-8"), args[1]))
