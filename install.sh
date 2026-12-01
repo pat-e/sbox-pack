@@ -527,7 +527,8 @@ verify_core_file() {
 
 download_to() {
   local url=$1 dest=$2
-  install -d -m 0755 "$(dirname "${dest}")"
+  # Only a missing folder: install -d would also reset an existing one's mode.
+  [[ -d "$(dirname "${dest}")" ]] || install -d -m 0755 "$(dirname "${dest}")"
   if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "${dest}.part" "${url}"; then
     rm -f "${dest}.part"
     die "download failed: ${url}"

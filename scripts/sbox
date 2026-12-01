@@ -392,7 +392,7 @@ cmd_update() {
   if [[ "${cont}" == 1 ]]; then
     sbox_require_root "sbox update"
     sbox_update_rest "${SBOX_ROOT}.prev/SHA256SUMS"
-    log "sbox update done: sbox-pack $(sbox_installed_tag), packages and containers are up to date."
+    sbox_update_done "sbox-pack $(sbox_installed_tag), packages and containers are"
     return 0
   fi
   local tag target
