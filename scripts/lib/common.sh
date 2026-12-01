@@ -1954,6 +1954,34 @@ sbox_qbt_save_path() {
   log "qBittorrent's default save path is $(sbox_master_home)/torrents/qbittorrent."
 }
 
+# Syncthing as sbox-pack sets it up (applogin.py syncthing-setup): no GUI
+# login of its own (single sign-on). With "first" (install/syncthing.sh, only
+# when it created Syncthing's config): also insecureAdminAccess (no "GUI has
+# no password" warning: nginx's login sits in front) and new folders under
+# ~/sync as a full path (Syncthing's "~" is /config in the container). Those
+# two are a starting point only; nothing sets them again later (maintainer's
+# wish 2026-12-01), so the user's own changes stay. Syncthing rewrites
+# config.xml itself, so it is stopped first, and only when a change is due.
+sbox_syncthing_setup() {
+  local first=${1:-} conf home
+  local -a opts=()
+  conf="$(sbox_docker_dir)/syncthing/config.xml"
+  home=$(sbox_master_home)
+  [[ "${first}" == first ]] && opts=(--first)
+  if sbox_dry_run; then
+    log "Would set Syncthing up: no second login${first:+, new folders under ${home}/sync}."
+    return 0
+  fi
+  _sbox_wait_file "${conf}" 120 "<gui" || die "Syncthing did not create ${conf}."
+  if ! _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}" --check; then
+    log "Syncthing's settings are already set; kept."
+    return 0
+  fi
+  sbox_compose stop syncthing
+  _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}"
+  sbox_compose start syncthing
+}
+
 # The Docker gateway of the Compose network: nginx's requests to a container
 # arrive from it (docker-proxy), other containers' from their own address.
 sbox_docker_gateway() {
@@ -1985,11 +2013,7 @@ sbox_app_sso() {
       sbox_compose restart "${app}"
       ;;
     syncthing)
-      local conf="${dir}/syncthing/config.xml"
-      _sbox_wait_file "${conf}" 120 "<gui" || die "Syncthing did not create ${conf}."
-      sbox_compose stop syncthing
-      _sbox_applogin syncthing-noauth "${conf}"
-      sbox_compose start syncthing
+      sbox_syncthing_setup
       ;;
     qbittorrent)
       local conf="${dir}/qbittorrent/qBittorrent/qBittorrent.conf"
