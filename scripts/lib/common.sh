@@ -547,19 +547,23 @@ sbox_restore_debian_file() {
 sbox_install_file() {
   local src=$1 dest=$2 mode=${3:-0644}
   [[ -f "${src}" ]] || die "template not found: ${src}"
+  # A scratch copy in the staging folder is not a change yet: the step that
+  # applies it (sbox_finish) says what happened, so it is written silently.
+  local say=log
+  case "${dest}" in "${SBOX_PENDING:-/etc/sbox-pack/pending}"/*) say=: ;; esac
   if [[ -f "${dest}" ]] && cmp -s "${src}" "${dest}"; then
-    log "Unchanged: ${dest}"
+    "${say}" "Unchanged: ${dest}"
     _sbox_file_recorded "${dest}" >/dev/null || sbox_file_record "${dest}"
     return 0
   fi
   sbox_keep_edits "${dest}"
   if sbox_dry_run; then
-    log "Would install ${src} to ${dest}."
+    "${say}" "Would install ${src} to ${dest}."
     return 0
   fi
   install -D -m "${mode}" -o root -g root "${src}" "${dest}"
   sbox_file_record "${dest}"
-  log "Installed ${dest}."
+  "${say}" "Installed ${dest}."
 }
 
 sbox_prepare_log() {
@@ -1503,7 +1507,11 @@ sbox_remove_app() {
     bash "${script}"
   fi
   sbox_marker_remove "${app}"
-  log "Removed ${app}. Config and data stay unless --purge was set."
+  if [[ "${purge}" == 1 ]]; then
+    log "Removed ${app}, with its config and data (--purge)."
+  else
+    log "Removed ${app}. Its config and data stay: sudo sbox install ${app} brings it back as it was."
+  fi
 }
 
 sbox_link_manager() {
@@ -3278,6 +3286,7 @@ sbox_firewall_refresh() {
   err=$(nft -c -f "${staged}" 2>&1) || die "the rendered firewall rules do not load: ${err}"
   if [[ -f "${SBOX_NFT_CONF}" ]] && cmp -s "${staged}" "${SBOX_NFT_CONF}" && _sbox_fw_loaded; then
     rm -f -- "${staged}"
+    log "Firewall rules unchanged."
     SBOX_FW_RESULT=unchanged
     return 0
   fi
