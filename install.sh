@@ -36,8 +36,8 @@ set -Eeuo pipefail
 # release.sh substitutes these two lines in the release commit only. main
 # keeps the placeholders; while they remain, install.sh hands over to the
 # newest release (follow_newest) or, with --local, runs this checkout.
-SBOX_REF_PINNED="__SBOX_REF__"
-SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
+SBOX_REF_PINNED="v0.1.0-rc.32"
+SBOX_SUMS_PINNED="930321e79ccada8898d8e5eca2def61c4c8bb19828f83b7f944e4f5ef9fd1182"
 SBOX_REPO="pat-e/sbox-pack"
 # Where releases come from. Only the update test points these at a local
 # server (scripts/tests/test-update.sh).
