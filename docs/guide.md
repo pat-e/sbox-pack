@@ -150,6 +150,16 @@ python3 src/dashboard/sbox_dash.py --config src/dashboard/config.example.toml --
 
 and open http://127.0.0.1:8333/panel/.
 
+## Your own web page
+
+Everything no app claims (`https://<your host>/`, `/about/`, …) is served from
+`/srv/www`, which the nginx app creates empty and owned by the master user. While
+it is empty every such path answers 404, as before. Put an `index.html` there
+(scp, FTP as the master user, or an editor on the server) and it is your public
+home page; sub-folders, a private part behind the web login and a second domain
+are explained in [website.md](website.md). sbox-pack never changes or deletes
+what is in `/srv/www`.
+
 ## Config files and your edits
 
 sbox-pack installs whole config files and keeps **no `.bak` copies** next to them. Where it replaces one of Debian's files (`/etc/vsftpd.conf`, `/etc/smartd.conf`, `/etc/fuse.conf`, `/etc/glances/glances.conf`, `/etc/nftables.conf`), Debian's original settings stay in the file as comment lines right above sbox-pack's (`#setting=value`): move the `#` to switch back. `sudo sbox remove <app> --purge` gives such a file back to its Debian package.

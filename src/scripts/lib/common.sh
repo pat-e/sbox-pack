@@ -3241,6 +3241,21 @@ sbox_nginx_render_site() {
   sbox_render_template "${SBOX_ROOT}/nginx/sites/sbox.conf" /etc/nginx/sites-available/sbox.conf 0644 \
     "HOST=${host}" "LISTEN6_80=${v6_80}" "LISTEN6_443=${v6_443}"
   sbox_run ln -sfn /etc/nginx/sites-available/sbox.conf /etc/nginx/sites-enabled/sbox.conf
+  sbox_www_dir
+}
+
+# /srv/www: the root of your own web page at https://<host>/ (the site's
+# `location /`, docs/website.md). Created once, empty: an existing folder
+# and everything in it are left alone, and no remove (not even --purge)
+# deletes it, because it holds the user's own files.
+#   owner the master: scp, FTP and the master's shell write there
+#   group www-data + setgid (2750): every file and folder created inside
+#     gets group www-data, so nginx can read it, also an FTP upload, which
+#     vsftpd's local_umask=007 makes 0660. Other users cannot read it.
+SBOX_WWW=/srv/www
+sbox_www_dir() {
+  [[ -d "${SBOX_WWW}" ]] && return 0
+  sbox_run install -d -m 2750 -o "$(master_user)" -g www-data "${SBOX_WWW}"
 }
 
 # nginx -t, then reload (or start) nginx. Without systemd (the test

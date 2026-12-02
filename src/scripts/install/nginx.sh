@@ -6,6 +6,8 @@
 #   - Debian's nginx package, with one site: /etc/nginx/sites-available/sbox.conf
 #     (port 80: ACME challenge and a redirect; 443: TLS and every app's
 #     location from /etc/nginx/apps/). Debian's default site is disabled.
+#   - /srv/www (master:www-data, 2750, empty): your own web page at
+#     https://<host>/, public; empty means 404 (docs/website.md)
 #   - snippets/{ssl-params,proxy,auth,acme-challenge}.conf and
 #     conf.d/sbox-websocket.conf
 #   - /etc/htpasswd.d/htpasswd.<master> (0640 root:www-data): the master
