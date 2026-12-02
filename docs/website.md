@@ -22,6 +22,13 @@ of a static site generator (Hugo, Jekyll, Eleventy, …). There is no PHP and no
 database. A WordPress or another program that runs on the server would be a
 Docker app of its own.
 
+**Why no PHP here:** a PHP page is a program that strangers on the internet
+start on your server. Through nginx it would run as `www-data`. That user can
+read the web login's password file, and the web login's password is also
+your Linux and `sudo` password. One bug in a public PHP script could leak it.
+A program that needs PHP belongs in its own Docker container, which cannot see
+the host's files, behind its own nginx location.
+
 How paths map to files:
 
 | Address | File |
@@ -110,6 +117,39 @@ Two rules for your own location files:
   runs `return` before it checks the login, so the login would be skipped.
 - Always run `sudo nginx -t` before the reload. It finds typos while the old
   config is still running.
+
+### A download folder with a file listing
+
+Normally a folder without an `index.html` is a 404. To let one folder show
+nginx's plain file list (click a file to download it), give it a location
+file of its own. For `/srv/www/files`:
+
+```bash
+sudo tee /etc/nginx/apps/my-files.conf >/dev/null <<'NGINX'
+# Authenticated: no, public on purpose (downloads in /srv/www/files/)
+location /files/ {
+    root /srv/www;
+    autoindex on;              # list the folder (and its sub-folders)
+    autoindex_exact_size off;  # sizes as 12K, 3M, 1G
+    autoindex_localtime on;    # times in the server's time zone
+
+    # Hidden files are not listed by autoindex; this also refuses them
+    # when someone types their name.
+    location ~ /\. {
+        return 404;
+    }
+}
+NGINX
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+`https://box.example.com/files/` now lists the folder. Only `/files/` gets a
+list; every other folder keeps the 404. For a second listed folder, copy the
+file with another name and path (one location per file).
+
+Anyone who finds the address can download everything in it. To keep it to
+yourself, add `include snippets/auth.conf;` as the first line inside
+`location /files/ { … }`: then the list and the files ask for the web login.
 
 ### A sub-folder from somewhere else
 
