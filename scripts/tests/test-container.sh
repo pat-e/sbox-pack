@@ -473,7 +473,18 @@ done
 su seed -s /bin/bash -c 'cd ~/docker && docker compose config --quiet' || fail "docker compose config rejects ~/docker as seed"
 [ "$(readlink /usr/local/sbin/sbox-compose)" = /opt/sbox-pack/scripts/sbox-compose ] || fail "sbox-compose is not linked"
 sbox-compose diff | grep -q . && fail "sbox-compose diff is not empty right after install"
-grep -qx "SBOX_HOSTNAME=$(hostname -f 2>/dev/null || hostname)" /home/seed/docker/.env || fail "~/docker/.env: SBOX_HOSTNAME is not the server's name: $(grep SBOX_HOSTNAME /home/seed/docker/.env)"
+short_host=$(. /etc/sbox-pack/sbox.conf; printf '%s' "${SBOX_HOSTNAME%%.*}")
+grep -qx "SBOX_HOSTNAME=${short_host}" /home/seed/docker/.env || fail "~/docker/.env: SBOX_HOSTNAME is not the server's short name (${short_host}): $(grep SBOX_HOSTNAME /home/seed/docker/.env)"
+# Migration 0009: a full name sbox-pack wrote becomes the short one; a name
+# the user chose stays.
+cp -p /home/seed/docker/.env /tmp/env.before
+sed -i "s/^SBOX_HOSTNAME=.*/SBOX_HOSTNAME=${short_host}.example.com/" /home/seed/docker/.env
+bash /src/scripts/migrations/0009-container-short-hostname.sh >/dev/null 2>&1 || fail "migration 0009 failed"
+grep -qx "SBOX_HOSTNAME=${short_host}" /home/seed/docker/.env && [ "$(stat -c '%U %a' /home/seed/docker/.env)" = "seed 600" ] || fail "migration 0009 did not set the short name (or changed owner/mode): $(grep SBOX_HOSTNAME /home/seed/docker/.env)"
+sed -i "s/^SBOX_HOSTNAME=.*/SBOX_HOSTNAME=mybox.example.com/" /home/seed/docker/.env
+bash /src/scripts/migrations/0009-container-short-hostname.sh >/dev/null 2>&1 || fail "migration 0009 failed"
+grep -qx "SBOX_HOSTNAME=mybox.example.com" /home/seed/docker/.env || fail "migration 0009 changed a name the user chose"
+cp -p /tmp/env.before /home/seed/docker/.env
 grep -qx 'ExecStartPre=-/opt/sbox-pack/scripts/sbox-wait-dns' /etc/systemd/system/docker.service.d/10-sbox-wait-dns.conf && [ -x /opt/sbox-pack/scripts/sbox-wait-dns ] || fail "docker.service does not wait for DNS"
 ok "docker: Docker's key only, trixie source, docker-ce + plugins (no docker.io), daemon.json, seed in group docker, ~/docker 0750 with .env and a valid compose file"
 
@@ -608,7 +619,7 @@ ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client
 # cli-tools app: the five tools, glances without its recommends (no
 # python3-docker), Debian's glances.conf kept, containers plugin off.
 [ -f /var/lib/sbox-pack/installed/cli-tools ] || fail "cli-tools is not marked installed"
-for exe in glances btop htop eza pwsh sensors; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
+for exe in glances btop htop fastfetch eza pwsh sensors; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
 if dpkg-query -W -f '${Status}' python3-docker 2>/dev/null | grep -q 'ok installed'; then fail "python3-docker was installed with glances"; fi
 grep -B1 -x 'disable=True' /etc/glances/glances.conf | grep -qx '#disable=False' || fail "glances.conf lacks Debian's line, commented"
 grep -A6 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' || fail "glances containers plugin is not off"
@@ -617,6 +628,12 @@ pwsh -NoProfile -Command '$PSVersionTable.PSVersion.Major' | grep -Eq '^[0-9]+$'
 grep -c '^# >>> sbox-pack cli-tools' /home/seed/.bashrc | grep -qx 1 || fail "cli-tools block in ~/.bashrc: $(grep -c 'sbox-pack cli-tools' /home/seed/.bashrc)"
 [ "$(stat -c '%U %a' /home/seed/.bashrc)" = "seed 644" ] || fail "~/.bashrc owner/mode: $(stat -c '%U %a' /home/seed/.bashrc)"
 su - seed -c "bash -ic 'alias ll'" 2>/dev/null | grep -q "eza -laah --group-directories-first" || fail "ll is not eza in seed's interactive shell"
+# fastfetch: only in the login shell of an SSH session (SSH_TTY), not in a
+# plain or nested shell, not in tmux.
+su - seed -c "SSH_TTY=/dev/pts/9 bash -lic true" 2>/dev/null | grep -q "Debian GNU/Linux" || fail "no fastfetch at an SSH login"
+if su - seed -c "bash -lic true" 2>/dev/null | grep -q "Debian GNU/Linux"; then fail "fastfetch without SSH"; fi
+if su - seed -c "SSH_TTY=/dev/pts/9 bash -ic true" 2>/dev/null | grep -q "Debian GNU/Linux"; then fail "fastfetch in a nested (non-login) shell"; fi
+if su - seed -c "SSH_TTY=/dev/pts/9 TMUX=x bash -lic true" 2>/dev/null | grep -q "Debian GNU/Linux"; then fail "fastfetch in tmux"; fi
 (source /opt/sbox-pack/scripts/lib/common.sh; sbox_bashrc_block cli-tools /opt/sbox-pack/cli-tools/bashrc; sbox_bashrc_block cli-tools /opt/sbox-pack/cli-tools/bashrc) >/dev/null 2>&1
 [ "$(grep -c '^[[:space:]]*alias ll=' /home/seed/.bashrc)" = 2 ] && [ "$(grep -c '^# <<< sbox-pack cli-tools' /home/seed/.bashrc)" = 1 ] || fail "the ~/.bashrc block is not replaced in place"
 cp -p /home/seed/.bashrc /tmp/bashrc.before
@@ -625,7 +642,7 @@ cp -p /home/seed/.bashrc /tmp/bashrc.before
 if grep -q 'sbox-pack cli-tools\|^[[:space:]]*alias ll=' /home/seed/.bashrc; then fail "remove left the block"; fi
 grep -q 'HISTCONTROL' /home/seed/.bashrc || fail "removing the block touched the rest of ~/.bashrc"
 cp -p /tmp/bashrc.before /home/seed/.bashrc
-ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, eza, pwsh, sensors; ll (eza) in ~/.bashrc, replaced in place, removable"
+ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, fastfetch, eza, pwsh, sensors; ll (eza) and fastfetch at SSH login only in ~/.bashrc, replaced in place, removable"
 
 # rclone app: the newest GitHub release, not Debian's 1.60.
 [ -f /var/lib/sbox-pack/installed/rclone ] || fail "rclone is not marked installed"

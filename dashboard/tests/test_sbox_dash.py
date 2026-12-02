@@ -47,6 +47,11 @@ class FormulaTest(unittest.TestCase):
         self.assertEqual(dash.iec(23_900_000_000_000), "21.7 TiB")
         self.assertEqual(dash.iec(None), "?")
 
+    def test_fastfetch_lines(self) -> None:
+        text = "OS: Debian GNU/Linux 13 (trixie) x86_64\nLocal IP (eth0): 192.0.2.10/24\nno colon here\nEmpty: \n"
+        self.assertEqual(dash.parse_fastfetch(text),
+                         [["OS", "Debian GNU/Linux 13 (trixie) x86_64"], ["Local IP (eth0)", "192.0.2.10/24"]])
+
     def test_default_interface_and_cpus(self) -> None:
         route = (SAMPLE / "proc" / "net" / "route").read_text()
         self.assertEqual(dash.default_interface(route), "eth0")
@@ -235,6 +240,7 @@ class HttpTest(unittest.TestCase):
         o = json.loads(body)
         self.assertEqual(code, 200)
         self.assertEqual(o["cpus"], 4)
+        self.assertEqual(o["sysinfo"][0], ["OS", "Debian GNU/Linux 13 (trixie) x86_64"])
         self.assertEqual(o["memory"]["used_pct"], 37.5)
         self.assertEqual(len(o["services"]), 5)
         self.assertFalse(o["docker"]["stale"])

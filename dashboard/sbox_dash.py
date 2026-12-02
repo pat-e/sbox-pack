@@ -10,6 +10,7 @@ How it runs (installed by the dashboard app):
     listening on 127.0.0.1:8333 only. nginx proxies /panel to it behind
     basic auth and passes the login name as X-Remote-User.
   - It reads /proc and /sys, `systemctl show` (no privileges needed), vnstat,
+    `fastfetch` (cli-tools app; text only, for the System box),
     and three files written by root jobs: /run/sbox-pack/health.json
     (sbox-health.timer: RAID, SMART, disks, certificates, WireGuard, fail2ban),
     /run/sbox-pack/docker-status.json (sbox-docker-status.timer; the dashboard
@@ -69,6 +70,12 @@ ACTION_ARGS: dict[str, tuple[str, ...]] = {
     "disable": ("disable", "--now"),
 }
 SYSTEMCTL = "/usr/bin/systemctl"
+# The System box's facts, from fastfetch (cli-tools app; maintainer's wish
+# 2026-12-02): text only, no logo, no user config. Uptime, memory and disk
+# are left out (the page shows them already), and so are shell, terminal,
+# display and locale (they describe a login session, not the server).
+FASTFETCH = "/usr/bin/fastfetch"
+FASTFETCH_MODULES = "OS:Host:Kernel:Packages:CPU:GPU:Swap:LocalIp"
 # Container buttons: what the page may ask for. Each runs the root oneshot
 # sbox-container@<action>-<app>.service (docker compose <action> <app> as the
 # master user, scripts/sbox-container).
@@ -120,6 +127,16 @@ def load_status(load1: float, ncpu: int) -> dict[str, Any]:
     pct = 100.0 * load1 / max(ncpu, 1)
     level = "red" if pct > 90 else ("yellow" if pct > 75 else "green")
     return {"percent": round(pct, 1), "level": level}
+
+
+def parse_fastfetch(text: str) -> list[list[str]]:
+    """`fastfetch --pipe --logo none` lines "Key: value" -> [[key, value]]."""
+    out: list[list[str]] = []
+    for line in text.splitlines():
+        key, sep, value = line.partition(": ")
+        if sep and key.strip() and value.strip() and len(out) < 20:
+            out.append([key.strip()[:40], value.strip()[:200]])
+    return out
 
 
 def parse_loadavg(text: str) -> tuple[float, float, float]:
@@ -365,6 +382,17 @@ class Adapter:
         return [str(a["local"]) for iface in data if isinstance(iface, dict)
                 for a in iface.get("addr_info", []) if isinstance(a, dict) and a.get("local")]
 
+    def sysinfo(self) -> list[list[str]]:
+        """fastfetch's facts about the server; [] without fastfetch."""
+        if not os.access(FASTFETCH, os.X_OK):
+            return []
+        try:
+            res = subprocess.run([FASTFETCH, "--config", "none", "--pipe", "--logo", "none", "-s", FASTFETCH_MODULES],
+                                 capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        return parse_fastfetch(res.stdout)
+
     def timers(self) -> list[dict[str, Any]]:
         try:
             res = subprocess.run([SYSTEMCTL, "list-timers", "--all", "--output=json", "--no-pager"],
@@ -444,6 +472,9 @@ class SampleAdapter(Adapter):
     def addresses(self) -> list[str]:
         return ["192.0.2.10", "2001:db8::10"]
 
+    def sysinfo(self) -> list[list[str]]:
+        return parse_fastfetch((self.base / "fastfetch.txt").read_text())
+
     def units(self, names: list[str]) -> dict[str, dict[str, str]]:
         return {n: dict(self.unit_state.get(n, {"ActiveState": "inactive", "SubState": "dead",
                                                 "UnitFileState": "disabled"})) for n in names}
@@ -517,6 +548,7 @@ class Dashboard:
         self.net_prev: tuple[float, int, int] | None = None
         self.net_rate: dict[str, Any] = {"rx": 0.0, "tx": 0.0}
         self.vn_cache: tuple[float, dict[str, Any], float] | None = None  # (when, result, ttl)
+        self.sysinfo_cache: tuple[float, list[list[str]]] | None = None
 
     def post_hosts(self) -> list[str]:
         """Host names a POST may name: the configured ones, plus this
@@ -593,11 +625,16 @@ class Dashboard:
             d["used_h"], d["total_h"], d["free_h"] = iec(d.get("used")), iec(d.get("total")), iec(d.get("free"))
         mem = parse_meminfo(a.read_proc("meminfo"))
         timers = [t for t in a.timers() if not self.timer_names or t.get("unit") in self.timer_names]
+        # fastfetch's facts barely change: read again every 5 minutes.
+        now = time.monotonic()
+        if self.sysinfo_cache is None or now - self.sysinfo_cache[0] > 300:
+            self.sysinfo_cache = (now, a.sysinfo())
         return {
             "host": health.get("host"),
             "now": int(time.time()),
             "uptime_s": int(time.time() - btime) if btime else None,
             "cpus": ncpu,
+            "sysinfo": self.sysinfo_cache[1],
             "load": {"1": load[0], "5": load[1], "15": load[2], **load_status(load[0], ncpu)},
             "memory": mem | {"used_h": iec(mem["used"]), "total_h": iec(mem["total"]),
                              "available_h": iec(mem["available"])},

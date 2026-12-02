@@ -1,0 +1,8 @@
+OS: Debian GNU/Linux 13 (trixie) x86_64
+Host: KVM/QEMU Standard PC (Q35 + ICH9, 2009) (pc-q35-10.0)
+Kernel: Linux 6.12.48+deb13-amd64
+Packages: 431 (dpkg)
+CPU: AMD EPYC 7302 16-Core (4) @ 3.00 GHz
+GPU: RedHat Virtio 1.0 GPU
+Swap: 0 B / 5.12 GiB (0%)
+Local IP (eth0): 192.0.2.10/24

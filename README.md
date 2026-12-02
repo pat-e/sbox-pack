@@ -77,7 +77,7 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `wireguard` | WireGuard server (e.g. as a VPN exit), peer config generator | native |
 | `dashboard` | Server dashboard: load, disks, RAID, services, alerts, traffic | native |
 | `openspeedtest` | Browser speed test at `/speedtest/` | native (static) |
-| `cli-tools` | glances, btop, htop, eza, PowerShell | native |
+| `cli-tools` | glances, btop, htop, fastfetch, eza, PowerShell (`ll` alias; fastfetch at SSH login) | native |
 | `rclone` | rclone (cloud storage sync and mount), from its newest GitHub release; FUSE allows `--allow-other` mounts | native |
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Web apps | Docker |
 | `rtorrent` | rTorrent + ruTorrent ([crazymax/rtorrent-rutorrent](https://github.com/crazy-max/docker-rtorrent-rutorrent)); peers on 61963/tcp | Docker |
@@ -134,7 +134,7 @@ follows later releases.
 
 `https://<your host>/panel/` (your web login) has three pages:
 
-- **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services; system, disks and RAM; network traffic (live, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
+- **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services, Docker apps included, with their buttons; system (with fastfetch's summary when the cli-tools app is installed), disks and RAM; network traffic (live, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
 - **Containers**: every container with its state, status and image, and buttons to start, stop or restart an installed app (`docker compose start|stop|restart <app>`; a newly pulled image is only put in place by `sudo sbox update`, which saves the app first).
 - **Health**: alerts (acknowledge them there), failed units, RAID and SMART, certificates and timers, fail2ban bans and WireGuard peers. Blocks with nothing to show, such as RAID and SMART on a VM, are left out.
 
