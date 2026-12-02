@@ -398,9 +398,16 @@ function renderDocker(o) {
     d.containers.map((c) => el("tr", {}, el("td", { text: c.name }), el("td", {}, pill(c.state)), el("td", { text: c.status }),
       el("td", { class: "muted", text: c.image }), el("td", { class: "acts" }, containerButtons(o, c)))));
 }
+// Same thresholds as sbox-health's alerts: yellow once a quarter of the
+// lifetime is left (certbot renews with a third left), red under 7 days.
+function certClass(c) {
+  if (c.self_signed) return "warning";
+  if (c.days_left < 7) return "critical";
+  return c.days_left < (c.lifetime_days || 90) * 0.25 ? "warning" : "active";
+}
 function renderCerts(o) {
   const out = o.certs.map((c) => el("div", {}, el("b", { text: c.host }), " ",
-    pill(c.self_signed ? "self-signed" : c.days_left + " days", c.self_signed || c.days_left < 20 ? "warning" : "active"),
+    pill(c.self_signed ? "self-signed" : c.days_left + " days", certClass(c)),
     el("div", { class: "muted", text: `until ${c.not_after} · ${c.issuer}` })));
   if (o.timers.length) {
     const ts = (us) => us ? new Date(us / 1000).toLocaleString() : "–";

@@ -20,8 +20,19 @@ What it reads:
 
 Alerts it keeps in step: a degraded or inactive array (critical), a disk
 whose SMART health check fails (critical), a filesystem over 90 % (warning),
-each failed systemd unit (warning), a certificate expiring within 20 days
-(warning; within 7: critical), the self-signed placeholder still in use (info).
+each failed systemd unit (warning), and per certificate in /etc/nginx/ssl:
+  renewal late (warning)   less than a quarter of its lifetime left. Debian
+                           13's certbot renews at two thirds of the lifetime
+                           (a third left), so this means certbot has failed
+                           for days. Relative, because Let's Encrypt shortens
+                           lifetimes: 90 days, 64 from 2027-02-10, 45 from
+                           2028-02-16.
+  expires soon (critical)  under 7 days left, or expired. A separate alert,
+                           so acknowledging the renewal warning does not hide
+                           it.
+  self-signed (info)       only for the web host's own certificate (the
+                           placeholder before Let's Encrypt). Other
+                           self-signed copies there raise nothing.
 
 Exit codes: 0 ok, 1 error.
 """
@@ -43,8 +54,13 @@ from pathlib import Path
 from typing import Any
 
 DISK_FULL_PCT = 90.0
-CERT_WARN_DAYS = 20
+# Warn when less than this share of a certificate's lifetime is left (certbot
+# renews with a third left), and give the separate critical alert below this
+# many days.
+CERT_RENEWAL_LATE_SHARE = 0.25
 CERT_CRITICAL_DAYS = 7
+# Lifetime to assume when a certificate has no readable notBefore.
+CERT_DEFAULT_LIFETIME_DAYS = 90
 SMART_CACHE_SECONDS = 30 * 60
 SKIP_MOUNTS = ("/boot", "/boot/efi")
 
@@ -199,17 +215,25 @@ def failed_units() -> list[str] | None:
 
 
 def parse_cert(text: str, today: datetime.datetime) -> dict[str, Any] | None:
-    """openssl x509 -noout -subject -issuer -enddate output."""
+    """openssl x509 -noout -subject -issuer -startdate -enddate output."""
     fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
-    try:
-        end = datetime.datetime.strptime(fields["notAfter"].strip(), "%b %d %H:%M:%S %Y %Z")
-    except (KeyError, ValueError):
+
+    def stamp(key: str) -> datetime.datetime | None:
+        try:
+            value = datetime.datetime.strptime(fields[key].strip(), "%b %d %H:%M:%S %Y %Z")
+        except (KeyError, ValueError):
+            return None
+        return value.replace(tzinfo=datetime.UTC)
+
+    end, start = stamp("notAfter"), stamp("notBefore")
+    if end is None:
         return None
-    end = end.replace(tzinfo=datetime.UTC)
+    lifetime = round((end - start).total_seconds() / 86400) if start is not None and start < end else None
     subject, issuer = fields.get("subject", "").strip(), fields.get("issuer", "").strip()
     return {
         "not_after": end.isoformat(),
         "days_left": (end - today).days,
+        "lifetime_days": lifetime,
         "issuer": issuer,
         "self_signed": subject == issuer,
     }
@@ -219,11 +243,22 @@ def certificates(ssl_dir: Path) -> list[dict[str, Any]]:
     certs = []
     today = datetime.datetime.now(datetime.UTC)
     for pem in sorted(ssl_dir.glob("*/fullchain.pem")):
-        out = run(["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", str(pem)])
+        out = run(["openssl", "x509", "-noout", "-subject", "-issuer", "-startdate", "-enddate", "-in", str(pem)])
         info = parse_cert(out.stdout, today) if out is not None and out.returncode == 0 else None
         if info is not None:
             certs.append({"host": pem.parent.name, **info})
     return certs
+
+
+def web_host(conf: Path) -> str:
+    """SBOX_WEB_HOST from sbox.conf (the host nginx's site and vsftpd use)."""
+    try:
+        for line in conf.read_text().splitlines():
+            if line.startswith("SBOX_WEB_HOST="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return socket.getfqdn()
 
 
 def parse_wg_dump(text: str, names: Mapping[str, tuple[str, str]]) -> list[dict[str, Any]]:
@@ -307,14 +342,26 @@ def conditions(snapshot: Mapping[str, Any]) -> list[dict[str, str]]:
         if fs["used_pct"] > DISK_FULL_PCT:
             found.append({"id": f"health:disk-full:{fs['mount']}", "severity": "warning",
                           "message": f"{fs['mount']} is {fs['used_pct']}% full"})
+    web_host = snapshot.get("web_host")
     for cert in snapshot.get("certs", []):
+        host, left = cert["host"], cert["days_left"]
         if cert["self_signed"]:
-            found.append({"id": f"health:cert-selfsigned:{cert['host']}", "severity": "info",
-                          "message": f"{cert['host']} uses a self-signed certificate (sudo sbox install letsencrypt)"})
-        elif cert["days_left"] < CERT_WARN_DAYS:
-            severity = "critical" if cert["days_left"] < CERT_CRITICAL_DAYS else "warning"
-            found.append({"id": f"health:cert-expiry:{cert['host']}", "severity": severity,
-                          "message": f"the certificate for {cert['host']} expires in {cert['days_left']} days"})
+            if host == web_host:
+                found.append({"id": f"health:cert-selfsigned:{host}", "severity": "info",
+                              "message": f"{host} uses a self-signed certificate (sudo sbox install letsencrypt)"})
+            continue
+        lifetime = cert.get("lifetime_days") or CERT_DEFAULT_LIFETIME_DAYS
+        if left < 0:
+            found.append({"id": f"health:cert-expiry:{host}", "severity": "critical",
+                          "message": f"the certificate for {host} has expired"})
+        elif left < CERT_CRITICAL_DAYS:
+            found.append({"id": f"health:cert-expiry:{host}", "severity": "critical",
+                          "message": f"the certificate for {host} expires in {left} days"})
+        elif left < lifetime * CERT_RENEWAL_LATE_SHARE:
+            found.append({"id": f"health:cert-renewal:{host}", "severity": "warning",
+                          "message": f"the certificate for {host} expires in {left} days and was not renewed yet "
+                                     "(certbot renews with a third of its lifetime left; "
+                                     "see /var/log/letsencrypt/letsencrypt.log)"})
     for unit in snapshot.get("failed_units") or []:
         found.append({"id": f"health:unit-failed:{unit}", "severity": "warning",
                       "message": f"systemd unit {unit} has failed"})
@@ -351,6 +398,7 @@ def main(env: Mapping[str, str]) -> int:
         "smart": smart_cached(run_dir / "smart-cache.json"),
         "disks": disk_usage(parse_mounts((proc / "mounts").read_text())),
         "failed_units": failed_units(),
+        "web_host": web_host(Path(env.get("SBOX_CONF", "/etc/sbox-pack/sbox.conf"))),
         "certs": certificates(Path(env.get("SBOX_NGINX_SSL", "/etc/nginx/ssl"))),
         "wireguard": wireguard(Path(env.get("SBOX_WG_STATE", "/etc/sbox-pack/wireguard"))),
         "fail2ban": fail2ban(),

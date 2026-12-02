@@ -159,6 +159,8 @@ if sbox_marker_installed vsftpd; then
   sbox_vsftpd_render "${host}"
   sbox_systemctl restart vsftpd.service
 fi
+# The placeholder made for an earlier host name is no longer used.
+sbox_nginx_drop_placeholders
 
 # --- 7. renewal ---------------------------------------------------------------
 sbox_systemctl enable --now certbot.timer
@@ -166,5 +168,5 @@ log "Checking that renewal works (certbot renew --dry-run against the staging CA
 certbot renew --dry-run --cert-name "${host}" >/dev/null 2>&1 || warn "certbot renew --dry-run failed; look at /var/log/letsencrypt/letsencrypt.log. The current certificate is in place."
 
 expires=$(openssl x509 -noout -enddate -in "${SBOX_NGINX_SSL}/${host}/fullchain.pem" | cut -d= -f2)
-log "Certificate for ${host} installed; it expires ${expires}. certbot.timer renews it about 30 days before that, and the deploy hook reloads nginx and restarts vsftpd."
+log "Certificate for ${host} installed; it expires ${expires}. certbot.timer renews it when a third of its lifetime is left (about 30 days for a 90-day certificate), and the deploy hook reloads nginx and restarts vsftpd."
 log "Status any time: sudo /opt/sbox-pack/letsencrypt/sbox-le-install.sh --status"

@@ -101,19 +101,43 @@ class HealthConditionsTest(unittest.TestCase):
     def test_certificates(self) -> None:
         today = health.datetime.datetime(2026, 11, 29, tzinfo=health.datetime.UTC)
         le = health.parse_cert("subject=CN=host.example.com\nissuer=C=US, O=Let's Encrypt, CN=E6\n"
-                               "notAfter=Dec 10 12:00:00 2026 GMT\n", today)
-        self.assertEqual((le["days_left"], le["self_signed"]), (11, False))
+                               "notBefore=Sep 11 12:00:00 2026 GMT\nnotAfter=Dec 10 12:00:00 2026 GMT\n", today)
+        self.assertEqual((le["days_left"], le["lifetime_days"], le["self_signed"]), (11, 90, False))
         own = health.parse_cert("subject=CN=host.example.com\nissuer=CN=host.example.com\n"
                                 "notAfter=Nov 29 12:00:00 2027 GMT\n", today)
         self.assertTrue(own["self_signed"])
+        self.assertIsNone(own["lifetime_days"])
         self.assertIsNone(health.parse_cert("garbage", today))
-        soon = {**le, "host": "a.example.com", "days_left": 5}
-        found = health.conditions({"raid": [], "smart": [], "disks": [],
-                                   "certs": [{**le, "host": "b.example.com"}, soon, {**own, "host": "c.example.com"}]})
-        self.assertEqual([(c["id"], c["severity"]) for c in found],
-                         [("health:cert-expiry:b.example.com", "warning"),
-                          ("health:cert-expiry:a.example.com", "critical"),
-                          ("health:cert-selfsigned:c.example.com", "info")])
+
+        def found(certs: list[dict], web: str = "web.example.com") -> list[tuple[str, str]]:
+            return [(c["id"], c["severity"]) for c in health.conditions(
+                {"raid": [], "smart": [], "disks": [], "web_host": web, "certs": certs})]
+
+        # 90 days: certbot renews with 30 left; late below 22.5; critical below 7.
+        def cert(host: str, left: int, lifetime: int | None = 90) -> dict:
+            return {**le, "host": host, "days_left": left, "lifetime_days": lifetime}
+        self.assertEqual(found([cert("a.example.com", 30), cert("b.example.com", 23)]), [])
+        self.assertEqual(found([cert("a.example.com", 22)]), [("health:cert-renewal:a.example.com", "warning")])
+        self.assertEqual(found([cert("a.example.com", 6)]), [("health:cert-expiry:a.example.com", "critical")])
+        self.assertEqual(found([cert("a.example.com", -1)]), [("health:cert-expiry:a.example.com", "critical")])
+        # 64 and 45 days: certbot renews with 21 and 15 left, which must stay quiet.
+        self.assertEqual(found([cert("a.example.com", 21, 64), cert("b.example.com", 15, 45)]), [])
+        self.assertEqual(found([cert("a.example.com", 15, 64), cert("b.example.com", 11, 45)]),
+                         [("health:cert-renewal:a.example.com", "warning"),
+                          ("health:cert-renewal:b.example.com", "warning")])
+        # Unknown lifetime: assumed 90 days.
+        self.assertEqual(found([cert("a.example.com", 22, None)]), [("health:cert-renewal:a.example.com", "warning")])
+        # Self-signed: an alert only for the web host, never an expiry alert.
+        self.assertEqual(found([{**own, "host": "web.example.com", "days_left": 3},
+                                {**own, "host": "old.example.com", "days_left": 3}]),
+                         [("health:cert-selfsigned:web.example.com", "info")])
+
+    def test_web_host(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "sbox.conf"
+            conf.write_text("# sbox-pack settings. No passwords.\nSBOX_MASTER=seed\nSBOX_WEB_HOST=box.example.com\n")
+            self.assertEqual(health.web_host(conf), "box.example.com")
+            self.assertEqual(health.web_host(Path(tmp) / "missing"), health.socket.getfqdn())
 
     def test_mounts_filter(self) -> None:
         mounts = (

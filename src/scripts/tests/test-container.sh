@@ -417,8 +417,14 @@ rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/
 ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; filebrowser: no web login, shares open)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 80 -subj /CN=host.example.com \
-  -keyout "$lin/privkey.pem" -out "$lin/fullchain.pem" >/dev/null 2>&1
+# Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=
+# issuer), so sbox-health treats it as one and not as a placeholder.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=Test CA" \
+  -keyout /tmp/live/ca.key -out /tmp/live/ca.pem >/dev/null 2>&1
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=host.example.com \
+  -keyout "$lin/privkey.pem" -out /tmp/live/host.csr >/dev/null 2>&1
+openssl x509 -req -in /tmp/live/host.csr -CA /tmp/live/ca.pem -CAkey /tmp/live/ca.key -CAcreateserial -days 80 \
+  -out "$lin/fullchain.pem" >/dev/null 2>&1 || fail "could not sign the test certificate"
 [ ! -e /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy ] || fail "the deploy hook was installed although Let's Encrypt did not run"
 RENEWED_LINEAGE=$lin RENEWED_DOMAINS="host.example.com www.host.example.com" /opt/sbox-pack/letsencrypt/sbox-deploy >/dev/null || fail "the deploy hook failed"
 cmp -s "$lin/fullchain.pem" /etc/nginx/ssl/host.example.com/fullchain.pem || fail "the hook did not copy fullchain.pem"
@@ -430,9 +436,36 @@ import json, sys
 certs = {c["host"]: c for c in json.load(open("/run/sbox-pack/health.json"))["certs"]}
 assert certs[sys.argv[1]]["self_signed"], certs
 assert 75 <= certs["host.example.com"]["days_left"] <= 80, certs
+assert not certs["host.example.com"]["self_signed"] and certs["host.example.com"]["lifetime_days"] == 80, certs
 PYEOF
 /opt/sbox-pack/letsencrypt/sbox-le-install.sh --status >/dev/null || fail "sbox-le-install.sh --status"
 ok "deploy hook: copies, 0600 key, cert.json; health sees both certificates; le --status"
+
+# Placeholders left behind by a host name switch (migration 0011, and the LE
+# installer after its switch): an unused self-signed folder goes; the web
+# host's placeholder, a self-signed folder a config file names, and a
+# CA-signed copy stay. Only the web host's placeholder raises an alert.
+bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_nginx_selfsigned old.example.com; sbox_nginx_selfsigned kept.example.com' >/dev/null
+printf '%s\n' '# ssl_certificate /etc/nginx/ssl/kept.example.com/fullchain.pem;' >/etc/nginx/apps/my-kept.conf
+/opt/sbox-pack/scripts/sbox-health || fail "sbox-health with a leftover placeholder"
+bash /src/src/scripts/migrations/0011-drop-old-placeholders.sh >/dev/null || fail "migration 0011 failed"
+[ ! -e /etc/nginx/ssl/old.example.com ] || fail "the unused placeholder was not removed"
+for d in "$host" kept.example.com host.example.com; do
+  [ -s "/etc/nginx/ssl/$d/fullchain.pem" ] || fail "migration 0011 removed /etc/nginx/ssl/$d"
+done
+bash /src/src/scripts/migrations/0011-drop-old-placeholders.sh >/dev/null || fail "migration 0011 is not idempotent"
+/opt/sbox-pack/scripts/sbox-health || fail "sbox-health after migration 0011"
+python3 - "$host" <<'PYEOF' || fail "certificate alerts"
+import json, sys
+alerts = {a["id"]: a for a in json.load(open("/var/lib/sbox-pack/alerts.json"))["alerts"]}
+web = f"health:cert-selfsigned:{sys.argv[1]}"
+assert web in alerts and not alerts[web]["resolved"], alerts
+for other in ("old.example.com", "kept.example.com"):
+    assert f"health:cert-selfsigned:{other}" not in alerts, f"{other}: a self-signed certificate other than the web host's raised an alert"
+assert not any(k.startswith(("health:cert-renewal:host.example.com", "health:cert-expiry:host.example.com")) for k in alerts), alerts
+PYEOF
+rm -f /etc/nginx/apps/my-kept.conf; rm -rf /etc/nginx/ssl/kept.example.com
+ok "old placeholders: an unused self-signed one removed; the web host's, one a config names, and a CA-signed copy kept; self-signed alert only for the web host"
 
 # nftables app: no systemd, so the rules stay staged; load them by hand with
 # the real nft next to a table that stands in for Docker's.
