@@ -8,6 +8,7 @@ The `nginx` app sets up the only website on the server:
 | `nginx/snippets/*.conf` | `/etc/nginx/snippets/` | TLS settings, proxy headers, basic auth, ACME challenge |
 | `nginx/conf.d/*.conf` | `/etc/nginx/conf.d/` | http-level maps and zones |
 | `nginx/apps/<app>.conf` | `/etc/nginx/apps/<app>.conf` | one location per app, installed by that app |
+| (none) | `/srv/www/` (master:www-data, 2750, created empty) | your own web page at `https://<host>/`: see [website.md](../website.md) |
 
 Debian's `default` site is disabled; its file stays in `sites-available/`.
 
@@ -33,6 +34,7 @@ maintainer's explicit OK.
 | `/prowlarr/api/` | API key; Prowlarr answers 401 without it |
 | `= /qui` | only a redirect to `/qui/`, which is authenticated |
 | `/speedtest/`, `= /speedtest/downloading`, `= /speedtest/upload`, `= /speedtest` | public speed test, rate-limited (the last one only redirects) |
+| `/` (everything no app claims) | your own web page: static files from `/srv/www`, public on purpose ([website.md](../website.md)); the maintainer asked for it on 2026-12-02. Empty (as installed) it answers 404 everywhere; hidden files (`.git/`, `.env`) are always 404, and a folder without an index page is a 404, not a listing |
 
 `auth.conf` also drops the `Authorization` header before proxying, so no app
 behind basic auth sees the master's password.
@@ -52,7 +54,7 @@ behind basic auth sees the master's password.
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
 | `/jellyfin` | jellyfin (optional) | `http://127.0.0.1:8096` (`BaseUrl /jellyfin` in network.xml); `/jellyfin/startup…` with basic auth | Jellyfin |
 | `/panel` | dashboard | `http://127.0.0.1:8333` (sbox-dash as user `sboxdash`; answers under /panel itself; gets `X-Remote-User`) | basic auth |
-| `/speedtest/` | openspeedtest | files in `/srv/openspeedtest`; `downloading` and `upload` have their own locations ([speedtest/README.md](../../speedtest/README.md)) | none (public, rate-limited) |
+| `/speedtest/` | openspeedtest | files in `/srv/openspeedtest`; `downloading` and `upload` have their own locations ([speedtest/README.md](../../src/speedtest/README.md)) | none (public, rate-limited) |
 | `/rutorrent/` | rtorrent | `http://127.0.0.1:8080/` (the container's own nginx; prefix stripped; the `Authorization` header is passed on, because the container checks the same login again). Cross-site POSTs are refused here (`conf.d/sbox-rutorrent.conf`), since the image switches ruTorrent's CSRF check off | basic auth, twice |
 
 **`return` bypasses basic auth.** nginx handles `return` (and `rewrite ... last`)
@@ -62,3 +64,10 @@ login. A location that includes `auth.conf` must proxy or serve files, never
 
 fail2ban's jails watch the basic-auth failures and the apps' own login
 failures (see the fail2ban app).
+
+## Your own pages
+
+`/srv/www` and your own location files in `/etc/nginx/apps/` (named
+`my-<name>.conf`, so no app's remove ever deletes them) are explained in
+[website.md](../website.md), including a second domain with its own
+certificate.

@@ -8,6 +8,8 @@
 # /etc/htpasswd.d/htpasswd.<master>, /etc/nginx/ssl and the deploy hook.
 # Let's Encrypt's own copy of the certificate and its account stay in
 # /etc/letsencrypt; `sudo certbot delete --cert-name <host>` removes them.
+# Your own web page in /srv/www always stays (even with --purge): it holds
+# your files, not sbox-pack's.
 #
 # Usage: nginx.sh [--purge] [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -25,7 +27,7 @@ for arg in "$@"; do
     --purge) purge=1 ;;
     --dry-run) export SBOX_DRY_RUN=1 ;;
     -h | --help)
-      sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) usage_error "unknown argument: ${arg}" ;;
@@ -50,4 +52,7 @@ if ((purge)); then
   log "Let's Encrypt's certificate and account stay in /etc/letsencrypt (sudo certbot delete --cert-name <host>)."
 else
   log "nginx is stopped. Its config, the password file and the certificates stay; --purge removes them."
+fi
+if [[ -d "${SBOX_WWW}" ]]; then
+  log "Your web page files stay in ${SBOX_WWW} (sbox-pack never deletes them)."
 fi
