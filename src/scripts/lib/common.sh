@@ -3230,6 +3230,33 @@ sbox_nginx_selfsigned() {
   log "Created a self-signed placeholder certificate for ${host} (browsers warn until Let's Encrypt replaces it)."
 }
 
+# Delete the self-signed placeholders nothing uses any more: after Let's
+# Encrypt switched the site to another host name (sboxvm -> sboxvm.example.com),
+# the placeholder made for the old name stays in /etc/nginx/ssl/<old>/ and the
+# dashboard would list it. Removed only when the folder holds a self-signed
+# certificate (never a Let's Encrypt copy), is not the web host's, and no file
+# in /etc/nginx or /etc/vsftpd.conf names the folder (your own sites keep
+# theirs). Run by the LE installer after the switch and by migration 0011.
+sbox_nginx_drop_placeholders() {
+  local web dir name subject issuer
+  web=$(sbox_web_host)
+  [[ -d "${SBOX_NGINX_SSL}" ]] || return 0
+  for dir in "${SBOX_NGINX_SSL}"/*/; do
+    dir=${dir%/}
+    name=${dir##*/}
+    [[ -d "${dir}" && ! -L "${dir}" && "${name}" != "${web}" && -f "${dir}/fullchain.pem" ]] || continue
+    subject=$(openssl x509 -noout -subject -in "${dir}/fullchain.pem" 2>/dev/null) || continue
+    issuer=$(openssl x509 -noout -issuer -in "${dir}/fullchain.pem" 2>/dev/null) || continue
+    [[ "${subject#subject=}" == "${issuer#issuer=}" ]] || continue
+    if grep -rqsF -- "${dir}/" /etc/nginx /etc/vsftpd.conf; then
+      log "Keeping the self-signed certificate in ${dir}: a config file still uses it."
+      continue
+    fi
+    log "Removing the unused self-signed placeholder ${dir} (the site now uses ${web})."
+    sbox_run rm -rf -- "${dir}"
+  done
+}
+
 # Render the site for a host and enable it. IPv6 listeners only where the
 # kernel has IPv6; nginx refuses to start on [::] otherwise.
 sbox_nginx_render_site() {
