@@ -18,6 +18,7 @@ health = "/run/sbox-pack/health.json"
 docker_status = "/run/sbox-pack/docker-status.json"
 alerts = "/var/lib/sbox-pack/alerts.json"
 acks = "/var/lib/sbox-dash/acks.json"
+history_state = "/var/lib/sbox-dash/history.json"   # the Alerts page's purge cut-off
 
 [network]
 interface = ""                # empty: the interface of the default route

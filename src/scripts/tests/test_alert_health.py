@@ -231,6 +231,48 @@ class AlertStoreTest(unittest.TestCase):
         (entry,) = self.alerts()
         self.assertEqual((entry["resolved"], entry["acked"], entry["count"]), (False, False, 2))
 
+    def test_history_episodes_and_purge(self) -> None:
+        cond = [{"id": "health:disk-full:/", "severity": "warning", "message": "/ is 95% full"}]
+        for _ in range(3):
+            self.run_main("sync", "health", stdin=json.dumps(cond))
+        self.run_main("sync", "health", stdin="[]")
+        self.run_main("sync", "health", stdin=json.dumps(cond))
+        self.run_main("sync", "health", stdin="[]")
+        history = json.loads(self.store.read_text())["history"]
+        # Two episodes: seen 3 times, then once; each with its own opening time.
+        self.assertEqual([(e["id"], e["seen"]) for e in history], [("health:disk-full:/", 3), ("health:disk-full:/", 1)])
+        self.assertTrue(all(e["opened"] <= e["resolved"] for e in history))
+        self.assertEqual(self.alerts()[0]["count"], 4)  # the entry keeps the total
+        data = json.loads(self.store.read_text())
+        data["history"][0]["resolved"] = "2026-01-01T00:00:00+00:00"
+        self.store.write_text(json.dumps(data))
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.run_main("purge", "30"), 0)
+            self.assertEqual(len(json.loads(self.store.read_text())["history"]), 1)
+            self.assertEqual(self.run_main("history"), 0)
+            self.assertEqual(self.run_main("purge", "all"), 0)
+        data = json.loads(self.store.read_text())
+        self.assertEqual((data["history"], data["alerts"]), ([], []))
+        self.assertEqual(self.run_main("purge", "soon"), 2)
+
+    def test_old_store_gets_a_history(self) -> None:
+        self.store.write_text(json.dumps({"version": 1, "alerts": [
+            {"id": "a", "source": "health", "severity": "info", "message": "m", "first_seen": "2026-11-01T00:00:00+00:00",
+             "last_seen": "2026-11-01T01:00:00+00:00", "count": 5, "acked": False, "resolved": True,
+             "resolved_at": "2026-11-01T01:01:00+00:00"}]}))
+        self.run_main("sync", "health", stdin="[]")
+        (ep,) = json.loads(self.store.read_text())["history"]
+        self.assertEqual((ep["id"], ep["opened"], ep["resolved"], ep["seen"]),
+                         ("a", "2026-11-01T00:00:00+00:00", "2026-11-01T01:01:00+00:00", 5))
+
+    def test_history_is_capped(self) -> None:
+        data = alert.empty_store()
+        for i in range(alert.MAX_HISTORY + 5):
+            alert.raise_alert(data, f"x:{i}", "health", "info", "x")
+            alert.resolve(data, f"x:{i}")
+        self.assertEqual(len(data["history"]), alert.MAX_HISTORY)
+        self.assertEqual(data["history"][-1]["id"], f"x:{alert.MAX_HISTORY + 4}")
+
     def test_sync_leaves_other_sources_alone(self) -> None:
         self.run_main("DegradedArray", "/dev/md0")
         self.run_main("sync", "health", stdin="[]")

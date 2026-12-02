@@ -7,13 +7,22 @@ Who calls it (installed as /usr/local/sbin/sbox-alert by the base app):
   smartd           -M exec in /etc/smartd.conf: no arguments, the details
                    arrive in SMARTD_* environment variables
   sbox-health      sbox-alert sync health  (current conditions as JSON on stdin)
-  an admin         sbox-alert list | sbox-alert ack ID
+  an admin         sbox-alert list | history | ack ID | purge DAYS|all
 
 The store is /var/lib/sbox-pack/alerts.json (root, 0644), a JSON object
-{"version": 1, "alerts": [...]}. Writers hold an exclusive lock on
-alerts.json.lock and replace the file atomically, so mdadm, smartd and the
-health timer cannot lose each other's entries. An alert is identified by its
-id: seeing it again bumps count and last_seen instead of adding a duplicate.
+{"version": 1, "alerts": [...], "history": [...]}. Writers hold an
+exclusive lock on alerts.json.lock and replace the file atomically, so mdadm,
+smartd and the health timer cannot lose each other's entries. An alert is
+identified by its id: seeing it again bumps count and last_seen instead of
+adding a duplicate.
+
+"alerts" holds one entry per id: its current state. When an alert resolves
+(its condition is gone), the episode is also appended to "history": id,
+source, severity, message, opened, resolved, seen (times raised in that
+episode). The newest MAX_HISTORY episodes are kept; the dashboard's Alerts
+page shows them and can hide older ones (its own cut-off, no write here).
+`sbox-alert purge DAYS|all` deletes episodes resolved more than DAYS days ago
+(and resolved entries in "alerts") for real.
 Nothing is mailed or pushed; the dashboard shows the store.
 
 Exit codes: 0 ok, 1 error, 2 usage.
@@ -35,6 +44,7 @@ from typing import Any
 
 STORE_DEFAULT = "/var/lib/sbox-pack/alerts.json"
 MAX_ALERTS = 200
+MAX_HISTORY = 1000
 SEVERITIES = ("critical", "warning", "info")
 
 # mdadm(8) "MONITOR MODE" event names. RebuildNN (Rebuild20, ...) is progress.
@@ -70,7 +80,9 @@ Usage:
   sbox-alert                                   (smartd -M exec, SMARTD_* set)
   sbox-alert sync SOURCE < conditions.json     (sbox-health)
   sbox-alert list
+  sbox-alert history
   sbox-alert ack ID
+  sbox-alert purge DAYS|all                    (delete history resolved > DAYS ago)
 """
 
 
@@ -79,7 +91,7 @@ def now() -> str:
 
 
 def empty_store() -> dict[str, Any]:
-    return {"version": 1, "alerts": []}
+    return {"version": 1, "alerts": [], "history": []}
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -96,7 +108,24 @@ def load(path: Path) -> dict[str, Any]:
         return empty_store()
     if not isinstance(data, dict) or not isinstance(data.get("alerts"), list):
         return empty_store()
+    if not isinstance(data.get("history"), list):
+        # Stores from before the history: their resolved entries are the
+        # history so far.
+        data["history"] = [episode(a) for a in data["alerts"] if a.get("resolved")]
     return data
+
+
+def episode(alert: Mapping[str, Any]) -> dict[str, Any]:
+    """One closed occurrence of an alert, for the history."""
+    return {
+        "id": alert.get("id"),
+        "source": alert.get("source"),
+        "severity": alert.get("severity"),
+        "message": alert.get("message"),
+        "opened": alert.get("opened") or alert.get("first_seen"),
+        "resolved": alert.get("resolved_at"),
+        "seen": int(alert.get("count", 1)) - int(alert.get("opened_count", 0)),
+    }
 
 
 def save(path: Path, data: Mapping[str, Any]) -> None:
@@ -138,9 +167,12 @@ def raise_alert(data: dict[str, Any], alert_id: str, source: str, severity: str,
             alert["message"] = message
             if alert.get("resolved"):
                 # The condition came back: show it again, even if it was acked.
+                # A new episode for the history starts here.
                 alert["resolved"] = False
                 alert["resolved_at"] = None
                 alert["acked"] = False
+                alert["opened"] = stamp
+                alert["opened_count"] = alert["count"] - 1
             return alert
     alert = {
         "id": alert_id,
@@ -149,6 +181,8 @@ def raise_alert(data: dict[str, Any], alert_id: str, source: str, severity: str,
         "message": message,
         "first_seen": stamp,
         "last_seen": stamp,
+        "opened": stamp,
+        "opened_count": 0,
         "count": 1,
         "acked": False,
         "resolved": False,
@@ -164,6 +198,9 @@ def resolve(data: dict[str, Any], alert_id: str) -> bool:
         if alert.get("id") == alert_id and not alert.get("resolved"):
             alert["resolved"] = True
             alert["resolved_at"] = now()
+            history = data.setdefault("history", [])
+            history.append(episode(alert))
+            del history[:-MAX_HISTORY]
             return True
     return False
 
@@ -178,6 +215,20 @@ def prune(data: dict[str, Any]) -> None:
                 break
             oldest = min(victims, key=lambda a: a.get("last_seen", ""))
             alerts.remove(oldest)
+
+
+def purge(data: dict[str, Any], days: int | None, today: datetime.datetime | None = None) -> int:
+    """Delete history episodes (and resolved entries) resolved before today - days; None = all."""
+    today = today or datetime.datetime.now(datetime.UTC)
+    cutoff = None if days is None else (today - datetime.timedelta(days=days)).isoformat()
+
+    def old(stamp: Any) -> bool:
+        return cutoff is None or str(stamp or "") < cutoff
+
+    before = len(data.get("history", []))
+    data["history"] = [e for e in data.get("history", []) if not old(e.get("resolved"))]
+    data["alerts"] = [a for a in data["alerts"] if not (a.get("resolved") and old(a.get("resolved_at")))]
+    return before - len(data["history"])
 
 
 def sync(data: dict[str, Any], source: str, conditions: list[Mapping[str, Any]]) -> tuple[int, int]:
@@ -235,6 +286,19 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
             print(f"{alert['last_seen']}  {state:8}  {alert['severity']:8}  x{alert['count']:<4} "
                   f"{alert['id']}  {alert['message']}")
         return 0
+    if args and args[0] == "history":
+        for ep in load(store)["history"]:
+            print(f"{ep.get('opened')} .. {ep.get('resolved')}  {ep.get('severity')!s:8}  x{ep.get('seen')!s:<4} "
+                  f"{ep.get('id')}  {ep.get('message')}")
+        return 0
+    if len(args) == 2 and args[0] == "purge":
+        if args[1] != "all" and not args[1].isdigit():
+            print("sbox-alert: purge takes a number of days or 'all'", file=sys.stderr)
+            return 2
+        with locked_store(store) as data:
+            gone = purge(data, None if args[1] == "all" else int(args[1]))
+        print(f"sbox-alert: {gone} history entries deleted.")
+        return 0
     if len(args) == 2 and args[0] == "ack":
         with locked_store(store) as data:
             for alert in data["alerts"]:
@@ -255,7 +319,7 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         with locked_store(store) as data:
             sync(data, args[1], conditions)
         return 0
-    if len(args) in (2, 3) and args[0] not in ("list", "ack", "sync"):
+    if len(args) in (2, 3) and args[0] not in ("list", "history", "ack", "sync", "purge"):
         alert_id, severity, message = mdadm_alert(args[0], args[1], args[2] if len(args) == 3 else None)
         with locked_store(store) as data:
             raise_alert(data, alert_id, "mdadm", severity, message)
