@@ -7,7 +7,8 @@
 #   without a GUI login, qBittorrent open only for the gateway nginx uses;
 #   FileBrowser, qui and qBittorrent (for other containers) take the master
 #   login and refuse a wrong one. `sbox logins` re-applies and
-#   refuses a wrong master password; migration 0005 converts an old setup. Jellyfin (a 1 GB image) is left out; its wizard helper
+#   refuses a wrong master password; migration 0005 converts an old setup.
+#   Sonarr gets ~/tv as its root folder (install, migration 0012). Jellyfin (a 1 GB image) is left out; its wizard helper
 #   is the same code path as the others (applogin.py).
 # Run by check.sh with SBOX_CHECK_FULL=1. Needs Docker with --privileged and
 # network (downloads the images). Exit codes: 0 ok, 1 failed, 77 skipped.
@@ -122,6 +123,30 @@ st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
 ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser (admin gone), qui and qBittorrent (for other apps) take the master login and refuse a wrong one"
+
+# Sonarr's root folder: ~/tv from the install; migration 0012 adds it when
+# missing, keeps the user's own, says "already" on a re-run and leaves a
+# stopped Sonarr alone with a note.
+key=$(sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' /home/seed/docker/sonarr/config.xml)
+rf() { local sub=${1:-}; [ $# -gt 0 ] && shift; curl -s -H "X-Api-Key: ${key}" "http://127.0.0.1:8989/sonarr/api/v3/rootfolder${sub}" "$@"; }
+rf_paths() { rf | python3 -c 'import json, sys; print(" ".join(sorted(f["path"] for f in json.load(sys.stdin))))'; }
+[ "$(rf_paths)" = /home/seed/tv ] || fail "Sonarr's root folders after the install: $(rf_paths)"
+grep -q 'Sonarr: root folder /home/seed/tv is set' /home/seed/install_log.txt || fail "no root folder note"
+install -d -o seed -g seed /home/seed/mytv
+rf "" -X POST -H 'Content-Type: application/json' -d '{"path":"/home/seed/mytv"}' >/dev/null
+id=$(rf | python3 -c 'import json, sys; print(next(f["id"] for f in json.load(sys.stdin) if f["path"] == "/home/seed/tv"))')
+rf "/${id}" -X DELETE >/dev/null
+[ "$(rf_paths)" = /home/seed/mytv ] || fail "could not prepare the root folders: $(rf_paths)"
+bash /opt/sbox-pack/scripts/migrations/0012-sonarr-root-folder.sh </dev/null >/tmp/mig12.out 2>&1 || { tail -n 20 /tmp/mig12.out; fail "migration 0012"; }
+[ "$(rf_paths)" = "/home/seed/mytv /home/seed/tv" ] || fail "root folders after migration 0012: $(rf_paths)"
+bash /opt/sbox-pack/scripts/migrations/0012-sonarr-root-folder.sh </dev/null >/tmp/mig12.out 2>&1 || { tail -n 20 /tmp/mig12.out; fail "migration 0012 (again)"; }
+grep -q 'Sonarr already has the root folder /home/seed/tv' /tmp/mig12.out && [ "$(rf_paths)" = "/home/seed/mytv /home/seed/tv" ] || { cat /tmp/mig12.out; fail "migration 0012 re-run"; }
+docker stop sonarr >/dev/null
+SECONDS=0
+bash /opt/sbox-pack/scripts/migrations/0012-sonarr-root-folder.sh </dev/null >/tmp/mig12.out 2>&1 || { tail -n 20 /tmp/mig12.out; fail "migration 0012 failed on a stopped Sonarr"; }
+[ "${SECONDS}" -lt 90 ] && grep -q 'was not added as its root folder' /tmp/mig12.out || { cat /tmp/mig12.out; fail "migration 0012 on a stopped Sonarr (${SECONDS} s)"; }
+docker start sonarr >/dev/null && wait_apps
+ok "Sonarr: root folder ~/tv set by the install; migration 0012 adds it next to the user's own, says already on a re-run, skips a stopped Sonarr"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }

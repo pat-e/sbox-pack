@@ -2101,6 +2101,38 @@ sbox_app_sso() {
   sbox_note "${label}: no second login; the web login is enough (single sign-on)."
 }
 
+# sbox_sonarr_rootfolder [--if-running]: ~/tv (the folder the sonarr app
+# creates and mounts at the same path) as Sonarr's root folder, so adding the
+# first series needs no trip to Settings > Media Management. Added through
+# Sonarr's API with the key from its config.xml, only when missing; root
+# folders the user added stay. Runs as the master (applogin.py). Called by
+# the sonarr install and by migration 0012; --if-running (the migration): a
+# stopped Sonarr or a missing ~/tv only gets a note, so the update goes on.
+sbox_sonarr_rootfolder() {
+  local dir path rc=0 wait=180 soft=0
+  [[ "${1:-}" == --if-running ]] && soft=1 wait=30
+  path="$(sbox_master_home)/tv"
+  if sbox_dry_run; then
+    log "Would add ${path} as Sonarr's root folder."
+    return 0
+  fi
+  dir=$(sbox_docker_dir)
+  if [[ -d "${path}" ]] && _sbox_wait_url "http://127.0.0.1:8989/sonarr/ping" "${wait}" &&
+    _sbox_wait_file "${dir}/sonarr/config.xml" 30 "<ApiKey>"; then
+    _sbox_applogin arr-rootfolder "http://127.0.0.1:8989/sonarr" "${dir}/sonarr/config.xml" v3 "${path}" || rc=$?
+  else
+    rc=1
+  fi
+  case "${rc}" in
+    0) sbox_note "Sonarr: root folder ${path} is set (Settings > Media Management); new series go there." ;;
+    3) log "Sonarr already has the root folder ${path}." ;;
+    *)
+      ((soft)) || die "could not add ${path} as Sonarr's root folder (is Sonarr running? sudo sbox install sonarr retries)."
+      sbox_note "Sonarr: ${path} was not added as its root folder (Sonarr not running, or the folder is missing). Add it in Settings > Media Management > Root Folders."
+      ;;
+  esac
+}
+
 # sbox_app_login <app> [fresh]: the app's login as decided above: single
 # sign-on where it can (sbox_app_sso), else the master user and password.
 # fresh: right after the first start (FileBrowser then deletes its admin
