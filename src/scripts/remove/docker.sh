@@ -7,7 +7,9 @@
 # packages, images (/var/lib/docker) and ~/docker stay.
 #
 # --purge also deletes daemon.json, Docker's apt source and key,
-# /usr/local/sbin/sbox-compose, and ~/docker/docker-compose.yml and .env.
+# /usr/local/sbin/sbox-compose, /etc/sysctl.d/90-sbox-ipv6-ra.conf (IPv6
+# router advertisements; the running value stays until a reboot), and
+# ~/docker/docker-compose.yml and .env.
 # App directories in ~/docker and /var/lib/docker still stay: remove them by
 # hand (apt purge docker-ce containerd.io && rm -rf /var/lib/docker
 # /var/lib/containerd) if you want the space back.
@@ -47,7 +49,7 @@ if ((purge)); then
   for f in "${dir}/docker-compose.yml" "${dir}/.env"; do
     [[ ! -L "${f}" ]] || die "refusing to delete ${f}: it is a symlink"
   done
-  sbox_run rm -f -- /etc/docker/daemon.json /etc/apt/sources.list.d/sbox-docker.sources "${SBOX_DOCKER_DROPIN}" \
+  sbox_run rm -f -- /etc/docker/daemon.json /etc/apt/sources.list.d/sbox-docker.sources "${SBOX_DOCKER_DROPIN}" "${SBOX_IPV6_RA_CONF}" \
     /etc/apt/keyrings/docker.gpg /usr/local/sbin/sbox-compose \
     "${dir}/docker-compose.yml" "${dir}/.env"
 fi

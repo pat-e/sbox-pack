@@ -178,6 +178,7 @@ Edit them freely. sbox-pack remembers what it installed (`/var/lib/sbox-pack/fil
 - FTP-only users get the shell `/usr/sbin/nologin`, are chrooted to their home, can't log in over SSH (`AllowUsers` / `DenyGroups`) and have no sudo.
 - SSH: root login is disabled, and only the master user is allowed.
 - Container ports bind to `127.0.0.1`. The only public ports are explicit P2P/sync exceptions.
+- IPv6: on a server with a public IPv6 address the containers use IPv6 too, so trackers and peers that have only IPv6 work, and the P2P/sync ports also accept IPv6 (`SBOX_DOCKER_IPV6` in `/etc/sbox-pack/sbox.conf`; [docker/README.md](../src/docker/README.md#the-compose-project-docker)). qBittorrent uses IPv6 fully; rTorrent depends on the version in its image.
 - The firewall never flushes Docker's or fail2ban's rules. Every firewall change is applied with a timed auto-revert.
 - **No secrets in this repo.** Passwords are never passed as arguments or logged. Server-specific values live only on the server.
 

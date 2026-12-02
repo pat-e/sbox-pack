@@ -99,6 +99,14 @@ render() {
   for f in "${frags[@]}"; do
     fragment_body "${f}" || die "${f} is not a valid compose fragment"
   done
+  if sbox_docker_ipv6; then
+    printf '%s\n' \
+      "# SBOX_DOCKER_IPV6=yes (/etc/sbox-pack/sbox.conf): the network has IPv6 as" \
+      "# well (a private /64 Docker picks, translated to the server's address)." \
+      "networks:" \
+      "  default:" \
+      "    enable_ipv6: true"
+  fi
 }
 
 cmd_install() {

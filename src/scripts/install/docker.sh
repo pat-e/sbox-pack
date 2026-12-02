@@ -7,14 +7,19 @@
 #   - /etc/apt/keyrings/docker.gpg (only Docker's release key) and
 #     /etc/apt/sources.list.d/sbox-docker.sources (apt)
 #   - docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin,
-#     docker-compose-plugin. Never Debian's docker.io, docker-compose (v1)
-#     or python3-docker: they conflict with docker-ce.
+#     docker-compose-plugin. Never Debian's docker.io or docker-compose (v1):
+#     they conflict with docker-ce. (python3-docker, a client library that
+#     the cli-tools app installs for glances, is fine.)
 #   - /etc/docker/daemon.json (dockerd, at start): log rotation for every
 #     container; ip-forward-no-drop, so the FORWARD policy stays ACCEPT and
 #     WireGuard forwarding keeps working
 #   - the master user in group docker, as in Docker's post-install guide:
 #     docker and docker compose work without sudo. That group is
 #     root-equivalent (docker/README.md). It applies from the next login.
+#   - IPv6 for the containers when the server has a public IPv6 address
+#     (SBOX_DOCKER_IPV6 in sbox.conf, decided once; unattended:
+#     SBOX_DOCKER_IPV6=yes|no), plus /etc/sysctl.d/90-sbox-ipv6-ra.conf when
+#     the uplink learns IPv6 from router advertisements (common.sh)
 #   - ~/docker (0750, the master user's), with .env from docker/.env.example
 #     (PUID, PGID, TZ; written once, then yours) and docker-compose.yml from
 #     sbox-compose
@@ -37,7 +42,7 @@ case "${1:-}" in
   "") ;;
   --dry-run) export SBOX_DRY_RUN=1 ;;
   -h | --help)
-    sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *) usage_error "unknown argument: $1" ;;
@@ -56,7 +61,7 @@ home=$(sbox_master_home)
 log "docker app: docker-ce from download.docker.com, ${user} in group docker, Compose project in ${home}/docker."
 
 # Debian's engine packages would be swapped against docker-ce's by apt.
-for pkg in docker.io docker-compose podman-docker python3-docker; do
+for pkg in docker.io docker-compose podman-docker; do
   if [[ "$(dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null || true)" == "install ok installed" ]]; then
     die "${pkg} is installed. sbox-pack uses docker-ce and changes nothing while Debian's ${pkg} is present."
   fi
@@ -127,6 +132,9 @@ else
   sbox_run chown "${user}:${group}" "${dir}/.env"
 fi
 sbox_run ln -sfn "${SBOX_ROOT}/scripts/sbox-compose" /usr/local/sbin/sbox-compose
+sbox_docker_ipv6_decide
+sbox_ipv6_keep_ra
 bash "${SBOX_ROOT}/scripts/sbox-compose" install
+sbox_docker_network_sync
 
 sbox_note "docker app done. As ${user} (after logging in again): cd ~/docker && docker compose ps"

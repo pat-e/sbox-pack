@@ -50,6 +50,20 @@ takes the user out of the group again.
   `~/docker/<app>/` unless `--purge`. Download and media directories are
   never deleted.
 - Compose commands from sbox-pack run as the master user in `~/docker`.
+- **IPv6.** The Compose network (`sbox_default`) gets IPv6 when
+  `SBOX_DOCKER_IPV6=yes` in `/etc/sbox-pack/sbox.conf`: `sbox-compose` adds
+  `networks: default: enable_ipv6: true`. Docker picks a private /64 (ULA),
+  translates the containers' IPv6 traffic to the server's address, as it does
+  for IPv4, and publishes the P2P/sync ports on IPv6 too. The docker app
+  sets `yes` once when the server has a public IPv6 address and an IPv6
+  default route (unattended: `SBOX_DOCKER_IPV6=yes|no`); a short outage
+  never flips it. Switch it by editing the line, then `sudo sbox update`:
+  the network is re-created and every container restarts once (stopped ones
+  stay stopped).
+  Docker turns on IPv6 forwarding for that network. A server that learns
+  its IPv6 route from router advertisements (`accept_ra=1`, SLAAC) would
+  then lose it, so sbox-pack writes `/etc/sysctl.d/90-sbox-ipv6-ra.conf`
+  (`accept_ra = 2` for the uplink) there.
 - `sbox-compose diff` shows what a re-render would change;
   `scripts/update-docker.sh` (run by `sbox update`) re-renders, pulls,
   recreates changed containers and prunes dangling images.

@@ -19,5 +19,12 @@ Not opened: Jellyfin 7359/udp, Syncthing 21027/udp (LAN discovery), and every
 service bound to 127.0.0.1.
 
 Docker-published ports are DNAT'd before the input hook and pass Docker's
-own forward chains; that is why every container port except the two P2P
+own forward chains; that is why every container port except the P2P/sync
 ports binds to 127.0.0.1.
+
+**IPv6.** On a server with a public IPv6 address the containers use IPv6
+too (`SBOX_DOCKER_IPV6=yes` in `/etc/sbox-pack/sbox.conf`, decided at the
+docker app's install or by migration 0014; maintainer's OK 2026-12-03). The
+three Docker rows above (61963, 42181, 22000) are then reachable over IPv6
+as well, by the same Docker rules; nothing else changes: ports bound to
+127.0.0.1 have no IPv6 side. Without `yes` they are IPv4-only.
