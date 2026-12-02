@@ -2144,16 +2144,18 @@ sbox_ipv6_keep_ra() {
 # stopped are stopped again. qBittorrent's login bypass follows the IPv4
 # gateway if it moved. No network yet: the first `up` creates it right.
 sbox_docker_network_sync() {
-  local want=false have gw_old gw_new
+  local want=false onoff=off have gw_old gw_new
   local -a stopped=()
-  sbox_docker_ipv6 && want=true
+  if sbox_docker_ipv6; then
+    want=true onoff=on
+  fi
   have=$(docker network inspect sbox_default -f '{{.EnableIPv6}}' 2>/dev/null) || return 0
   [[ "${have}" != "${want}" ]] || return 0
   if [[ -z "$(sbox_compose_profiles_get)" ]]; then
-    log "No Docker app is enabled; the next one re-creates the network with IPv6 $([[ "${want}" == true ]] && echo on || echo off)."
+    log "No Docker app is enabled; the next one re-creates the network with IPv6 ${onoff}."
     return 0
   fi
-  log "The Docker network switches IPv6 $([[ "${want}" == true ]] && echo on || echo off): every container restarts once."
+  log "The Docker network switches IPv6 ${onoff}: every container restarts once."
   sbox_dry_run && return 0
   gw_old=$(sbox_docker_gateway) || gw_old=""
   sbox_capture_lines stopped sbox_compose ps --all --status exited --services
@@ -2166,7 +2168,7 @@ sbox_docker_network_sync() {
     log "The network's IPv4 gateway moved (${gw_old:-?} -> ${gw_new:-?}); qBittorrent's bypass for nginx follows."
     sbox_app_sso qbittorrent
   fi
-  sbox_note "Docker network: IPv6 $([[ "${want}" == true ]] && echo on || echo off); every container was restarted once."
+  sbox_note "Docker network: IPv6 ${onoff}; every container was restarted once."
 }
 
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
