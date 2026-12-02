@@ -134,11 +134,17 @@ follows later releases.
 
 ## Dashboard
 
-`https://<your host>/panel/` (your web login) has three pages:
+`https://<your host>/panel/` (your web login) has four pages:
 
 - **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services, Docker apps included, with their buttons; system (with fastfetch's summary when the cli-tools app is installed), disks and RAM; network traffic (live, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
 - **Containers**: every container with its state, status and image, and buttons to start, stop or restart an installed app (`docker compose start|stop|restart <app>`; a newly pulled image is only put in place by `sudo sbox update`, which saves the app first).
 - **Health**: alerts (acknowledge them there), failed units, RAID and SMART, certificates and timers, fail2ban bans and WireGuard peers. Blocks with nothing to show, such as RAID and SMART on a VM, are left out.
+- **Alerts**: the current alerts and the **history**, i.e. every alert whose cause is gone, with when it opened, when it was resolved, how long it lasted and how often it was seen.
+  - **Export as text file** downloads both lists as a `.txt` file.
+  - **Purge** hides history older than 30, 60 or 90 days, or all of it, on this page and in the export. Current alerts are never purged.
+  - The server itself keeps the newest 1000 history entries. To delete them for real: `sudo sbox-alert purge 30` (or `all`); `sudo sbox-alert history` lists them in the terminal.
+
+Certificate alerts follow the certificate's lifetime: a warning when less than a quarter of it is left (certbot renews with a third left, so it has been failing for days), and a separate critical alert under 7 days.
 
 The service buttons start, stop, restart, enable or disable the bare services of installed apps (nginx only reload/restart).
 

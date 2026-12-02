@@ -37,5 +37,34 @@
    "resolved": true,
    "resolved_at": "2026-11-28T12:01:00+00:00"
   }
+ ],
+ "history": [
+  {
+   "id": "health:cert-selfsigned:sbox.example.com",
+   "source": "health",
+   "severity": "info",
+   "message": "sbox.example.com uses a self-signed certificate (sudo sbox install letsencrypt)",
+   "opened": "2026-11-28T10:00:00+00:00",
+   "resolved": "2026-11-28T12:01:00+00:00",
+   "seen": 3
+  },
+  {
+   "id": "health:unit-failed:vsftpd.service",
+   "source": "health",
+   "severity": "warning",
+   "message": "systemd unit vsftpd.service has failed",
+   "opened": "2026-09-14T02:10:00+00:00",
+   "resolved": "2026-09-14T02:31:00+00:00",
+   "seen": 21
+  },
+  {
+   "id": "health:disk-full:/",
+   "source": "health",
+   "severity": "warning",
+   "message": "/ is 91.4% full",
+   "opened": "2026-07-02T18:00:00+00:00",
+   "resolved": "2026-07-03T09:45:00+00:00",
+   "seen": 946
+  }
  ]
 }

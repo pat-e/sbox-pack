@@ -104,6 +104,13 @@ button.boot.off { color: var(--muted); }
 .alert:last-child { border-bottom: 0; }
 .alert .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .alert.acked { opacity: .55; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 13px; }
+a.btn { font-size: 12px; padding: 3px 9px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg);
+        color: var(--text); text-decoration: none; }
+a.btn:hover { border-color: var(--accent); }
+select { font: inherit; font-size: 12px; padding: 2px 4px; border-radius: 5px; border: 1px solid var(--line);
+         background: var(--bg); color: var(--text); }
+#history td.msg { min-width: 16em; overflow-wrap: break-word; }
 canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
 .legend { font-size: 12px; color: var(--muted); }
 .legend b { font-variant-numeric: tabular-nums; color: var(--text); }
@@ -125,10 +132,11 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
     <li><a href="#overview" data-page="overview">Overview</a></li>
     <li><a href="#containers" data-page="containers">Containers</a></li>
     <li><a href="#health" data-page="health">Health <span class="count" id="alertcount" title="open alerts" hidden></span></a></li>
+    <li><a href="#alerts" data-page="alerts">Alerts</a></li>
   </ul>
   <div id="apps" hidden><h3>Apps</h3><ul id="applinks"></ul></div>
 </nav>
-<!-- One page, three views: the hash (#containers, #health) picks which
+<!-- One page, four views: the hash (#containers, #health, #alerts) picks which
      blocks show. A block with nothing to show (no RAID or SMART on a VM,
      WireGuard not installed, no open alert) is left out. -->
 <main>
@@ -158,6 +166,22 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
   <section data-page="health"><h2>Certificates and timers</h2><div id="certs"></div></section>
   <section data-page="health"><h2>fail2ban</h2><div id="f2b"></div></section>
   <section data-page="health"><h2>WireGuard</h2><div id="wg"></div></section>
+  <!-- Alerts: the current ones and the history (alerts whose condition is
+       gone). Purge only hides older history here and in the export (a
+       cut-off kept by the dashboard); the server keeps at most 1000 entries. -->
+  <section class="wide" data-page="alerts">
+    <h2>Alerts</h2>
+    <div class="toolbar">
+      <a class="btn" href="api/alerts.txt" download>Export as text file</a>
+      <label>Purge history <select id="purgeage">
+        <option value="30">older than 30 days</option><option value="60">older than 60 days</option>
+        <option value="90">older than 90 days</option><option value="all">all</option></select></label>
+      <button id="purgebtn">Purge</button>
+      <span class="muted" id="cutoff"></span>
+    </div>
+    <h3>Current</h3><div id="curalerts"></div>
+    <h3>History</h3><div class="scroll"><table id="history"></table></div>
+  </section>
 </main>
 </div>
 <div id="toast"></div>
@@ -203,7 +227,7 @@ function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.style.display = "none"; }, 4000); }
 
 // ---- pages: the hash picks the view; empty sections stay hidden ----
-const PAGES = ["overview", "containers", "health"];
+const PAGES = ["overview", "containers", "health", "alerts"];
 let page = "overview";
 function sectionOf(id) { return $(id).closest("section"); }
 function applyVisibility() {
@@ -217,6 +241,7 @@ function showPage() {
   const h = location.hash.slice(1);
   page = PAGES.includes(h) ? h : "overview";
   applyVisibility();
+  if (page === "alerts") loadAlerts();
 }
 function setEmpty(id, empty) { sectionOf(id).dataset.empty = empty ? "1" : "0"; applyVisibility(); }
 window.addEventListener("hashchange", showPage);
@@ -356,7 +381,8 @@ function renderServices(o) {
 function alertRow(a) {
     const btn = a.acked ? null : el("button", { text: "ack" });
     if (btn) btn.addEventListener("click", async () => { btn.disabled = true;
-      try { await post("api/ack", { id: a.id }); await overview(); } catch (e) { toast(e.message); btn.disabled = false; } });
+      try { await post("api/ack", { id: a.id }); await overview(); if (page === "alerts") await loadAlerts(); }
+      catch (e) { toast(e.message); btn.disabled = false; } });
     return el("div", { class: "alert" + (a.acked ? " acked" : "") }, pill(a.severity),
       el("div", { class: "msg" }, el("div", { text: a.message }), el("div", { class: "muted", text: `${a.source} · ${a.count}× · last ${a.last_seen}` })), btn);
 }
@@ -369,6 +395,32 @@ function renderAlerts(o) {
   fill($("alerts"), o.alerts.length ? o.alerts.map(alertRow) : el("span", { class: "muted", text: "no alerts" }));
   document.title = (open ? `(${open}) ` : "") + "sbox dashboard";
 }
+// ---- alerts page: current alerts, history, export, purge ----
+function when(iso) { return iso ? new Date(iso).toLocaleString() : "?"; }
+async function loadAlerts() {
+  try {
+    const d = await get("api/alerts");
+    fill($("curalerts"), d.open.length ? d.open.map(alertRow) : el("span", { class: "muted", text: "no alerts" }));
+    $("cutoff").textContent = d.cutoff ? "history since " + when(d.cutoff) : "";
+    if (!d.history.length) { fill($("history"), el("tr", {}, el("td", { class: "muted", text: "No past alerts." }))); return; }
+    fill($("history"),
+      el("tr", {}, ["Severity", "Alert", "Opened", "Resolved", "Lasted", "Seen"].map((t) => el("th", { text: t }))),
+      d.history.map((e) => el("tr", {}, el("td", {}, pill(e.severity || "info")),
+        el("td", { class: "msg" }, el("div", { text: e.message }), el("div", { class: "muted", text: `${e.source} · ${e.id}` })),
+        el("td", { text: when(e.opened) }), el("td", { text: when(e.resolved) }),
+        el("td", { text: e.opened && e.resolved ? dur((Date.parse(e.resolved) - Date.parse(e.opened)) / 1000) : "?" }),
+        el("td", { class: "num", text: e.seen == null ? "?" : e.seen + "×" }))));
+  } catch (e) { fill($("curalerts"), el("span", { class: "err", text: e.message })); }
+}
+$("purgebtn").addEventListener("click", async () => {
+  const v = $("purgeage").value, what = v === "all" ? "the whole alert history" : `alert history older than ${v} days`;
+  if (!confirm(`Purge ${what}? It disappears from this page and from the export.`)) return;
+  $("purgebtn").disabled = true;
+  try { await post("api/purge", { older_than: v === "all" ? "all" : Number(v) }); toast("History purged."); await loadAlerts(); }
+  catch (e) { toast(e.message); }
+  $("purgebtn").disabled = false;
+});
+
 // Container buttons: only for containers on the server's whitelist (the
 // installed Docker apps). The server runs sbox-container through sudo, which
 // does "docker compose start|stop|restart <app>"; the page never talks to
@@ -464,6 +516,7 @@ async function overview() {
     for (const f of [renderLinks, renderGlance, renderSystem, renderRam, renderHealth, renderDisks, renderRaid, renderServices, renderAlerts, renderDocker, renderCerts, renderWg, renderF2b]) {
       try { f(o); } catch (e) { console.error(f.name, e); }
     }
+    if (page === "alerts") await loadAlerts();
     $("status").textContent = "updated " + new Date().toLocaleTimeString();
   } catch (e) { $("status").textContent = e.message; }
 }

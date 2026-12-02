@@ -24,9 +24,12 @@ How it runs (installed by the dashboard app):
     whitelist (config.toml) before it calls sudo.
   - Acknowledging an alert only hides it here: the acks are kept in the
     dashboard's own file (/var/lib/sbox-dash/acks.json), so no root write is
-    needed.
+    needed. The same goes for purging the alert history: the Alerts page
+    stores a cut-off in /var/lib/sbox-dash/history.json and hides (and leaves
+    out of the export) every episode resolved before it. sbox-alert keeps at
+    most 1000 episodes; `sudo sbox-alert purge DAYS|all` deletes them.
 
-Requests: GET only, except the three actions, which need POST with a JSON
+Requests: GET only, except the four actions, which need POST with a JSON
 body, the header X-Sbox-Dash: 1, and an Origin of https://<an allowed host>
 equal to the request's Host. Every answer has Cache-Control: no-store and a
 Content-Security-Policy that allows only the page's own inline script and
@@ -316,6 +319,64 @@ def validate_container_action(body: Any, allowed: Mapping[str, list[str]]) -> tu
     return name, action
 
 
+PURGE_CHOICES = (30, 60, 90, "all")
+
+
+def episodes(store: Mapping[str, Any] | None, cutoff: str | None) -> list[dict[str, Any]]:
+    """Closed alerts from sbox-alert's history, newest first, without those resolved before cutoff."""
+    store = store or {}
+    history = store.get("history")
+    if not isinstance(history, list):
+        # A store from before the history (sbox-alert adds it on its next run).
+        history = [{"id": a.get("id"), "source": a.get("source"), "severity": a.get("severity"),
+                    "message": a.get("message"), "opened": a.get("first_seen"), "resolved": a.get("resolved_at"),
+                    "seen": a.get("count")} for a in store.get("alerts", []) if a.get("resolved")]
+    keys = ("id", "source", "severity", "message", "opened", "resolved", "seen")
+    out = [{k: e.get(k) for k in keys} for e in history
+           if isinstance(e, dict) and (not cutoff or str(e.get("resolved") or "") >= cutoff)]
+    out.sort(key=lambda e: str(e["resolved"] or ""), reverse=True)
+    return out
+
+
+def validate_purge(body: Any) -> int | str | None:
+    """The purge choice from {"older_than": 30|60|90|"all"}, or None."""
+    if not isinstance(body, dict) or set(body) != {"older_than"}:
+        return None
+    value = body["older_than"]
+    if isinstance(value, bool) or value not in PURGE_CHOICES:
+        return None
+    return value
+
+
+def purge_cutoff(choice: int | str, current: str | None, today: datetime.datetime) -> str:
+    """The new cut-off: never earlier than the current one (purged stays purged)."""
+    stamp = today if choice == "all" else today - datetime.timedelta(days=int(choice))
+    new = stamp.replace(microsecond=0).isoformat()
+    return max(new, current) if current else new
+
+
+def alerts_text(host: str, open_alerts: list[dict[str, Any]], history: list[dict[str, Any]],
+                cutoff: str | None, today: datetime.datetime) -> str:
+    """The Alerts page as plain text, for the export button."""
+    lines = [f"sbox alerts: {host}",
+             f"Exported {today.replace(microsecond=0).isoformat()} (times in UTC).",
+             f"History since {cutoff} (older entries were purged)." if cutoff else "History: everything sbox-alert keeps.",
+             "", f"Current alerts ({len(open_alerts)})"]
+    for a in open_alerts:
+        state = "acked" if a.get("acked") else "open"
+        lines.append(f"  [{a.get('severity')!s:8}] {state:5}  since {a.get('first_seen')}  x{a.get('count')}  "
+                     f"{a.get('message')}  ({a.get('id')}, {a.get('source')})")
+    if not open_alerts:
+        lines.append("  none")
+    lines += ["", f"History ({len(history)})"]
+    for e in history:
+        lines.append(f"  [{e.get('severity')!s:8}] {e.get('opened')} .. {e.get('resolved')}  x{e.get('seen')}  "
+                     f"{e.get('message')}  ({e.get('id')}, {e.get('source')})")
+    if not history:
+        lines.append("  none")
+    return "\n".join(lines) + "\n"
+
+
 def visible_alerts(store: Mapping[str, Any] | None, acks: Mapping[str, str]) -> list[dict[str, Any]]:
     """Open alerts first (critical, warning, info), then acknowledged ones; resolved ones are left out."""
     order = {"critical": 0, "warning": 1, "info": 2}
@@ -344,6 +405,7 @@ class Adapter:
         self.docker_status = Path(paths.get("docker_status", "/run/sbox-pack/docker-status.json"))
         self.alerts = Path(paths.get("alerts", "/var/lib/sbox-pack/alerts.json"))
         self.acks = Path(paths.get("acks", "/var/lib/sbox-dash/acks.json"))
+        self.history_state = Path(paths.get("history_state", "/var/lib/sbox-dash/history.json"))
 
     def read_proc(self, name: str) -> str:
         return (self.proc / name).read_text()
@@ -436,6 +498,17 @@ class Adapter:
         tmp.write_text(json.dumps(acks, indent=1))
         os.replace(tmp, self.acks)
 
+    def load_cutoff(self) -> str | None:
+        data = self.read_json(self.history_state)
+        cutoff = data.get("cutoff") if isinstance(data, dict) else None
+        return cutoff if isinstance(cutoff, str) else None
+
+    def save_cutoff(self, cutoff: str) -> None:
+        self.history_state.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.history_state.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"cutoff": cutoff}, indent=1))
+        os.replace(tmp, self.history_state)
+
 
 class SampleAdapter(Adapter):
     """Reads dashboard/sample-data instead of the system; actions are only recorded."""
@@ -449,6 +522,7 @@ class SampleAdapter(Adapter):
         self.docker_status = base / "docker-status.json"
         self.alerts = base / "alerts.json"
         self.acks_mem: dict[str, str] = {}
+        self.cutoff_mem: str | None = None
         self.unit_state: dict[str, dict[str, str]] = self.read_json(base / "units.json") or {}
         self.actions: list[tuple[str, str]] = []
         self.container_state: dict[str, str] = {}
@@ -507,6 +581,12 @@ class SampleAdapter(Adapter):
 
     def save_acks(self, acks: Mapping[str, str]) -> None:
         self.acks_mem = dict(acks)
+
+    def load_cutoff(self) -> str | None:
+        return self.cutoff_mem
+
+    def save_cutoff(self, cutoff: str) -> None:
+        self.cutoff_mem = cutoff
 
 
 # --------------------------------------------------------------------------
@@ -685,6 +765,32 @@ class Dashboard:
         print(f"sbox-dash: {user or '-'} {action} container {name}: {'ok' if ok else 'failed'} {out}", file=sys.stderr, flush=True)
         return ok, out
 
+    def alerts_page(self) -> dict[str, Any]:
+        a = self.adapter
+        store = a.read_json(a.alerts)
+        cutoff = a.load_cutoff()
+        return {"open": visible_alerts(store, a.load_acks()), "history": episodes(store, cutoff), "cutoff": cutoff}
+
+    def host_name(self) -> str:
+        health = self.adapter.read_json(self.adapter.health) or {}
+        return str(health.get("host") or (self.allowed_hosts[0] if self.allowed_hosts else "sbox"))
+
+    def alerts_export(self) -> tuple[bytes, str]:
+        page = self.alerts_page()
+        today = datetime.datetime.now(datetime.UTC)
+        host = self.host_name()
+        text = alerts_text(host, page["open"], page["history"], page["cutoff"], today)
+        safe = re.sub(r"[^A-Za-z0-9.-]", "_", host) or "sbox"
+        return text.encode(), f"sbox-alerts-{safe}-{today:%Y-%m-%d}.txt"
+
+    def purge(self, choice: int | str, user: str) -> str:
+        cutoff = purge_cutoff(choice, self.adapter.load_cutoff(), datetime.datetime.now(datetime.UTC))
+        self.adapter.save_cutoff(cutoff)
+        what = "all" if choice == "all" else f"older than {choice} days"
+        print(f"sbox-dash: {user or '-'} purged the alert history ({what}): hidden before {cutoff}",
+              file=sys.stderr, flush=True)
+        return cutoff
+
     def ack(self, alert_id: str) -> bool:
         store = self.adapter.read_json(self.adapter.alerts) or {}
         if alert_id not in {x.get("id") for x in store.get("alerts", [])}:
@@ -760,6 +866,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json(200, self.dash.overview())
             elif sub == "/api/network":
                 self.send_json(200, self.dash.network())
+            elif sub == "/api/alerts":
+                self.send_json(200, self.dash.alerts_page())
+            elif sub == "/api/alerts.txt":
+                body, name = self.dash.alerts_export()
+                self.send(200, body, "text/plain; charset=utf-8",
+                          {"Content-Disposition": f'attachment; filename="{name}"'})
             else:
                 self.send_json(404, {"error": "not found"})
         except (OSError, ValueError) as exc:
@@ -769,7 +881,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 (stdlib name)
         sub = self.route()
-        if sub not in ("/api/action", "/api/ack", "/api/container"):
+        if sub not in ("/api/action", "/api/ack", "/api/container", "/api/purge"):
             self.send_json(404, {"error": "not found"})
             return
         err = check_post_headers(self.headers, self.dash.post_hosts(), self.dash.origin_schemes)
@@ -795,6 +907,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             ok = self.dash.ack(body["id"])
             self.send_json(200 if ok else 404, {"ok": ok})
+            return
+        if sub == "/api/purge":
+            choice = validate_purge(body)
+            if choice is None:
+                self.send_json(400, {"error": "the body must be exactly {\"older_than\": 30|60|90|\"all\"}"})
+                return
+            self.send_json(200, {"ok": True, "cutoff": self.dash.purge(choice, user)})
             return
         if sub == "/api/container":
             picked = validate_container_action(body, self.dash.containers)

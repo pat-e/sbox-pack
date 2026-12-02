@@ -309,6 +309,53 @@ class HttpTest(unittest.TestCase):
         o = json.loads(self.req("GET", "/panel/api/overview")[2])
         self.assertTrue([a for a in o["alerts"] if a["id"] == "health:disk-full:/srv"][0]["acked"])
 
+    def test_alert_history_export_purge(self) -> None:
+        self.adapter.cutoff_mem = None
+        code, _, body = self.req("GET", "/panel/api/alerts")
+        d = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual([e["id"] for e in d["history"]], ["health:cert-selfsigned:sbox.example.com",
+                                                          "health:unit-failed:vsftpd.service", "health:disk-full:/"])
+        self.assertEqual({a["id"] for a in d["open"]}, {"health:disk-full:/srv", "smartd:/dev/sdc:CurrentPendingSector"})
+        code, headers, body = self.req("GET", "/panel/api/alerts.txt")
+        self.assertEqual(code, 200)
+        self.assertTrue(headers["content-type"].startswith("text/plain"))
+        self.assertRegex(headers["content-disposition"], r'^attachment; filename="sbox-alerts-sbox\.example\.com-\d{4}-\d\d-\d\d\.txt"$')
+        text = body.decode()
+        self.assertIn("Current alerts (2)", text)
+        self.assertIn("History (3)", text)
+        self.assertIn("/ is 91.4% full", text)
+        # Purge: the CSRF rules of every POST, exact choices only.
+        h = self.post_ok_headers()
+        self.assertEqual(self.req("POST", "/panel/api/purge", {"older_than": 30})[0], 403)
+        for bad in ({"older_than": 31}, {"older_than": "30"}, {"older_than": True}, {"older_than": 30, "x": 1}, [30]):
+            self.assertEqual(self.req("POST", "/panel/api/purge", bad, h)[0], 400, bad)
+        code, _, body = self.req("POST", "/panel/api/purge", {"older_than": 90}, h)
+        self.assertEqual(code, 200)
+        first = json.loads(body)["cutoff"]
+        d = json.loads(self.req("GET", "/panel/api/alerts")[2])
+        self.assertEqual(d["cutoff"], first)
+        self.assertNotIn("health:disk-full:/", [e["id"] for e in d["history"]])  # July: older than 90 days
+        self.assertEqual(json.loads(self.req("POST", "/panel/api/purge", {"older_than": "all"}, h)[2])["ok"], True)
+        d = json.loads(self.req("GET", "/panel/api/alerts")[2])
+        self.assertEqual(d["history"], [])
+        self.assertEqual(len(d["open"]), 2)  # current alerts are never purged
+        self.assertIn("History (0)", self.req("GET", "/panel/api/alerts.txt")[2].decode())
+        # A later, smaller purge does not bring purged entries back.
+        self.req("POST", "/panel/api/purge", {"older_than": 30}, h)
+        self.assertEqual(json.loads(self.req("GET", "/panel/api/alerts")[2])["history"], [])
+        self.adapter.cutoff_mem = None
+
+    def test_purge_helpers(self) -> None:
+        today = dash.datetime.datetime(2026, 12, 3, 12, 0, tzinfo=dash.datetime.UTC)
+        self.assertEqual(dash.purge_cutoff(30, None, today), "2026-11-03T12:00:00+00:00")
+        self.assertEqual(dash.purge_cutoff("all", None, today), "2026-12-03T12:00:00+00:00")
+        self.assertEqual(dash.purge_cutoff(90, "2026-12-01T00:00:00+00:00", today), "2026-12-01T00:00:00+00:00")
+        old_store = {"alerts": [{"id": "x", "resolved": True, "resolved_at": "2026-11-01T00:00:00+00:00",
+                                 "first_seen": "2026-10-31T00:00:00+00:00", "count": 2, "severity": "info"}]}
+        self.assertEqual([(e["id"], e["seen"]) for e in dash.episodes(old_store, None)], [("x", 2)])
+        self.assertEqual(dash.episodes(old_store, "2026-11-02T00:00:00+00:00"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
