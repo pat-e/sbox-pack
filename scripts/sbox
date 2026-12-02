@@ -49,7 +49,8 @@ usage_install() {
 Usage: sbox install <app>... [--reinstall] [--dry-run]
 
 Install each app and the apps it needs. base is always included. An app that
-is already installed is left alone unless --reinstall is set.
+is already installed is left alone unless --reinstall is set; --reinstall
+runs again only the apps you name, not the installed apps they need.
 
 The install script and the files listed for that app in scripts/apps.conf
 must be in this tree. A marker is written only after the script succeeds.
