@@ -1512,9 +1512,11 @@ sbox_remove_app() {
   fi
   sbox_marker_remove "${app}"
   if [[ "${purge}" == 1 ]]; then
-    log "Removed ${app}, with its config and data (--purge)."
+    log "Removed ${app} (--purge)."
   else
-    log "Removed ${app}. Its config and data stay: sudo sbox install ${app} brings it back as it was."
+    # The remove script has already said what stays; this says how to get
+    # the app back.
+    log "Removed ${app}. sudo sbox install ${app} brings it back as it was."
   fi
 }
 
@@ -1973,6 +1975,8 @@ sbox_qbt_save_path() {
 # warning: nginx's login sits in front) and new folders under ~/sync as a
 # full path (Syncthing's "~" is /config in the container). Syncthing rewrites
 # config.xml itself, so it is stopped first, and only when a change is due.
+# Sets SBOX_SYNCTHING_CHANGED to 1 when it changed config.xml, else 0 (the
+# callers word their message by it).
 sbox_syncthing_setup() {
   local first=${1:-} conf home
   local -a opts=()
@@ -1984,13 +1988,13 @@ sbox_syncthing_setup() {
     return 0
   fi
   _sbox_wait_file "${conf}" 120 "<gui" || die "Syncthing did not create ${conf}."
-  if ! _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}" --check; then
-    log "Syncthing's settings are already set; kept."
-    return 0
-  fi
+  SBOX_SYNCTHING_CHANGED=0
+  # Nothing to change: no restart and no message (the caller says what holds).
+  _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}" --check || return 0
   sbox_compose stop syncthing
   _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}"
   sbox_compose start syncthing
+  SBOX_SYNCTHING_CHANGED=1
 }
 
 # Syncthing's initial settings (sbox_syncthing_setup first), once per marker:
@@ -2024,7 +2028,11 @@ changes stay. To get the initial settings back: delete this file, then run
   sudo sbox update syncthing
 (or wait for the next "sudo sbox update").
 EOF
-  sbox_note "Syncthing: initial settings set (new folders under ${home}/sync); delete ~/docker/syncthing/adjusted.txt to get them back later."
+  if [[ "${SBOX_SYNCTHING_CHANGED:-0}" == 1 ]]; then
+    sbox_note "Syncthing: initial settings set (new folders under ${home}/sync); delete ~/docker/syncthing/adjusted.txt to get them back later."
+  else
+    log "Syncthing's initial settings were already in place; nothing changed. Wrote ${marker} again."
+  fi
 }
 
 # The Docker gateway of the Compose network: nginx's requests to a container
