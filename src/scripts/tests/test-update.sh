@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-update.sh — `sbox update` end to end, without GitHub:
 #   - two scratch releases of the public files: A, and B with a migration
-#     (scripts/release.sh, like test-release.sh)
+#     (src/scripts/release.sh, like test-release.sh; the tags have src/ at
+#     the top, as every release)
 #   - served inside a debian:13 container: as a git repository (file://,
 #     SBOX_GIT_URL) and by a small web server for single files and the tag
 #     list fallback (SBOX_RAW_URL / SBOX_GITHUB_API)
@@ -21,7 +22,8 @@
 set -Eeuo pipefail
 
 script_path=$(readlink -f "${BASH_SOURCE[0]}")
-ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+# The repository's top (this file is src/scripts/tests/test-update.sh).
+ROOT=$(cd "$(dirname "${script_path}")/../../.." && pwd)
 IMAGE="${SBOX_TEST_IMAGE:-debian:13}"
 
 fail() {
@@ -60,22 +62,22 @@ g config commit.gpgsign false
 g config tag.gpgSign false
 # A predates the real migrations, so the update has to run them.
 mkdir -p "${work}/held"
-mv "${repo}"/scripts/migrations/[0-9][0-9][0-9][0-9]-*.sh "${work}/held/"
+mv "${repo}"/src/scripts/migrations/[0-9][0-9][0-9][0-9]-*.sh "${work}/held/"
 g add -A
 g commit -q -m "scratch A"
 A=v0.9.0-rc.1
 B=v0.9.0-rc.2
-bash "${repo}/scripts/release.sh" --skip-check "${A}" >/dev/null 2>&1 || fail "release ${A}"
-cat >"${repo}/scripts/migrations/0001-update-test.sh" <<'MIG'
+bash "${repo}/src/scripts/release.sh" --skip-check "${A}" >/dev/null 2>&1 || fail "release ${A}"
+cat >"${repo}/src/scripts/migrations/0001-update-test.sh" <<'MIG'
 #!/usr/bin/env bash
 # Test migration: proves that sbox update runs it, once, from the new tree.
 set -Eeuo pipefail
 printf '%s\n' "$(cat /opt/sbox-pack/VERSION)" >>/var/lib/sbox-pack/update-test-migration.log
 MIG
-mv "${work}"/held/*.sh "${repo}/scripts/migrations/"
+mv "${work}"/held/*.sh "${repo}/src/scripts/migrations/"
 g add -A
 g commit -q -m "scratch B: a migration"
-bash "${repo}/scripts/release.sh" --skip-check "${B}" >/dev/null 2>&1 || fail "release ${B}"
+bash "${repo}/src/scripts/release.sh" --skip-check "${B}" >/dev/null 2>&1 || fail "release ${B}"
 
 srv="${work}/srv"
 for t in "${A}" "${B}"; do

@@ -8,8 +8,7 @@ AGENTS.md
 .env
 .env.*
 !.env.example
-docker/.env
-fail2ban/jail.d/00-ignoreip.local
+00-ignoreip.local
 
 # Backups and editor junk
 *.bak

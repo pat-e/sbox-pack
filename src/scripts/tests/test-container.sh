@@ -27,7 +27,10 @@
 set -Eeuo pipefail
 
 script_path=$(readlink -f "${BASH_SOURCE[0]}")
-ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+# The repository's top (this file is src/scripts/tests/test-container.sh). The test
+# mounts the public files as /src, src/ included; install.sh --local copies
+# src/<path> to /opt/sbox-pack/<path>, as a release has it.
+ROOT=$(cd "$(dirname "${script_path}")/../../.." && pwd)
 IMAGE=${SBOX_TEST_IMAGE:-debian:13}
 
 FULL=0
@@ -133,7 +136,7 @@ run bash /src/install.sh </dev/null
 [ "$st" -eq 1 ] && grep -qE 'curl is required|could not ask GitHub' /tmp/err || { cat /tmp/err; fail "unpinned install offline: status $st"; }
 SBOX_REF=main run bash /src/install.sh </dev/null
 [ "$st" -eq 1 ] && grep -q 'not a release tag' /tmp/err || { cat /tmp/err; fail "SBOX_REF=main: status $st"; }
-SBOX_STAGE1=0 run bash /src/scripts/install-stage2.sh
+SBOX_STAGE1=0 run bash /src/src/scripts/install-stage2.sh
 [ "$st" -eq 2 ] || fail "stage 2 run directly: status $st"
 ok "refusals: answers password, stdin without answers, unpinned install offline, branch ref, stage 2"
 
@@ -293,12 +296,12 @@ ok "basic auth: 0640 root:www-data bcrypt file, login password works, a wrong on
 # Nothing listens behind them, so a location without basic auth answers 502
 # (or its redirect), one with basic auth 401.
 mkdir -p /tmp/apps.bak && cp -a /etc/nginx/apps/. /tmp/apps.bak/
-cp /src/nginx/apps/*.conf /etc/nginx/apps/
+cp /src/src/nginx/apps/*.conf /etc/nginx/apps/
 # The http-level maps and zones some locations use (rtorrent.conf's CSRF map).
-cp /src/nginx/conf.d/*.conf /etc/nginx/conf.d/
+cp /src/src/nginx/conf.d/*.conf /etc/nginx/conf.d/
 nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t rejects the app locations"; }
 nginx -s reload && sleep 1
-for f in /src/nginx/apps/*.conf; do
+for f in /src/src/nginx/apps/*.conf; do
   path=$(awk '$1 == "location" { print (($2 == "=" || $2 == "^~") ? $3 : $2); exit }' "$f")
   case "$path" in */) req="${path}x" ;; *) req="$path" ;; esac
   # A regex location names the request to try in a "# Test request:" line.
@@ -365,7 +368,7 @@ a=$(curl -sk https://127.0.0.1/filebrowser/share/abc123)
 b=$(curl -sk https://127.0.0.1/filebrowser/files/)
 kill "$echo_pid"
 [ "$a" = fb ] && [ "$b" = fb ] || fail "filebrowser.conf asks for the web login (share: $a, files: $b)"
-[ ! -e /src/nginx/apps/filebrowser-share.conf ] || fail "filebrowser-share.conf is back"
+[ ! -e /src/src/nginx/apps/filebrowser-share.conf ] || fail "filebrowser-share.conf is back"
 
 # sabnzbd.conf: SABnzbd builds some links from Host 127.0.0.1:65080
 # (the wizard's last link); nginx turns them, and such redirects, into /.
@@ -426,7 +429,7 @@ printf '%s\n' "$fwd" | grep -q 'iifname "wg1000" oifname "eth0" ip saddr 10.100.
 nft list chain inet sbox postrouting | grep -q 'ip saddr 10.100.0.0/24 oifname "eth0" masquerade' || fail "no masquerade for the WireGuard subnet"
 grep -q '^# Fragments: wireguard.nft [0-9a-f]\{16\}$' "$fw" || fail "the staged rules do not name the fragment"
 nft list table ip filter >/dev/null || fail "loading our rules removed the Docker stand-in table"
-$(awk -F= '$1 == "ExecStop" && $2 != "" { print $2 }' /src/nftables/nftables.service.d-sbox.conf | sed 's/^-//')
+$(awk -F= '$1 == "ExecStop" && $2 != "" { print $2 }' /src/src/nftables/nftables.service.d-sbox.conf | sed 's/^-//')
 nft list table ip filter >/dev/null || fail "the unit's ExecStop removed the Docker stand-in table"
 if nft list table inet sbox >/dev/null 2>&1; then fail "ExecStop left our table"; fi
 /opt/sbox-pack/nftables/sbox-nft-apply --show | grep -q 'policy drop' || fail "sbox-nft-apply --show"
@@ -441,7 +444,7 @@ grep -qx 'port = 22,2222' /etc/fail2ban/jail.d/sbox.local || fail "sshd jail por
 grep -qx 'ignoreip = 127.0.0.1/8 ::1 10.100.0.0/24 192.0.2.10 198.51.100.0/28' /etc/fail2ban/jail.d/00-ignoreip.local || fail "ignore list: $(grep ignoreip /etc/fail2ban/jail.d/00-ignoreip.local)"
 for f in nginx-sbox-probe nginx-sbox-applogin; do
   for kind in match nomatch; do
-    log=/src/fail2ban/tests/$f.$kind.log
+    log=/src/src/fail2ban/tests/$f.$kind.log
     total=$(grep -c . "$log")
     hit=$(fail2ban-regex "$log" "/etc/fail2ban/filter.d/$f.conf" 2>/dev/null | awk '/^Lines:/ { for (i = 2; i <= NF; i++) if ($i ~ /^matched/) print $(i - 1); exit }')
     want=$([ "$kind" = match ] && echo "$total" || echo 0)
@@ -480,10 +483,10 @@ grep -qx "SBOX_HOSTNAME=${short_host}" /home/seed/docker/.env || fail "~/docker/
 # the user chose stays.
 cp -p /home/seed/docker/.env /tmp/env.before
 sed -i "s/^SBOX_HOSTNAME=.*/SBOX_HOSTNAME=${short_host}.example.com/" /home/seed/docker/.env
-bash /src/scripts/migrations/0009-container-short-hostname.sh >/dev/null 2>&1 || fail "migration 0009 failed"
+bash /src/src/scripts/migrations/0009-container-short-hostname.sh >/dev/null 2>&1 || fail "migration 0009 failed"
 grep -qx "SBOX_HOSTNAME=${short_host}" /home/seed/docker/.env && [ "$(stat -c '%U %a' /home/seed/docker/.env)" = "seed 600" ] || fail "migration 0009 did not set the short name (or changed owner/mode): $(grep SBOX_HOSTNAME /home/seed/docker/.env)"
 sed -i "s/^SBOX_HOSTNAME=.*/SBOX_HOSTNAME=mybox.example.com/" /home/seed/docker/.env
-bash /src/scripts/migrations/0009-container-short-hostname.sh >/dev/null 2>&1 || fail "migration 0009 failed"
+bash /src/src/scripts/migrations/0009-container-short-hostname.sh >/dev/null 2>&1 || fail "migration 0009 failed"
 grep -qx "SBOX_HOSTNAME=mybox.example.com" /home/seed/docker/.env || fail "migration 0009 changed a name the user chose"
 cp -p /tmp/env.before /home/seed/docker/.env
 grep -qx 'ExecStartPre=-/opt/sbox-pack/scripts/sbox-wait-dns' /etc/systemd/system/docker.service.d/10-sbox-wait-dns.conf && [ -x /opt/sbox-pack/scripts/sbox-wait-dns ] || fail "docker.service does not wait for DNS"
@@ -819,7 +822,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq wireguard-tools nftables python3 iproute2 >/dev/null || { echo "apt failed" >/share/srv.fail; exit 1; }
 if ! ip link add wgprobe type wireguard 2>/dev/null; then touch /share/skip; exit 0; fi
 ip link del wgprobe
-cp -a /src /opt/sbox-pack && useradd -m seed
+cp -a /src/src /opt/sbox-pack && useradd -m seed
 mkdir -p /etc/sbox-pack /var/lib/sbox-pack/installed && printf "SBOX_MASTER=seed\n" >/etc/sbox-pack/sbox.conf
 touch /var/lib/sbox-pack/installed/nftables /var/lib/sbox-pack/installed/wireguard
 SBOX_NONINTERACTIVE=1 bash /opt/sbox-pack/wireguard/sbox-wg-install.sh setup >/share/srv.log 2>&1 || { echo setup >/share/srv.fail; exit 1; }

@@ -13,7 +13,14 @@
 # main therefore keeps the __SBOX_REF__ placeholders and never carries a
 # SHA256SUMS that goes stale with the next change.
 #
-# Usage: scripts/release.sh [--dry-run] [--skip-check] vX.Y.Z
+# Where the files go: main keeps the program in src/ (install.sh, README.md
+# and docs/ stay at the top). The release commit moves src/* to the top, the
+# layout every release has had: install.sh, sbox update (also the copy on
+# servers installed earlier) and /opt/sbox-pack all read scripts/...,
+# nginx/... there. So the layout on main can change without breaking a
+# single installed server.
+#
+# Usage: src/scripts/release.sh [--dry-run] [--skip-check] vX.Y.Z
 #   --dry-run     build and verify the release tree, print the pins, then
 #                 throw it away: no commit, no tag
 #   --skip-check  do not run scripts/check.sh first (the release test uses it)
@@ -25,18 +32,22 @@
 set -Eeuo pipefail
 
 script_path=$(readlink -f "${BASH_SOURCE[0]}")
-ROOT=$(cd "$(dirname "${script_path}")/.." && pwd)
+# The repository's top (this file is src/scripts/release.sh).
+ROOT=$(git -C "$(dirname "${script_path}")" rev-parse --show-toplevel 2>/dev/null) || {
+  printf 'release: %s is not inside a git checkout\n' "${script_path}" >&2
+  exit 1
+}
 
 usage() {
   cat <<'EOF'
-Usage: scripts/release.sh [--dry-run] [--skip-check] vX.Y.Z
+Usage: src/scripts/release.sh [--dry-run] [--skip-check] vX.Y.Z
 
 Build the release commit for vX.Y.Z on a detached HEAD (main keeps the
 placeholders): write VERSION and SHA256SUMS, pin install.sh to the tag and
 to SHA256SUMS's hash, verify, commit, and create the annotated tag.
 
   --dry-run     build and verify, print the pins, commit and tag nothing
-  --skip-check  do not run scripts/check.sh first
+  --skip-check  do not run src/scripts/check.sh first
 
 Afterwards: git push origin vX.Y.Z
 EOF
@@ -101,8 +112,8 @@ grep -qx 'SBOX_REF_PINNED="__SBOX_REF__"' install.sh || die "install.sh on this 
 grep -qx 'SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"' install.sh || die "install.sh on this commit is not unpinned (no __SBOX_SHA256SUMS__ line)."
 
 if [[ "${SKIP_CHECK}" == 0 ]]; then
-  log "Running scripts/check.sh."
-  bash scripts/check.sh || die "scripts/check.sh failed. Nothing was released."
+  log "Running src/scripts/check.sh."
+  bash src/scripts/check.sh || die "src/scripts/check.sh failed. Nothing was released."
 fi
 
 BASE=$(git rev-parse HEAD)
@@ -114,6 +125,18 @@ cleanup() {
 trap cleanup EXIT
 git worktree add --quiet --detach "${WT}" "${BASE}"
 cd "${WT}"
+
+# src/* to the top, where every release has the program (see the top).
+if [[ -d src ]]; then
+  shopt -s nullglob dotglob
+  for p in src/*; do
+    [[ ! -e "${p#src/}" ]] || die "src/${p#src/} would overwrite ${p#src/} at the top"
+    git mv -- "${p}" "${p#src/}"
+  done
+  shopt -u nullglob dotglob
+  rmdir src 2>/dev/null || die "src/ is not empty after moving its files to the top"
+fi
+[[ -f scripts/lib/common.sh ]] || die "no scripts/lib/common.sh at the top of the release tree"
 
 printf '%s\n' "${TAG}" >VERSION
 
@@ -176,7 +199,7 @@ if [[ "${RELEASE_DRY}" == 1 ]]; then
 fi
 
 git add VERSION SHA256SUMS install.sh
-git commit --quiet -m "Release ${TAG}" -m "Pins install.sh to ${TAG} and SHA256SUMS ${SUMS_SHA}. Built by scripts/release.sh from ${BASE}."
+git commit --quiet -m "Release ${TAG}" -m "Pins install.sh to ${TAG} and SHA256SUMS ${SUMS_SHA}, with src/ moved to the top. Built by src/scripts/release.sh from ${BASE}."
 git tag -a "${TAG}" -m "sbox-pack ${TAG}"
 log "Tagged ${TAG} at $(git rev-parse --short HEAD) (not on any branch; the tag keeps it)."
 log "Push it with: git push origin ${TAG}"

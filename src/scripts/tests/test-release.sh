@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# test-release.sh — run scripts/release.sh in a scratch clone of the public
-# files and check that the tag it makes is installable:
+# test-release.sh — run src/scripts/release.sh in a scratch clone of the
+# public files and check that the tag it makes is installable:
+#   - src/ is moved to the top of the release (the layout every server reads)
 #   - install.sh in the tag carries the tag and the hash of the tag's SHA256SUMS
 #   - every CORE_FILES entry verifies with install.sh's own verify_core_file
 #   - install.sh is not listed in SHA256SUMS (it cannot be)
@@ -11,7 +12,8 @@
 set -Eeuo pipefail
 
 script_path=$(readlink -f "${BASH_SOURCE[0]}")
-ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+# The repository's top (this file is src/scripts/tests/test-release.sh).
+ROOT=$(cd "$(dirname "${script_path}")/../../.." && pwd)
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -56,7 +58,7 @@ g commit -q -m "scratch base"
 base=$(g rev-parse HEAD)
 tag=v0.0.1-test
 
-bash "${repo}/scripts/release.sh" --dry-run --skip-check "${tag}" >"${work}/dry.out" 2>&1 || {
+bash "${repo}/src/scripts/release.sh" --dry-run --skip-check "${tag}" >"${work}/dry.out" 2>&1 || {
   cat "${work}/dry.out" >&2
   fail "release.sh --dry-run failed"
 }
@@ -65,7 +67,7 @@ if g rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
 fi
 ok "dry run"
 
-bash "${repo}/scripts/release.sh" --skip-check "${tag}" >"${work}/rel.out" 2>&1 || {
+bash "${repo}/src/scripts/release.sh" --skip-check "${tag}" >"${work}/rel.out" 2>&1 || {
   cat "${work}/rel.out" >&2
   fail "release.sh failed"
 }
@@ -83,6 +85,9 @@ ok "tag and branch"
 tree="${work}/tree"
 mkdir -p "${tree}"
 g archive "${tag}" | tar -xf - -C "${tree}"
+[[ ! -e "${tree}/src" && -f "${tree}/scripts/lib/common.sh" && -f "${tree}/install.sh" && -f "${tree}/docs/README.md" ]] ||
+  fail "the release tree does not have src/ moved to the top: $(find "${tree}" -mindepth 1 -maxdepth 1 -printf '%f ')"
+[[ "$(g show main:src/scripts/sbox | sha256sum)" == "$(sha256sum <"${tree}/scripts/sbox")" ]] || fail "scripts/sbox in the release differs from main's src/scripts/sbox"
 (
   cd "${tree}"
   sha256sum --quiet -c SHA256SUMS || exit 11
@@ -118,13 +123,13 @@ bash -c '
 ok "main's install.sh picks the newest final release, else the newest pre-release"
 
 set +e
-bash "${repo}/scripts/release.sh" --skip-check "${tag}" >/dev/null 2>&1
+bash "${repo}/src/scripts/release.sh" --skip-check "${tag}" >/dev/null 2>&1
 again=$?
 printf 'dirty\n' >>"${repo}/README.md"
-bash "${repo}/scripts/release.sh" --skip-check v0.0.2-test >/dev/null 2>&1
+bash "${repo}/src/scripts/release.sh" --skip-check v0.0.2-test >/dev/null 2>&1
 dirty=$?
 g checkout -q -- README.md
-bash "${repo}/scripts/release.sh" --skip-check main >/dev/null 2>&1
+bash "${repo}/src/scripts/release.sh" --skip-check main >/dev/null 2>&1
 branch=$?
 set -e
 [[ "${again}" -eq 1 ]] || fail "re-releasing ${tag}: status ${again}"

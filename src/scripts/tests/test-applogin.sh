@@ -15,7 +15,10 @@
 set -Eeuo pipefail
 
 script_path=$(readlink -f "${BASH_SOURCE[0]}")
-ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+# The repository's top (this file is src/scripts/tests/test-applogin.sh). The test
+# mounts the public files as /src, src/ included; install.sh --local copies
+# src/<path> to /opt/sbox-pack/<path>, as a release has it.
+ROOT=$(cd "$(dirname "${script_path}")/../../.." && pwd)
 IMAGE="${SBOX_TEST_IMAGE:-debian:13}"
 
 if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then

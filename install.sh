@@ -340,9 +340,16 @@ make_staging() {
   chmod 0755 "${CLEAN_DIR}"
 }
 
+# The repository keeps the program in src/ (install.sh, README.md and docs/
+# stay at the top); a release tag and /opt/sbox-pack have it at the top
+# (scripts/release.sh moves it there). A checkout with src/ is copied the
+# same way: src/<path> becomes /opt/sbox-pack/<path>.
 publish_tree() {
-  local src=$1
-  [[ -d "${src}/scripts/lib" ]] || die "not an sbox-pack checkout: ${src}"
+  local src=$1 strip=""
+  if [[ -d "${src}/src/scripts/lib" ]]; then
+    strip=src/
+  fi
+  [[ -d "${src}/${strip}scripts/lib" ]] || die "not an sbox-pack checkout: ${src}"
   [[ "${src}" != /opt/sbox-pack ]] || die "refusing to copy /opt/sbox-pack onto itself. Run install.sh from a checkout."
   load_gitignore "${src}"
   make_staging
@@ -353,7 +360,7 @@ publish_tree() {
       continue
     fi
     mode=$(stat -c '%a' "${src}/${rel}")
-    install -D -m "${mode}" -o root -g root -- "${src}/${rel}" "${CLEAN_DIR}/${rel}"
+    install -D -m "${mode}" -o root -g root -- "${src}/${rel}" "${CLEAN_DIR}/${rel#"${strip}"}"
   done < <(cd "${src}" && find -P . -path ./.git -prune -o -type f -print0)
   for rel in "${CORE_FILES[@]}"; do
     [[ "${rel}" == VERSION ]] && continue
@@ -671,7 +678,12 @@ run_local() {
     exit 0
   fi
   if [[ "${DRY}" == 1 ]]; then
-    bash "${SCRIPT_DIR}/scripts/install-stage2.sh"
+    # A checkout keeps the program in src/ (publish_tree).
+    if [[ -d "${SCRIPT_DIR}/src/scripts" ]]; then
+      bash "${SCRIPT_DIR}/src/scripts/install-stage2.sh"
+    else
+      bash "${SCRIPT_DIR}/scripts/install-stage2.sh"
+    fi
     exit 0
   fi
   publish_tree "${SCRIPT_DIR}"
