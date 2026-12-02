@@ -1616,15 +1616,20 @@ sbox_docker_wait_dns_install() {
 }
 
 # The hostname every container gets (SBOX_HOSTNAME in ~/docker/.env,
-# maintainer's decision 2026-11-30): the server's own name as the install
-# recorded it, else hostname -f. Linux allows 64 characters for a hostname;
-# a longer name falls back to the short one.
+# maintainer's decision 2026-11-30): the server's SHORT name, the first label
+# of the name the install recorded (sbox-test of sbox-test.example.com),
+# else hostname -s (maintainer's wish 2026-12-02: Syncthing's device name
+# shows it). The short name also keeps the server's full name pointing at the
+# server inside a container: a container resolves its own hostname to
+# itself. (/etc/sbox-pack/sbox.conf's SBOX_HOSTNAME stays the full web name.)
 sbox_container_hostname() {
   local name
   name=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null || true)
-  sbox_hostname_ok "${name}" || name=$(hostname -f 2>/dev/null || hostname)
-  if ((${#name} > 63)) || ! sbox_hostname_ok "${name}"; then
+  [[ "${name}" =~ ^[0-9.]+$ ]] && name="" # an IPv4 address has no short name
+  name=${name%%.*}
+  if ! [[ "${name}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; then
     name=$(hostname -s 2>/dev/null || hostname)
+    name=${name%%.*}
   fi
   printf '%s\n' "${name}"
 }

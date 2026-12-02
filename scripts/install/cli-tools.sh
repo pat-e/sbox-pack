@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# install/cli-tools.sh — terminal tools: glances, btop, htop, eza, PowerShell.
+# install/cli-tools.sh — terminal tools: glances, btop, htop, fastfetch, eza,
+# PowerShell.
 #
-#   - btop, htop: Debian packages; no service.
+#   - btop, htop, fastfetch: Debian packages; no service.
 #   - glances: Debian package, installed WITHOUT its recommended packages,
 #     because they include python3-docker (old Docker API; never installed
 #     next to docker-ce). lm-sensors is installed on its own for temperatures.
@@ -10,7 +11,8 @@
 #     for the terminal: run `glances` over SSH.
 #   - ll: `eza -laah --group-directories-first` (ls without eza), as a marked
 #     block in the master user's ~/.bashrc (cli-tools/bashrc); new shells
-#     have it.
+#     have it. The same block runs fastfetch (a system summary) when the
+#     master logs in over SSH.
 #     /etc/glances/glances.conf: Debian's file with the [containers] plugin
 #     off (Debian's line right above it, commented).
 #   - eza and PowerShell (pwsh): from the apt sources bootstrap.sh added
@@ -37,9 +39,9 @@ case "${1:-}" in
 esac
 
 sbox_require_root "the cli-tools app"
-log "cli-tools app: glances, btop, htop, eza, PowerShell."
+log "cli-tools app: glances, btop, htop, fastfetch, eza, PowerShell."
 
-pkg_install btop htop lm-sensors
+pkg_install btop htop fastfetch lm-sensors
 pkg_install --no-install-recommends glances
 sbox_systemctl disable --now glances.service
 sbox_install_file "${SBOX_ROOT}/cli-tools/glances.conf" /etc/glances/glances.conf 0644
@@ -52,7 +54,8 @@ else
   warn "eza and PowerShell come from amd64-only repositories; skipped on $(dpkg --print-architecture)."
 fi
 
-# ll in the master's ~/.bashrc (maintainer's wish, 2026-11-30).
+# ll (maintainer's wish, 2026-11-30) and fastfetch at SSH login (2026-12-02)
+# in the master's ~/.bashrc.
 sbox_bashrc_block cli-tools "${SBOX_ROOT}/cli-tools/bashrc"
-sbox_note "cli-tools app done: glances, btop, htop$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
-sbox_note "New shells have the alias ll (eza -laah --group-directories-first)."
+sbox_note "cli-tools app done: glances, btop, htop, fastfetch$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
+sbox_note "New shells have the alias ll (eza -laah --group-directories-first); an SSH login shows fastfetch."

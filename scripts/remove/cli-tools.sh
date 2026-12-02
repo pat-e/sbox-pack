@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # remove/cli-tools.sh — uninstall the terminal tools.
 #
-# apt-get remove glances btop htop eza powershell (lm-sensors stays: other
+# apt-get remove glances btop htop fastfetch eza powershell (lm-sensors stays: other
 # tools use it). Config files stay (/etc/glances/glances.conf); --purge
 # purges the packages, which deletes it too. The eza/PowerShell apt sources
 # belong to bootstrap.sh and stay.
@@ -31,7 +31,7 @@ done
 
 sbox_require_root "removing cli-tools"
 pkgs=()
-for p in glances btop htop eza powershell; do
+for p in glances btop htop fastfetch eza powershell; do
   if dpkg-query -W -f '${Status}' "${p}" 2>/dev/null | grep -q 'install ok installed'; then
     pkgs+=("${p}")
   fi

@@ -70,6 +70,11 @@ th { color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+/* System: load on the left, fastfetch's facts on the right (below when narrow). */
+.sysgrid { display: flex; flex-wrap: wrap; gap: 10px 32px; align-items: flex-start; }
+.sysgrid > .kv { flex: 0 1 auto; align-content: start; }
+.sysgrid > #sysinfo { flex: 1 1 260px; }
+#sysinfo:empty { display: none; }
 .kv .k { color: var(--muted); }
 .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 8px; }
@@ -133,7 +138,7 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
     <section><h2>Services</h2><div class="scroll"><table id="services"></table></div></section>
   </div>
   <div class="col" data-page="overview">
-    <section><h2>System</h2><div class="kv" id="system"></div></section>
+    <section><h2>System</h2><div class="sysgrid"><div class="kv" id="system"></div><div class="kv" id="sysinfo"></div></div></section>
     <section><h2>Disks</h2><div id="disks"></div></section>
     <section><h2>RAM</h2><div id="ram"></div></section>
   </div>
@@ -269,6 +274,8 @@ function renderSystem(o) {
   const l = o.load;
   fill($("system"), [["Load 1 / 5 / 15", `${l["1"]} / ${l["5"]} / ${l["15"]}`], ["Percent utilized", l.percent + " %"], ["CPU cores", o.cpus]]
     .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
+  // fastfetch's text (cli-tools app); empty without it.
+  fill($("sysinfo"), (o.sysinfo || []).flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
 }
 function renderRam(o) {
   const m = o.memory;
