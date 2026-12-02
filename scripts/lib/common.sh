@@ -1431,12 +1431,15 @@ sbox_app_available() {
 # are not written yet) and always for base, which must not be marked
 # installed before it exists. Otherwise it is an error: `sbox install <app>`
 # asked for that app.
+# SBOX_REINSTALL=1 runs again only the apps named here, not the installed
+# apps they need: `sbox install syncthing --reinstall` must not run base
+# (SSH port question), nginx or docker again.
 sbox_install_apps() {
   local -a order=()
-  local app script
+  local app script named=" $* "
   sbox_capture_lines order sbox_apps_resolve "$@"
   for app in "${order[@]}"; do
-    if sbox_marker_installed "${app}" && [[ "${SBOX_REINSTALL:-0}" != 1 ]]; then
+    if sbox_marker_installed "${app}" && { [[ "${SBOX_REINSTALL:-0}" != 1 ]] || [[ "${named}" != *" ${app} "* ]]; }; then
       log "${app} is already installed."
       continue
     fi

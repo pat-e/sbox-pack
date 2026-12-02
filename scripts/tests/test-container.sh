@@ -756,8 +756,11 @@ ok "rtorrent (container): compose service with public 61963, seeds with the home
 if find /etc /home/seed -name '*.bak-20*' 2>/dev/null | grep -q .; then fail "a .bak copy exists: $(find /etc /home/seed -name '*.bak-20*' | head -n 3)"; fi
 grep -q '  /etc/vsftpd.conf$' /var/lib/sbox-pack/files.sha256 || fail "vsftpd.conf is not recorded in files.sha256"
 printf '%s\n' '# my own edit' >>/etc/vsftpd.conf
-# The app script alone: a full `sbox install --reinstall` would ask base's questions again.
-bash /opt/sbox-pack/scripts/install/vsftpd.sh >/tmp/edit.out 2>&1 || { tail -n 20 /tmp/edit.out; fail "reinstall vsftpd"; }
+# --reinstall runs only the named app again, not base (SSH port question) or
+# the other installed apps it needs.
+sbox install vsftpd --reinstall >/tmp/edit.out 2>&1 </dev/null || { tail -n 20 /tmp/edit.out; fail "sbox install vsftpd --reinstall"; }
+grep -q '^base is already installed\.' /tmp/edit.out && grep -q '^Installing vsftpd\.' /tmp/edit.out && ! grep -q '^Installing base\.' /tmp/edit.out ||
+  { grep -i 'install' /tmp/edit.out | head; fail "--reinstall ran more than the named app"; }
 saved=/home/seed/backup/$(date +%Y-%m-%d)/etc/vsftpd.conf
 [ -f "$saved" ] && grep -q '^# my own edit$' "$saved" || fail "the edited vsftpd.conf was not saved to ~/backup: $(ls -R /home/seed/backup 2>&1 | head)"
 [ "$(stat -c '%a %U' "$saved")" = "600 seed" ] && [ "$(stat -c '%a %U' /home/seed/backup)" = "700 seed" ] || fail "~/backup permissions: $(stat -c '%a %U %n' /home/seed/backup "$saved")"

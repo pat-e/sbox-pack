@@ -139,6 +139,19 @@ rm /home/seed/docker/syncthing/adjusted.txt
 sbox update syncthing >/tmp/sthook.out 2>&1 || { tail -n 20 /tmp/sthook.out; fail "sbox update syncthing (reset)"; }
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" && grep -q 'path="/home/seed/sync"' "${st}" || fail "deleting adjusted.txt did not reset Syncthing's settings"
 [ -f /home/seed/docker/syncthing/adjusted.txt ] || fail "adjusted.txt not written again after the reset"
+# A stopped Syncthing: the hook neither waits nor starts it.
+docker stop syncthing >/dev/null
+rm /home/seed/docker/syncthing/adjusted.txt
+SECONDS=0
+sbox update syncthing >/tmp/sthook.out 2>&1 || { tail -n 20 /tmp/sthook.out; fail "sbox update syncthing (stopped)"; }
+[ "${SECONDS}" -lt 60 ] && grep -q 'Syncthing is stopped' /tmp/sthook.out || { tail -n 20 /tmp/sthook.out; fail "the hook waited for a stopped Syncthing (${SECONDS} s)"; }
+[ "$(docker inspect -f '{{.State.Running}}' syncthing)" = false ] && [ ! -e /home/seed/docker/syncthing/adjusted.txt ] || fail "the hook started a stopped Syncthing or wrote adjusted.txt"
+# ~/docker/syncthing deleted (with the container stopped): set up fresh.
+rm -rf /home/seed/docker/syncthing
+sbox update syncthing >/tmp/sthook.out 2>&1 || { tail -n 20 /tmp/sthook.out; fail "sbox update syncthing (folder deleted)"; }
+[ "$(docker inspect -f '{{.State.Running}}' syncthing)" = true ] && [ "$(stat -c %U /home/seed/docker/syncthing)" = seed ] && [ -f /home/seed/docker/syncthing/adjusted.txt ] ||
+  { tail -n 20 /tmp/sthook.out; fail "a deleted ~/docker/syncthing was not set up fresh"; }
+grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" && ! grep -q '<user>\|<password>' "${st}" || fail "the fresh Syncthing lacks the initial settings or single sign-on"
 grep -q 'Done: filebrowser prowlarr qbittorrent qui sonarr syncthing\.' /tmp/logins.out || { tail -n 5 /tmp/logins.out; fail "sbox logins summary"; }
 wait_apps
 check_access
@@ -153,7 +166,7 @@ docker start filebrowser >/dev/null
 bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null >/tmp/mig6.out 2>&1 || { tail -n 20 /tmp/mig6.out; fail "migration 0006"; }
 wait_apps
 check_access
-ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt); migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
+ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt, leaves a stopped Syncthing alone without waiting, and sets a deleted one up fresh); migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
 # Docker update, one app at a time: only an app with a new image is stopped,
 # saved as ~/backup/docker/<app>-before-update.7z and started on the new
 # image; the others keep running. Sonarr gets a "new image" by retagging.
