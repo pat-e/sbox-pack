@@ -642,4 +642,39 @@ main() {
   esac
 }
 
+# Runtime (maintainer's wish 2026-12-02): every command that does work ends
+# with "sbox <command>: done in 1 min 05 s." (or "stopped after ..."), to see
+# at a glance when a step takes longer than usual. The command runs as a
+# child process of this one, so its exec hand-overs (sbox update <app>,
+# sbox wg, the self-update) and its own EXIT traps stay as they are, and the
+# line comes after everything it printed. SBOX_TIMED keeps nested sbox calls
+# untimed. Not for help, list and users (instant). Ctrl+C stops the child;
+# the ':' handler only lets this process print the line first (a handled
+# signal is reset to the default in the child, unlike an ignored one).
+sbox_timed() {
+  [[ -z "${SBOX_TIMED:-}" ]] || return 1
+  case "${1:-}" in
+    -h | --help | help | list | users) return 1 ;;
+  esac
+  local arg
+  for arg in "$@"; do
+    [[ "${arg}" != -h && "${arg}" != --help ]] || return 1
+  done
+  return 0
+}
+if sbox_timed "$@"; then
+  export SBOX_TIMED=1
+  start=$(date +%s)
+  trap ':' INT
+  rc=0
+  bash "${script_path}" "$@" || rc=$?
+  took=$(sbox_duration $(($(date +%s) - start)))
+  # Exit code 2 is a usage error (or not root): its message is enough.
+  if ((rc == 0)); then
+    log "sbox${1:+ $*}: done in ${took}."
+  elif ((rc != 2)); then
+    log "sbox${1:+ $*}: stopped after ${took} (exit code ${rc})."
+  fi
+  exit "${rc}"
+fi
 main "$@"

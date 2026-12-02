@@ -47,6 +47,19 @@ SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_
 # the installer has created it.
 # ---------------------------------------------------------------------------
 
+# A number of seconds as "42 s", "2 min 05 s" or "1 h 03 min" (the runtime
+# line of sbox commands and of the first install).
+sbox_duration() {
+  local s=$1
+  if ((s < 60)); then
+    printf '%d s\n' "${s}"
+  elif ((s < 3600)); then
+    printf '%d min %02d s\n' $((s / 60)) $((s % 60))
+  else
+    printf '%d h %02d min\n' $((s / 3600)) $((s % 3600 / 60))
+  fi
+}
+
 log() {
   printf '%s\n' "$*" >&2
   if [[ -n "${SBOX_LOG:-}" && -w "${SBOX_LOG}" ]]; then

@@ -328,6 +328,9 @@ main() {
   sbox_finish
   summary "${user}" "${skipped[@]+"${skipped[@]}"}"
   bash "${SBOX_ROOT}/scripts/sbox" list
+  if [[ "${SBOX_START_TS:-}" =~ ^[0-9]+$ ]] && ! sbox_dry_run; then
+    log "sbox-pack install: done in $(sbox_duration $(($(date +%s) - SBOX_START_TS)))."
+  fi
   offer_reboot "${user}"
 }
 

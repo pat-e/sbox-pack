@@ -33,6 +33,11 @@
 
 set -Eeuo pipefail
 
+# Start of the whole install (stage 1 hands it to the tag's install.sh and to
+# stage 2, which prints the runtime at the end).
+SBOX_START_TS=${SBOX_START_TS:-$(date +%s)}
+export SBOX_START_TS
+
 # release.sh substitutes these two lines in the release commit only. main
 # keeps the placeholders; while they remain, install.sh hands over to the
 # newest release (follow_newest) or, with --local, runs this checkout.

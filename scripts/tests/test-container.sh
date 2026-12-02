@@ -170,7 +170,8 @@ bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw 
 st=$?
 [ "$st" -eq 0 ] || { tail -n 30 /tmp/err; fail "install: status $st"; }
 grep -q 'Not rebooting (SBOX_REBOOT=yes' /tmp/err || fail "an unattended install without SBOX_REBOOT must not reboot"
-ok "install finished (no reboot without SBOX_REBOOT=yes)"
+grep -Eq '^sbox-pack install: done in [0-9]+ (s|min [0-9]{2} s|h [0-9]{2} min)\.$' /tmp/err || fail "no runtime line after the install"
+ok "install finished (runtime shown; no reboot without SBOX_REBOOT=yes)"
 
 [ "$(id -u seed)" = 1000 ] || fail "seed is not uid 1000"
 id -nG seed | tr ' ' '\n' | grep -qx sudo || fail "seed is not in group sudo"
@@ -789,6 +790,9 @@ sbox remove wireguard >/tmp/out4 2>&1 || { cat /tmp/out4; fail "sbox remove wire
 grep -q '^# Fragments: none$' /etc/sbox-pack/pending/nftables.conf || fail "the firewall still names the fragment"
 if grep -q '51000' /etc/sbox-pack/pending/nftables.conf; then fail "51000 still open"; fi
 sbox install wireguard >/tmp/out5 2>&1 || { cat /tmp/out5; fail "sbox install wireguard again"; }
+# The runtime line: last for a command that does work, none for sbox list.
+tail -n 1 /tmp/out5 | grep -Eq '^sbox install wireguard: done in [0-9]+ s\.$|^sbox install wireguard: done in [0-9]+ min [0-9]{2} s\.$' || { tail -n 3 /tmp/out5; fail "no runtime line after sbox install"; }
+if sbox list 2>&1 | grep -q 'done in'; then fail "sbox list printed a runtime line"; fi
 [ "$key" = "$(sha256sum </etc/wireguard/wg1000.key)" ] && grep -q 'Name = seed' /etc/wireguard/wg1000.conf || fail "reinstall did not keep the server key and peer"
 ok "sbox remove wireguard: port, fragment and sysctl gone, keys kept; reinstall brings back the same server"
 sbox remove dashboard >/tmp/out6 2>&1 || { cat /tmp/out6; fail "sbox remove dashboard"; }
