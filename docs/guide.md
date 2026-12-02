@@ -4,7 +4,7 @@
 A whiptail installer and an `sbox` manager command set up a modern, up-to-date stack:
 Docker-based web apps in **one Compose file with profiles**, native **nginx + certbot**, **nftables**, **fail2ban**, **vsftpd** and **WireGuard**.
 
-> **Status: v0.1.0, the first release.** Tested on a Debian 13 VM and with a full test install of every app. Let's Encrypt and WireGuard are tested only in containers so far, not yet on a server with a public IP: if either gives you trouble, please open an issue.
+> **Status: v0.1.0, the first release.** Tested on a Debian 13 VM and with a full test install of every app. Let's Encrypt and WireGuard are tested only in containers so far, not yet on a server with a public IP.
 
 ## What it is (and isn't)
 
