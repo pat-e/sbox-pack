@@ -3,9 +3,13 @@
 # PowerShell.
 #
 #   - btop, htop, fastfetch: Debian packages; no service.
-#   - glances: Debian package, installed WITHOUT its recommended packages,
-#     because they include python3-docker (old Docker API; never installed
-#     next to docker-ce). lm-sensors is installed on its own for temperatures.
+#   - glances: Debian package, installed WITHOUT its recommended packages
+#     (a web stack, InfluxDB, SNMP, matplotlib ... nothing a terminal needs).
+#     Picked by hand: lm-sensors (temperatures), python3-docker and
+#     python3-dateutil (the containers list: CPU, memory, I/O per container).
+#     Debian 13's python3-docker (7.x) negotiates the API version with
+#     docker-ce and depends on nothing Docker-related; without the docker app
+#     the list is just empty.
 #     Debian enables a root glances.service (a web/XML-RPC server nothing
 #     uses) on install; it is disabled and stopped right away. glances is
 #     for the terminal: run `glances` over SSH.
@@ -13,8 +17,8 @@
 #     block in the master user's ~/.bashrc (cli-tools/bashrc); new shells
 #     have it. The same block runs fastfetch (a system summary) when the
 #     master logs in over SSH.
-#     /etc/glances/glances.conf: Debian's file with the [containers] plugin
-#     off (Debian's line right above it, commented).
+#     /etc/glances/glances.conf: Debian's file (containers on, as Debian
+#     ships it); installed whole so `sudo sbox update` can change it later.
 #   - eza and PowerShell (pwsh): from the apt sources bootstrap.sh added
 #     (deb.gierens.de, packages.microsoft.com); amd64 only.
 #
@@ -42,7 +46,7 @@ sbox_require_root "the cli-tools app"
 log "cli-tools app: glances, btop, htop, fastfetch, eza, PowerShell."
 
 pkg_install btop htop fastfetch lm-sensors
-pkg_install --no-install-recommends glances
+pkg_install --no-install-recommends glances python3-docker python3-dateutil
 sbox_systemctl disable --now glances.service
 sbox_install_file "${SBOX_ROOT}/cli-tools/glances.conf" /etc/glances/glances.conf 0644
 
