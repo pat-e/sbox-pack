@@ -10,6 +10,9 @@ set -Eeuo pipefail
 
 script_path=$(readlink -f "${BASH_SOURCE[0]}")
 ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+# The repository's top: install.sh, .gitignore and docs/ (ROOT is src/, the
+# tree that is installed as /opt/sbox-pack).
+TOP=$(cd "${ROOT}/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
 
@@ -203,9 +206,9 @@ sbox_load_answers "${answers}"
 [[ "${SBOX_HOSTNAME}" == host.example.com ]] || fail "a trailing CR was kept"
 [[ "$(sbox_split_apps "${SBOX_APPS}")" == $'nginx\nsonarr' ]] || fail "quoted SBOX_APPS did not split"
 unset SBOX_MASTER SBOX_APPS SBOX_HOSTNAME
-inline=$(bash -c 'source "$1/install.sh"; parse_answers_inline "$2"; printf "%s|%s|%s" "${SBOX_MASTER}" "${SBOX_APPS}" "${SBOX_HOSTNAME}"' _ "${ROOT}" "${answers}")
+inline=$(bash -c 'source "$1/install.sh"; parse_answers_inline "$2"; printf "%s|%s|%s" "${SBOX_MASTER}" "${SBOX_APPS}" "${SBOX_HOSTNAME}"' _ "${TOP}" "${answers}")
 [[ "${inline}" == "seed|nginx sonarr|host.example.com" ]] || fail "install.sh parses answers differently: ${inline}"
-inline_keys=$(bash -c 'source "$1/install.sh"; printf "%s" "${ANSWERS_KEYS}"' _ "${ROOT}")
+inline_keys=$(bash -c 'source "$1/install.sh"; printf "%s" "${ANSWERS_KEYS}"' _ "${TOP}")
 [[ "${inline_keys}" == "${SBOX_ANSWER_KEYS}" ]] || fail "install.sh ANSWERS_KEYS and common.sh SBOX_ANSWER_KEYS differ"
 ok "answers quoting"
 
@@ -305,10 +308,10 @@ ok "update target: finals, pre-releases, ordering"
 
 # install.sh stage 1. Run in a fresh bash with set -e, the way install.sh
 # runs: a function whose last command is a failed test would stop it.
-handoff=$(bash -c 'set -Eeuo pipefail; source "$1/install.sh"; LOCAL=0 DRY=0 PASSWORD_STDIN=0 ANSWERS="" IMPORT_FLAG=""; export_handoff; printf "%s" "${SBOX_STAGE1}${SBOX_LOCAL}${SBOX_DRY_RUN}${SBOX_PASSWORD_STDIN}"' _ "${ROOT}")
+handoff=$(bash -c 'set -Eeuo pipefail; source "$1/install.sh"; LOCAL=0 DRY=0 PASSWORD_STDIN=0 ANSWERS="" IMPORT_FLAG=""; export_handoff; printf "%s" "${SBOX_STAGE1}${SBOX_LOCAL}${SBOX_DRY_RUN}${SBOX_PASSWORD_STDIN}"' _ "${TOP}")
 [[ "${handoff}" == 1000 ]] || fail "export_handoff with no flags: '${handoff}'"
 
-mapfile -t core < <(bash -c 'source "$1/install.sh"; printf "%s\n" "${CORE_FILES[@]}"' _ "${ROOT}")
+mapfile -t core < <(bash -c 'source "$1/install.sh"; printf "%s\n" "${CORE_FILES[@]}"' _ "${TOP}")
 for rel in "${core[@]}"; do
   [[ "${rel}" != install.sh ]] || fail "install.sh must not be in CORE_FILES (SHA256SUMS cannot list it)"
   [[ "${rel}" == VERSION ]] && continue
@@ -321,7 +324,7 @@ gitignore_out=$(bash -c '
   shift
   for rel in "$@"; do
     if skip_rel "${rel}"; then printf "skip %s\n" "${rel}"; else printf "keep %s\n" "${rel}"; fi
-  done' _ "${ROOT}" \
+  done' _ "${TOP}" \
   readme_bot.md private/inventory.md docs/inventory.md .env docker/.env docker/.env.example \
   fail2ban/jail.d/00-ignoreip.local fail2ban/jail.d/00-ignoreip.local.example \
   scripts/x.bak-2026-01-01 dashboard/__pycache__/m.pyc dashboard/.venv/bin/python \
@@ -401,7 +404,7 @@ else
 fi
 ok "passwords"
 
-help_out=$(bash "${ROOT}/install.sh" --help)
+help_out=$(bash "${TOP}/install.sh" --help)
 [[ "${help_out}" == *--local* ]] || fail "install.sh --help should mention --local"
 [[ "${help_out}" == *SBOX_APPS* ]] || fail "install.sh --help should mention SBOX_APPS"
 [[ "${help_out}" == *--answers* ]] || fail "install.sh --help should mention --answers"
@@ -414,7 +417,7 @@ ok "help"
 # main's unpinned install.sh hands over to a release tag (online, so not run
 # here); a branch name is refused before any download.
 set +e
-SBOX_REF=main bash "${ROOT}/install.sh" >"${work}/unpin.out" 2>"${work}/unpin.err" </dev/null
+SBOX_REF=main bash "${TOP}/install.sh" >"${work}/unpin.out" 2>"${work}/unpin.err" </dev/null
 unpin_status=$?
 set -e
 [[ "${unpin_status}" -eq 1 ]] || fail "SBOX_REF=main: status ${unpin_status}"
@@ -425,7 +428,7 @@ fi
 ok "unpinned install"
 
 set +e
-bash "${ROOT}/install.sh" --local --password-stdin </dev/null >/dev/null 2>"${work}/pwstdin.err"
+bash "${TOP}/install.sh" --local --password-stdin </dev/null >/dev/null 2>"${work}/pwstdin.err"
 pwstdin_status=$?
 bash "${ROOT}/scripts/install-stage2.sh" >/dev/null 2>"${work}/stage2.err"
 stage2_status=$?

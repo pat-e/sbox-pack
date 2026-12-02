@@ -3,11 +3,11 @@
 #
 # Runs, in order:
 #   1. bash -n and shellcheck -x on every shell script in the public tree
-#   2. scripts/tests/test-registry.sh: library and registry (no root, no network);
+#   2. src/scripts/tests/test-registry.sh: library and registry (no root, no network);
 #      lint-compose.sh on docker/compose.d and test-compose.sh (sbox-compose,
 #      Docker app helpers); test-ssh-apply.sh and test-firewall.sh (stubs)
-#   3. scripts/tests/test-release.sh: release.sh in a scratch clone (needs git)
-#   4. scripts/tests/test-container.sh: install.sh dry runs in a throwaway
+#   3. src/scripts/tests/test-release.sh: release.sh in a scratch clone (needs git)
+#   4. src/scripts/tests/test-container.sh: install.sh dry runs in a throwaway
 #      debian:13 container. Skipped when Docker is not usable or with
 #      SBOX_CHECK_NO_DOCKER=1. SBOX_CHECK_FULL=1 adds one real install (slow,
 #      downloads packages inside the container), test-update.sh (sbox update
@@ -29,7 +29,8 @@
 set -Eeuo pipefail
 
 script_path=$(readlink -f "${BASH_SOURCE[0]}")
-ROOT=$(cd "$(dirname "${script_path}")/.." && pwd)
+# The repository's top (this file is src/scripts/check.sh).
+ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
 cd "${ROOT}"
 
 SHELLCHECK_VERSION=v0.11.0
@@ -156,7 +157,7 @@ if ((${#PYTHON[@]} > 0)); then
   else
     printf '  ruff is not installed; skipped (apt install ruff, or pipx install ruff)\n'
   fi
-  for tests in scripts/tests dashboard/tests; do
+  for tests in src/scripts/tests src/dashboard/tests; do
     if ! out=$(PYTHONPYCACHEPREFIX="${pycache}" python3 -m unittest discover -s "${tests}" -p 'test_*.py' 2>&1); then
       printf '%s\n' "${out}" >&2
       die "python unit tests failed (${tests})"
@@ -172,8 +173,8 @@ printf 'dashboard page script\n'
 if command -v node >/dev/null 2>&1; then
   js=$(mktemp --suffix=.js)
   python3 -c 'import re, sys; print(re.search(r"<script>(.*?)</script>", open(sys.argv[1]).read(), re.S).group(1))' \
-    dashboard/static/index.html >"${js}"
-  node --check "${js}" || { rm -f "${js}"; die "dashboard/static/index.html: the script does not parse"; }
+    src/dashboard/static/index.html >"${js}"
+  node --check "${js}" || { rm -f "${js}"; die "src/dashboard/static/index.html: the script does not parse"; }
   rm -f "${js}"
 else
   printf '  node is not installed; skipped\n'
@@ -185,7 +186,7 @@ fi
 # exception is `return 403;`: it only refuses (rtorrent.conf's CSRF check).
 printf 'nginx location rules\n'
 for f in "${PUBLIC[@]}"; do
-  [[ "${f}" == nginx/apps/*.conf ]] || continue
+  [[ "${f}" == src/nginx/apps/*.conf ]] || continue
   grep -Eqi '^[[:space:]]*#.*authenticated:' "${f}" || die "${f}: say in a comment whether it is authenticated (\"# Authenticated: yes|no, because ...\")."
   if grep -q 'snippets/auth.conf' "${f}" && grep -E '^[[:space:]]*return[[:space:]]' "${f}" | grep -Evq '^[[:space:]]*return[[:space:]]+403;[[:space:]]*$'; then
     die "${f}: 'return' in a location behind auth.conf bypasses the login. Proxy or serve files instead."
@@ -197,26 +198,26 @@ done
 printf 'compose fragment rules\n'
 FRAGMENTS=()
 for f in "${PUBLIC[@]}"; do
-  [[ "${f}" == docker/compose.d/*.yml ]] && FRAGMENTS+=("${f}")
+  [[ "${f}" == src/docker/compose.d/*.yml ]] && FRAGMENTS+=("${f}")
 done
 if ((${#FRAGMENTS[@]} > 0)); then
-  bash "${ROOT}/scripts/tests/lint-compose.sh" "${FRAGMENTS[@]}" || die "compose fragments break a rule"
+  bash "${ROOT}/src/scripts/tests/lint-compose.sh" "${FRAGMENTS[@]}" || die "compose fragments break a rule"
 fi
 
 printf 'compose tests\n'
-bash "${ROOT}/scripts/tests/test-compose.sh" || die "compose tests failed"
+bash "${ROOT}/src/scripts/tests/test-compose.sh" || die "compose tests failed"
 
 printf 'registry tests\n'
-bash "${ROOT}/scripts/tests/test-registry.sh" || die "registry tests failed"
+bash "${ROOT}/src/scripts/tests/test-registry.sh" || die "registry tests failed"
 
 printf 'ssh apply tests\n'
-bash "${ROOT}/scripts/tests/test-ssh-apply.sh" || die "ssh apply tests failed"
+bash "${ROOT}/src/scripts/tests/test-ssh-apply.sh" || die "ssh apply tests failed"
 
 printf 'firewall tests\n'
-bash "${ROOT}/scripts/tests/test-firewall.sh" || die "firewall tests failed"
+bash "${ROOT}/src/scripts/tests/test-firewall.sh" || die "firewall tests failed"
 
 printf 'release tests\n'
-bash "${ROOT}/scripts/tests/test-release.sh" || die "release tests failed"
+bash "${ROOT}/src/scripts/tests/test-release.sh" || die "release tests failed"
 
 printf 'container tests\n'
 if [[ "${SBOX_CHECK_NO_DOCKER:-0}" == 1 ]]; then
@@ -227,7 +228,7 @@ else
     container_args+=(--full)
   fi
   set +e
-  bash "${ROOT}/scripts/tests/test-container.sh" "${container_args[@]+"${container_args[@]}"}"
+  bash "${ROOT}/src/scripts/tests/test-container.sh" "${container_args[@]+"${container_args[@]}"}"
   status=$?
   set -e
   case "${status}" in
@@ -238,7 +239,7 @@ else
   if [[ "${SBOX_CHECK_FULL:-0}" == 1 ]]; then
     for t in test-update test-applogin; do
       set +e
-      bash "${ROOT}/scripts/tests/${t}.sh"
+      bash "${ROOT}/src/scripts/tests/${t}.sh"
       status=$?
       set -e
       case "${status}" in
@@ -269,7 +270,7 @@ printf 'secret scan\n'
 SECRET_FILES=()
 for f in "${PUBLIC[@]}"; do
   # This file holds the patterns themselves.
-  [[ "${f}" == scripts/check.sh ]] && continue
+  [[ "${f}" == src/scripts/check.sh ]] && continue
   SECRET_FILES+=("${f}")
 done
 # The $ signs below are literal parts of the hash formats, not expansions.

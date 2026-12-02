@@ -1,180 +1,54 @@
 # sbox-pack
 
 **A Swizzin-style installer helper for fresh Debian 13 seedbox / media servers.**
-A whiptail installer and an `sbox` manager command set up a modern, up-to-date stack:
-Docker-based web apps in **one Compose file with profiles**, native **nginx + certbot**, **nftables**, **fail2ban**, **vsftpd** and **WireGuard**.
+A whiptail installer and the `sbox` command set up Docker web apps (one Compose file with profiles) behind native **nginx + Let's Encrypt**, with **nftables**, **fail2ban**, **vsftpd**, **WireGuard** and a server **dashboard**.
 
-> **Status: work in progress.** sbox-pack is being designed and built. Only test releases (`v0.1.0-rc.N`) exist so far. Don't use it on a server you care about yet.
-
-## What it is (and isn't)
-
-- An installer for a **freshly installed Debian 13** server. Every run starts from a clean system.
-- It does **not** convert, migrate or remove an existing setup. On a system that already has another panel or installer, it stops without changing anything.
-- Every config, unit and script comes from this repo. Nothing is hidden.
-- All web apps share **one hostname**, each under its own path (`https://<host>/sonarr/`, `/qbittorrent/`, `/panel` …), as in Swizzin. No per-app DNS names or subdomains.
-
-## Requirements
-
-- Fresh **Debian 13 (trixie)**, amd64. A minimal install is fine.
-- Root access (or a user with `sudo`), and `curl` (`apt install curl` as root on a minimal install).
-- A DNS name pointing at the server (for Let's Encrypt), and ports 80/443 reachable.
+> **Status: work in progress.** Only test releases (`v0.1.0-rc.N`) exist so far. Don't use it on a server you care about yet.
 
 ## Install
 
-From a root shell (log in as root, or `su -`):
+On a **freshly installed Debian 13** (amd64), from a root shell:
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh)
 ```
 
-As a user with `sudo`, download it first, then run it:
+As a user with `sudo`: download it first, then run `sudo bash install.sh`:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh
 sudo bash install.sh
 ```
 
-(`sudo bash <(curl …)` does not work: sudo closes the pipe that bash would read the script from.)
-
-This link always installs the **newest release**, never the work in progress on `main`:
-- The `install.sh` on `main` only looks up the newest release tag. That is the newest final version (`vX.Y.Z`), or the newest test version (`vX.Y.Z-rc.N`) while no final one exists.
-- It then downloads that release's own `install.sh` and runs it.
-- That copy carries the checksum of the release's `SHA256SUMS` and checks every file it downloads against it. A half-finished change on `main` or a tampered download can't reach your server.
-
-To install one particular release, put its tag in front: `SBOX_REF=v0.1.0-rc.5 bash <(curl -fsSL …/main/install.sh)`. You can also use that release's own link: `https://raw.githubusercontent.com/pat-e/sbox-pack/v0.1.0-rc.5/install.sh`.
-
-Running the installer on a server that already has an **older** sbox-pack offers to update it in place (the same steps as `sudo sbox update`, below) instead of installing again.
-
-What the installer does:
-1. Checks for Debian 13, amd64, root, and that no other panel or installer is present. It changes nothing if a check fails.
-2. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo, git), the eza and PowerShell apt sources, and unattended security upgrades.
-3. Opens the TUI.
-4. At the very end, asks `Reboot now? [Y/n]`. A fresh boot starts every service with its final settings. Unattended installs reboot only with `SBOX_REBOOT=yes` in the answers file.
-
-## What the TUI asks
-
-1. **Master user**: username and password (entered twice).
-   - It is created as a normal login user in group `sudo`, and sudo **asks for the password** (no NOPASSWD).
-   - **An existing login user can be used**, such as the first user the Debian installer makes you create (it is offered as the default). After a yes/no notice, that user keeps its home, files and SSH keys, joins group `sudo` and gets the master password as its login password (type its current password to keep it).
-   - It is the only user allowed over SSH and the only FTP user not chrooted.
-   - Its password is also used for the web apps' basic auth.
-   - **One login for everything (single sign-on):** after the browser's web login, Sonarr, Prowlarr, Syncthing and qBittorrent open without a second login. qui and Jellyfin cannot trust the web login, and FileBrowser stays outside it so its share links work for anyone, so these three use the master user and password as their own login; so do apps that talk to qBittorrent (qui, Sonarr). Only password hashes are stored. `sudo sbox logins` sets it all again.
-2. **App checklist**: only the apps you tick are downloaded and installed. Some apps ask their own questions while they install (hostname for Let's Encrypt, fail2ban ignore list, WireGuard keys, …). The answers stay on your server.
-3. **SSH port** (always, from the `base` app). At the very end of the run, sshd switches to that port, allows only the master user and refuses root. You then log in again **in a new terminal** and confirm in the dialog. If you choose Undo, or don't answer within 3 minutes, the previous SSH settings come back by themselves, so a mistake can't lock you out.
-
-There is also a non-interactive mode (answers file / environment variables), mainly for testing. It leaves the SSH change staged unless the answers file says `SBOX_SSH_CONFIRM=yes`.
-
-The `base` app also sets up RAID and SMART monitoring (when the machine has md arrays or SMART disks) and a health check every minute. Problems show up as alerts in the dashboard; nothing is mailed.
+The link always installs the **newest release**, checked file by file against that release's checksums. It never installs the work in progress on `main`.
+The installer asks for a master user, the apps you want and the SSH port. It stops without changing anything on a system that isn't a fresh Debian 13.
 
 ## Apps
 
-| App | What | Runs as |
-|---|---|---|
-| `nginx` | Web front door + Let's Encrypt (certbot, auto-renewal) | native |
-| `nftables` | Firewall (default-drop, Docker-safe, timed auto-revert) | native |
-| `fail2ban` | SSH, nginx and FTP jails with nftables bans | native |
-| `vsftpd` | FTP over TLS, chrooted FTP-only users | native |
-| `wireguard` | WireGuard server (e.g. as a VPN exit), peer config generator | native |
-| `dashboard` | Server dashboard: load, disks, RAID, services, alerts, traffic | native |
-| `openspeedtest` | Browser speed test at `/speedtest/` | native (static) |
-| `cli-tools` | glances, btop, htop, fastfetch, eza, PowerShell (`ll` alias; fastfetch at SSH login) | native |
-| `rclone` | rclone (cloud storage sync and mount), from its newest GitHub release; FUSE allows `--allow-other` mounts | native |
-| `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Web apps | Docker |
-| `rtorrent` | rTorrent + ruTorrent ([crazymax/rtorrent-rutorrent](https://github.com/crazy-max/docker-rtorrent-rutorrent)); peers on 61963/tcp | Docker |
-| `jellyfin` | Media server (optional, off by default) | Docker |
+nginx + Let's Encrypt · nftables · fail2ban · vsftpd (FTP over TLS) · WireGuard · dashboard · OpenSpeedTest · CLI tools · rclone ·
+Sonarr · Prowlarr · SABnzbd · qBittorrent · qui · rTorrent/ruTorrent · Syncthing · FlareSolverr · FileBrowser · FileZilla · JDownloader · Jellyfin (optional)
 
-- **Docker apps** live in one `~/docker/docker-compose.yml`, one profile per app. Installing or removing an app switches its profile in `~/docker/.env`.
-- Web UIs listen on `127.0.0.1` only and are reached through nginx with HTTPS.
-- The first Docker app pulls in **docker-ce** from download.docker.com and puts the master user in group `docker` (Docker's post-install setup: `docker` without sudo). That group is root-equivalent; see [docker/README.md](docker/README.md).
+All web apps share one host name (`https://<host>/sonarr/`, `/panel/`, …), sit behind one web login, and listen on `127.0.0.1` only.
 
-## The `sbox` command
+## Everyday use
 
-| Command | Does |
-|---|---|
-| `sudo sbox` | Opens the app checklist again (tick to install, untick to remove) |
-| `sudo sbox install <app...>` | Install apps |
-| `sudo sbox remove <app> [--purge]` | Remove an app. Its config is kept unless `--purge` |
-| `sbox list` | Installed and available apps |
-| `sudo sbox update [--check]` | Update sbox-pack, then packages and containers (see below) |
-| `sudo sbox update rclone [--check]` | Install rclone's newest release from GitHub |
-| `sudo sbox rollback` | Go back to the previous sbox-pack version |
-| `sudo sbox logins [app...]` | Set the apps' own logins to the master user and password |
-| `sudo sbox adduser <name>` | Create an **FTP-only** user (no shell, no SSH, no sudo) |
-| `sudo sbox deluser <name>` | Delete an FTP-only user |
-| `sudo sbox passwd <name>` | Change an FTP-only user's password |
-| `sbox users` | List FTP-only users |
-| `sudo sbox fixperms <name>` | Fix ownership/permissions in an FTP user's home |
-| `sudo sbox wg peer add <name>` | Add a WireGuard peer (also `peer list`, `peer show <name> [--qr]`, `peer remove <name>`) |
-| `sudo sbox wg --status` | WireGuard interface, peers, forwarding and NAT |
-
-Example: `sudo sbox adduser ftpfriend`
-
-Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
-
-## How updates work
-
-`sudo sbox update` does these things, in this order:
-1. **Self-update:** fetches the newest release of sbox-pack with git into a local copy (`/var/cache/sbox-pack`, root only; only what changed is transferred) and checks every file against that release's checksums, as a fresh install does. Apps installed later take their files from that copy, without downloading again. The repository can live on any git server: set `SBOX_GIT_URL=https://git.example.com/you/sbox-pack.git` in `/etc/sbox-pack/sbox.conf`. If git cannot reach it, the files are downloaded one by one instead. The previous version stays in `/opt/sbox-pack.prev`, so `sudo sbox rollback` goes back.
-   - A server on a final version (`vX.Y.Z`) only takes final versions.
-   - A server on a test version (`vX.Y.Z-rc.N`) also takes newer test versions.
-   - `--check` only shows the installed and the newest version.
-   - `--to <tag>` picks a newer release.
-2. **Migrations:** applies changes to sbox-pack's own config files, each one exactly once.
-3. **Packages:** `apt-get full-upgrade`. Config files you or sbox-pack changed are kept.
-4. **App hooks:** apps with an update step of their own (rclone).
-5. **Containers:** pulls the new images (every image follows `latest`; pin one in `~/docker/docker-compose.override.yml`). Only an app that got a new image is stopped, its settings saved as `~/backup/docker/<app>-before-update.7z` (7-Zip, one per app; `--no-backup` skips it) and started on the new image; every other app keeps running. Old images are removed.
-6. **Refresh:** firewall, fail2ban and the dashboard, as after every `sbox install`.
-
-sbox-pack has no version logic of its own for apps. Debian and the container images handle that.
-The exception is rclone: Debian 13's package is from 2022, so the `rclone` app installs the official
-`.deb` of rclone's newest GitHub release (checked against GitHub's SHA-256), and `sudo sbox update rclone`
-follows later releases.
-
-## Dashboard
-
-`https://<your host>/panel/` (your web login) has three pages:
-
-- **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services, Docker apps included, with their buttons; system (with fastfetch's summary when the cli-tools app is installed), disks and RAM; network traffic (live, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
-- **Containers**: every container with its state, status and image, and buttons to start, stop or restart an installed app (`docker compose start|stop|restart <app>`; a newly pulled image is only put in place by `sudo sbox update`, which saves the app first).
-- **Health**: alerts (acknowledge them there), failed units, RAID and SMART, certificates and timers, fail2ban bans and WireGuard peers. Blocks with nothing to show, such as RAID and SMART on a VM, are left out.
-
-The service buttons start, stop, restart, enable or disable the bare services of installed apps (nginx only reload/restart).
-
-It runs as the system user `sboxdash` on 127.0.0.1:8333. The buttons use sudo, limited by `/etc/sudoers.d/sbox-dash` to the exact `systemctl` command lines for the installed apps (generated after every install/remove, no wildcards). It never gets the Docker socket: a root timer writes the container list to a file it reads. Try it locally with fake data:
-
-```
-python3 dashboard/sbox_dash.py --config dashboard/config.example.toml --sample-data dashboard/sample-data
+```bash
+sudo sbox                     # checklist: tick to install, untick to remove
+sudo sbox install sonarr      # install an app
+sudo sbox remove sonarr       # remove it (config kept; --purge deletes it)
+sudo sbox update              # sbox-pack, Debian packages and containers
+sbox list                     # what is installed
+sudo sbox adduser ftpfriend   # an FTP-only user
 ```
 
-and open http://127.0.0.1:8333/panel/.
-
-## Config files and your edits
-
-sbox-pack installs whole config files and keeps **no `.bak` copies** next to them. Where it replaces one of Debian's files (`/etc/vsftpd.conf`, `/etc/smartd.conf`, `/etc/fuse.conf`, `/etc/glances/glances.conf`, `/etc/nftables.conf`), Debian's original settings stay in the file as comment lines right above sbox-pack's (`#setting=value`): move the `#` to switch back. `sudo sbox remove <app> --purge` gives such a file back to its Debian package.
-
-Edit them freely. sbox-pack remembers what it installed (`/var/lib/sbox-pack/files.sha256`). When an install or update would replace a file you changed, your version is first copied to `~/backup/<date>/<full path>` (only you can read it), and a notice shows the `diff -u` command to compare it with the new one.
-
-## Security notes
-
-- The master user's `sudo` always asks for a password. sbox-pack's only NOPASSWD rule is a fixed, wildcard-free whitelist that lets the dashboard start/stop specific services and the containers of installed apps. The dashboard never gets access to Docker itself (that would be root access): a container button starts a root job, `sbox-container@<action>-<app>.service`, which checks the request again.
-- FTP-only users get the shell `/usr/sbin/nologin`, are chrooted to their home, can't log in over SSH (`AllowUsers` / `DenyGroups`) and have no sudo.
-- SSH: root login is disabled, and only the master user is allowed.
-- Container ports bind to `127.0.0.1`. The only public ports are explicit P2P/sync exceptions.
-- The firewall never flushes Docker's or fail2ban's rules. Every firewall change is applied with a timed auto-revert.
-- **No secrets in this repo.** Passwords are never passed as arguments or logged. Server-specific values live only on the server.
+The dashboard is at `https://<your host>/panel/`.
 
 ## Documentation
 
-- [docs/apps/nginx.md](docs/apps/nginx.md): the web locations and which ones skip basic auth
-- [docs/apps/ports.md](docs/apps/ports.md): the public ports
-- [docs/apps/wireguard.md](docs/apps/wireguard.md): the WireGuard exit node, its peers and importing an existing server
+Everything else is in [docs/](docs/README.md): the full guide (install steps, every command, how updates work, security), the web locations and public ports, WireGuard, the Docker apps, and how the repository is built and tested.
 
-A fuller user guide will follow in `docs/`.
-
-## Credits
+## Credits and license
 
 sbox-pack is **not affiliated with Swizzin**. It is inspired by [Swizzin](https://swizzin.ltd/)'s installer and `box` command. Thanks to the Swizzin project for the idea and the years of work behind it.
 
-## License
-
-To be decided (placeholder).
+License: [MIT](LICENSE). The apps sbox-pack installs (Docker images, Debian packages, OpenSpeedTest, rclone) keep their own licenses.
