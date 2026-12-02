@@ -8,7 +8,7 @@ Start with the [README](../README.md) for a short overview and the install comma
 |---|---|
 | [guide.md](guide.md) | **The full guide.** Requirements, what the installer does and asks, the master user and single sign-on, every app, every `sbox` command, how updates and rollbacks work, the dashboard, your own config edits, security notes |
 | [../src/docker/README.md](../src/docker/README.md) | **The Docker apps.** The engine and what group `docker` means, the Compose project in `~/docker`, pinning one app to a version, each app's image, ports and first-run settings (Syncthing's initial settings and how to reset them, qBittorrent, rTorrent, …), restoring an app from its update backup |
-| [website.md](website.md) | **Your own web page.** A home page at `https://<host>/` from `/srv/www`, sub-folders (public or behind the web login), a download folder with a file listing, why no PHP, uploading files, a second domain with its own certificate |
+| [website.md](website.md) | **Your own web page.** A home page at `https://<host>/` from `/srv/www`, sub-folders (public or behind the web login), download folders with a file list (one or several in one file), why no PHP, uploading files, a second domain with its own certificate |
 | [apps/wireguard.md](apps/wireguard.md) | **WireGuard.** The exit node, adding and removing peers, client files and QR codes, importing an existing server |
 
 ## Reference

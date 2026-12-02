@@ -37,7 +37,7 @@ How paths map to files:
 | `https://box.example.com/photos.html` | `/srv/www/photos.html` |
 | `https://box.example.com/blog/` | `/srv/www/blog/index.html` |
 | `https://box.example.com/blog` | redirects to `/blog/` |
-| a folder without `index.html` | 404 (never a file listing) |
+| a folder without `index.html` | 404, unless you turn on its file list ([Download folders](#download-folders-with-a-file-list)) |
 | anything starting with a dot (`/.git/`, `.env`) | 404 (only `/.well-known/` is served) |
 
 **The apps win.** `/sonarr/`, `/panel/` and every other app path are never
@@ -118,16 +118,24 @@ Two rules for your own location files:
 - Always run `sudo nginx -t` before the reload. It finds typos while the old
   config is still running.
 
-### A download folder with a file listing
+### Download folders with a file list
 
-Normally a folder without an `index.html` is a 404. To let one folder show
-nginx's plain file list (click a file to download it), give it a location
-file of its own. For `/srv/www/files`:
+Every file in `/srv/www` can be downloaded by its exact address, with no
+extra setup: `/srv/www/tools/edgesetup.exe` is
+`https://box.example.com/tools/edgesetup.exe`. Only the folder itself,
+`https://box.example.com/tools/`, is a 404. Someone needs the full link.
+
+To let a folder also show nginx's plain file list (click a file to download
+it), name it in a location file of your own. One file can hold one folder or
+several. Call it `my-website.conf` (or any `my-<name>.conf`), so no app's
+remove ever deletes it.
+
+**Example 1: one folder.** `/srv/www/tools` gets a public file list:
 
 ```bash
-sudo tee /etc/nginx/apps/my-files.conf >/dev/null <<'NGINX'
-# Authenticated: no, public on purpose (downloads in /srv/www/files/)
-location /files/ {
+sudo tee /etc/nginx/apps/my-website.conf >/dev/null <<'NGINX'
+# Authenticated: no, public on purpose (tools for colleagues)
+location /tools/ {
     root /srv/www;
     autoindex on;              # list the folder (and its sub-folders)
     autoindex_exact_size off;  # sizes as 12K, 3M, 1G
@@ -143,13 +151,57 @@ NGINX
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-`https://box.example.com/files/` now lists the folder. Only `/files/` gets a
-list; every other folder keeps the 404. For a second listed folder, copy the
-file with another name and path (one location per file).
+**Example 2: several folders in the same file.** One block per folder.
+Here `/srv/www/tools` stays public, and `/srv/www/transfer` asks for the web
+login (`include snippets/auth.conf;` as the first line of its block):
 
-Anyone who finds the address can download everything in it. To keep it to
-yourself, add `include snippets/auth.conf;` as the first line inside
-`location /files/ { … }`: then the list and the files ask for the web login.
+```bash
+sudo tee /etc/nginx/apps/my-website.conf >/dev/null <<'NGINX'
+# Authenticated: no, public on purpose (tools for colleagues)
+location /tools/ {
+    root /srv/www;
+    autoindex on;
+    autoindex_exact_size off;
+    autoindex_localtime on;
+    location ~ /\. {
+        return 404;
+    }
+}
+
+# Authenticated: yes, the web login (my own transfers)
+location /transfer/ {
+    include snippets/auth.conf;
+    root /srv/www;
+    autoindex on;
+    autoindex_exact_size off;
+    autoindex_localtime on;
+    location ~ /\. {
+        return 404;
+    }
+}
+NGINX
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+A third folder is one more block of the same shape. Change both the path
+after `location` and the comment.
+
+What visitors get with example 2:
+
+| Address | Answer |
+|---|---|
+| `https://box.example.com/` | 404 (no `index.html` in `/srv/www`) |
+| `https://box.example.com/tools/` | the file list |
+| `https://box.example.com/tools/.env` | 404 (hidden file) |
+| `https://box.example.com/transfer/` and its files | the web login first, then the list or the file |
+| `https://box.example.com/other/` | 404 (not named in the file) |
+| `https://box.example.com/other/file.txt` | the file (a direct link always works) |
+
+A public list shows everything in that folder to anyone who has the address,
+and scanners try common names like `/files/` or `/download/`. Pick a name that
+is hard to guess for a public folder, and keep only what may be public in it.
+For one-off private transfers, FileBrowser's share links can expire and have a
+password of their own.
 
 ### A sub-folder from somewhere else
 
