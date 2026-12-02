@@ -41,8 +41,8 @@ export SBOX_START_TS
 # release.sh substitutes these two lines in the release commit only. main
 # keeps the placeholders; while they remain, install.sh hands over to the
 # newest release (follow_newest) or, with --local, runs this checkout.
-SBOX_REF_PINNED="__SBOX_REF__"
-SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
+SBOX_REF_PINNED="v0.1.0-rc.34"
+SBOX_SUMS_PINNED="deff95ba5529481f7f934d1fee8bc58b2114e783bea2e701e600c5f4ace460c6"
 SBOX_REPO="pat-e/sbox-pack"
 # Where releases come from. Only the update test points these at a local
 # server (scripts/tests/test-update.sh).
