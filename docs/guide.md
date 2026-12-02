@@ -77,7 +77,7 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `wireguard` | WireGuard server (e.g. as a VPN exit), peer config generator | native |
 | `dashboard` | Server dashboard: load, disks, RAID, services, alerts, traffic | native |
 | `openspeedtest` | Browser speed test at `/speedtest/` | native (static) |
-| `cli-tools` | glances, btop, htop, fastfetch, eza, PowerShell (`ll` alias; fastfetch at SSH login) | native |
+| `cli-tools` | glances (with the containers list), btop, htop, fastfetch, eza, PowerShell (`ll` alias; fastfetch at SSH login) | native |
 | `rclone` | rclone (cloud storage sync and mount), from its newest GitHub release; FUSE allows `--allow-other` mounts | native |
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Web apps | Docker |
 | `rtorrent` | rTorrent + ruTorrent ([crazymax/rtorrent-rutorrent](https://github.com/crazy-max/docker-rtorrent-rutorrent)); peers on 61963/tcp | Docker |

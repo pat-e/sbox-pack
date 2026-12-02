@@ -519,7 +519,7 @@ grep -qx 'Suites: trixie' /etc/apt/sources.list.d/sbox-docker.sources || fail "t
 for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
   dpkg -s "$p" >/dev/null 2>&1 || fail "$p is not installed"
 done
-for p in docker.io docker-compose python3-docker; do
+for p in docker.io docker-compose; do
   if dpkg -s "$p" >/dev/null 2>&1; then fail "Debian's $p got installed"; fi
 done
 python3 -c 'import json; d = json.load(open("/etc/docker/daemon.json")); assert d["ip-forward-no-drop"] is True and d["log-opts"]["max-size"] == "10m", d' || fail "daemon.json"
@@ -677,13 +677,18 @@ sbox wg peer sync >/dev/null 2>&1
 rm -f $uw/evil.conf /etc/sbox-pack/wireguard/evil.conf /etc/sbox-pack/wireguard/peers/evil.peer
 ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client config + VPN client env, no key in logs, peer add/list/show/remove, --status; master's copies in ~/.wireguard (0600/0700, no server key, sync, link-safe)"
 
-# cli-tools app: the five tools, glances without its recommends (no
-# python3-docker), Debian's glances.conf kept, containers plugin off.
+# cli-tools app: the five tools, glances without its recommends but with
+# python3-docker + python3-dateutil (containers list), which pull in no
+# Debian Docker package; containers plugin on.
 [ -f /var/lib/sbox-pack/installed/cli-tools ] || fail "cli-tools is not marked installed"
 for exe in glances btop htop fastfetch eza pwsh sensors; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
-if dpkg-query -W -f '${Status}' python3-docker 2>/dev/null | grep -q 'ok installed'; then fail "python3-docker was installed with glances"; fi
-grep -B1 -x 'disable=True' /etc/glances/glances.conf | grep -qx '#disable=False' || fail "glances.conf lacks Debian's line, commented"
-grep -A6 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=True' || fail "glances containers plugin is not off"
+python3 -c 'import docker, dateutil' || fail "glances' containers list lacks python3-docker or python3-dateutil"
+for p in docker.io docker-compose python3-influxdb python3-matplotlib; do
+  if dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'ok installed'; then fail "$p was installed with glances"; fi
+done
+grep -A8 '^\[containers\]' /etc/glances/glances.conf | grep -qx 'disable=False' || fail "glances containers plugin is not on"
+timeout 60 glances -C /etc/glances/glances.conf --stdout containers --stop-after 1 >/tmp/gl.out 2>&1 || { cat /tmp/gl.out; fail "glances' containers plugin does not run"; }
+if grep -hqs 'Error loading Docker deps' /tmp/glances-root.log /root/.local/share/glances/glances.log; then fail "glances: $(grep -hs 'Error loading Docker deps' /tmp/glances-root.log /root/.local/share/glances/glances.log | tail -n 1)"; fi
 timeout 60 glances -C /etc/glances/glances.conf --stdout load --stop-after 1 >/tmp/gl.out 2>&1 || { cat /tmp/gl.out; fail "glances does not run with the config"; }
 pwsh -NoProfile -Command '$PSVersionTable.PSVersion.Major' | grep -Eq '^[0-9]+$' || fail "pwsh does not run"
 grep -c '^# >>> sbox-pack cli-tools' /home/seed/.bashrc | grep -qx 1 || fail "cli-tools block in ~/.bashrc: $(grep -c 'sbox-pack cli-tools' /home/seed/.bashrc)"
@@ -703,7 +708,7 @@ cp -p /home/seed/.bashrc /tmp/bashrc.before
 if grep -q 'sbox-pack cli-tools\|^[[:space:]]*alias ll=' /home/seed/.bashrc; then fail "remove left the block"; fi
 grep -q 'HISTCONTROL' /home/seed/.bashrc || fail "removing the block touched the rest of ~/.bashrc"
 cp -p /tmp/bashrc.before /home/seed/.bashrc
-ok "cli-tools: glances (no python3-docker, containers off, runs), btop, htop, fastfetch, eza, pwsh, sensors; ll (eza) and fastfetch at SSH login only in ~/.bashrc, replaced in place, removable"
+ok "cli-tools: glances (containers list deps, no Debian Docker package, runs), btop, htop, fastfetch, eza, pwsh, sensors; ll (eza) and fastfetch at SSH login only in ~/.bashrc, replaced in place, removable"
 
 # rclone app: the newest GitHub release, not Debian's 1.60.
 [ -f /var/lib/sbox-pack/installed/rclone ] || fail "rclone is not marked installed"

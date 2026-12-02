@@ -10,8 +10,9 @@ service in it.
   `docker-compose-plugin` from download.docker.com (`docker.sources`; the key
   is installed only after its fingerprint
   `9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88` matched). Debian's
-  `docker.io`, `docker-compose` (v1) and `python3-docker` are never
-  installed: apt would swap them against docker-ce.
+  `docker.io` and `docker-compose` (v1) are never installed: apt would swap
+  them against docker-ce. (`python3-docker`, the Python library glances
+  uses for its containers list, is fine: it talks to docker-ce's socket.)
 - `daemon.json` → `/etc/docker/daemon.json`:
   - `json-file` logs, 10 MB × 3 per container, so container logs cannot
     fill the disk;
