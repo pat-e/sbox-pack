@@ -39,7 +39,7 @@ SBOX_APT_LOCK_TIMEOUT="${SBOX_APT_LOCK_TIMEOUT:-300}"
 # Keys an answers file may set. install.sh carries the same list as
 # ANSWERS_KEYS, because it parses the file before this library is on disk;
 # a test keeps the two equal.
-SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_SSH_PORT SBOX_SSH_CONFIRM SBOX_FW_CONFIRM SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN SBOX_TZ SBOX_REBOOT"
+SBOX_ANSWER_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_SSH_PORT SBOX_SSH_CONFIRM SBOX_FW_CONFIRM SBOX_LE_HOSTNAME SBOX_LE_EMAIL SBOX_LE_STAGING SBOX_F2B_IGNORE SBOX_WG_ENDPOINT SBOX_WG_PORT SBOX_WG_SUBNET SBOX_WG_WAN SBOX_TZ SBOX_DOCKER_IPV6 SBOX_REBOOT"
 
 # ---------------------------------------------------------------------------
 # Messages. Human text goes to stderr so stdout stays available for data
@@ -2056,13 +2056,117 @@ EOF
   fi
 }
 
-# The Docker gateway of the Compose network: nginx's requests to a container
-# arrive from it (docker-proxy), other containers' from their own address.
+# The IPv4 Docker gateway of the Compose network: nginx's requests to a
+# container arrive from it (docker-proxy), other containers' from their own
+# address. With IPv6 on, the network has an IPv6 gateway as well; nginx
+# talks to 127.0.0.1, so the IPv4 one is the one that counts.
 sbox_docker_gateway() {
   local gw
-  gw=$(docker network inspect sbox_default -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' 2>/dev/null | awk '{ print $1 }')
-  [[ "${gw}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  gw=$(docker network inspect sbox_default -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' 2>/dev/null |
+    tr ' ' '\n' | grep -E -m1 '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$') || return 1
   printf '%s\n' "${gw}"
+}
+
+# ---------------------------------------------------------------------------
+# IPv6 for the containers. The Compose network is IPv4-only unless the
+# compose file says enable_ipv6 (sbox-compose writes it when
+# SBOX_DOCKER_IPV6=yes). Docker then gives the network a private (ULA) /64,
+# translates the containers' IPv6 traffic to the server's address (NAT66),
+# as it does for IPv4, and publishes the public ports on IPv6 with the same
+# kind of rules (docs/apps/ports.md). SBOX_DOCKER_IPV6 in sbox.conf holds
+# the decision, made once by sbox_docker_ipv6_decide, so a short IPv6 outage
+# never flips the network. Changing it by hand takes effect with the next
+# `sudo sbox update` (update-docker.sh: sbox_docker_network_sync).
+# ---------------------------------------------------------------------------
+
+# The interface of the IPv6 default route, when it has a public (global
+# unicast, 2000::/3) address that is usable: not tentative, not deprecated.
+sbox_ipv6_uplink() {
+  local dev
+  dev=$(ip -6 route show default 2>/dev/null |
+    awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+  [[ "${dev}" =~ ^[A-Za-z0-9_.:-]+$ ]] || return 1
+  ip -6 addr show dev "${dev}" scope global -tentative -deprecated 2>/dev/null |
+    grep -Eq '^[[:space:]]*inet6 [23][0-9a-f]{0,3}:' || return 1
+  printf '%s\n' "${dev}"
+}
+
+# 0 when the containers use IPv6 (SBOX_DOCKER_IPV6=yes in sbox.conf).
+sbox_docker_ipv6() {
+  [[ "$(sbox_conf_get SBOX_DOCKER_IPV6 2>/dev/null)" == yes ]]
+}
+
+# Decide once: SBOX_DOCKER_IPV6 from the environment (answers file) when it
+# is yes or no, else yes exactly when the server has a public IPv6 address
+# and default route. An existing value in sbox.conf is kept.
+sbox_docker_ipv6_decide() {
+  local cur want
+  cur=$(sbox_conf_get SBOX_DOCKER_IPV6 2>/dev/null) || cur=""
+  if [[ "${cur}" == yes || "${cur}" == no ]]; then
+    log "Containers with IPv6: ${cur} (SBOX_DOCKER_IPV6 in ${SBOX_CONF})."
+    return 0
+  fi
+  case "${SBOX_DOCKER_IPV6:-}" in
+    yes | no) want=${SBOX_DOCKER_IPV6} ;;
+    "") if sbox_ipv6_uplink >/dev/null; then want=yes; else want=no; fi ;;
+    *) die "SBOX_DOCKER_IPV6 must be yes or no, not ${SBOX_DOCKER_IPV6}" ;;
+  esac
+  sbox_conf_set SBOX_DOCKER_IPV6 "${want}"
+  if [[ "${want}" == yes ]]; then
+    sbox_note "Containers use IPv6 as well (the server has a public IPv6 address): trackers and peers reachable only over IPv6 work, and the public ports accept IPv6. Off: SBOX_DOCKER_IPV6=no in ${SBOX_CONF}, then sudo sbox update."
+  else
+    log "Containers use IPv4 only (no public IPv6 address and default route found). On later: SBOX_DOCKER_IPV6=yes in ${SBOX_CONF}, then sudo sbox update."
+  fi
+}
+
+# With IPv6 on and an uplink that takes its route from router advertisements
+# (accept_ra=1), keep accepting them once Docker turns on forwarding
+# (docker/90-sbox-ipv6-ra.conf explains). accept_ra 0 (static, or a network
+# manager that handles them itself) and 2 need nothing. An installed file is
+# kept up to date (the uplink may have been renamed).
+SBOX_IPV6_RA_CONF=/etc/sysctl.d/90-sbox-ipv6-ra.conf
+sbox_ipv6_keep_ra() {
+  local dev cur
+  sbox_docker_ipv6 || return 0
+  dev=$(sbox_ipv6_uplink) || return 0
+  cur=$(sysctl -n "net/ipv6/conf/${dev}/accept_ra" 2>/dev/null) || return 0
+  [[ "${cur}" == 1 || -f "${SBOX_IPV6_RA_CONF}" ]] || return 0
+  sbox_render_template "$(sbox_root)/docker/90-sbox-ipv6-ra.conf" "${SBOX_IPV6_RA_CONF}" 0644 "IF=${dev}"
+  if [[ "${cur}" != 2 ]]; then
+    sbox_run sysctl -q -w "net/ipv6/conf/${dev}/accept_ra=2"
+    log "IPv6: ${dev} keeps taking its route from router advertisements while Docker forwards (accept_ra=2)."
+  fi
+}
+
+# The Compose network follows SBOX_DOCKER_IPV6. Compose re-creates a network
+# whose settings changed, but only together with every container on it, so
+# this brings all enabled apps up once (each restarts); apps that were
+# stopped are stopped again. qBittorrent's login bypass follows the IPv4
+# gateway if it moved. No network yet: the first `up` creates it right.
+sbox_docker_network_sync() {
+  local want=false have gw_old gw_new
+  local -a stopped=()
+  sbox_docker_ipv6 && want=true
+  have=$(docker network inspect sbox_default -f '{{.EnableIPv6}}' 2>/dev/null) || return 0
+  [[ "${have}" != "${want}" ]] || return 0
+  if [[ -z "$(sbox_compose_profiles_get)" ]]; then
+    log "No Docker app is enabled; the next one re-creates the network with IPv6 $([[ "${want}" == true ]] && echo on || echo off)."
+    return 0
+  fi
+  log "The Docker network switches IPv6 $([[ "${want}" == true ]] && echo on || echo off): every container restarts once."
+  sbox_dry_run && return 0
+  gw_old=$(sbox_docker_gateway) || gw_old=""
+  sbox_capture_lines stopped sbox_compose ps --all --status exited --services
+  sbox_compose up -d
+  ((${#stopped[@]} == 0)) || sbox_compose stop "${stopped[@]}"
+  have=$(docker network inspect sbox_default -f '{{.EnableIPv6}}' 2>/dev/null) || have=""
+  [[ "${have}" == "${want}" ]] || die "the Docker network did not switch IPv6 (EnableIPv6=${have:-?})."
+  gw_new=$(sbox_docker_gateway) || gw_new=""
+  if [[ "${gw_old}" != "${gw_new}" ]] && sbox_marker_installed qbittorrent; then
+    log "The network's IPv4 gateway moved (${gw_old:-?} -> ${gw_new:-?}); qBittorrent's bypass for nginx follows."
+    sbox_app_sso qbittorrent
+  fi
+  sbox_note "Docker network: IPv6 $([[ "${want}" == true ]] && echo on || echo off); every container was restarted once."
 }
 
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password

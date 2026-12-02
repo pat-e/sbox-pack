@@ -31,7 +31,11 @@ case "${1:-}" in
 esac
 
 sbox_require_root "update-docker.sh"
+sbox_ipv6_keep_ra
 bash "${SBOX_ROOT}/scripts/sbox-compose" install
+# SBOX_DOCKER_IPV6 changed (migration 0014, or by hand): switch the network
+# before the per-app update, which recreates single containers only.
+sbox_docker_network_sync
 if [[ -z "$(sbox_compose_profiles_get)" ]]; then
   log "COMPOSE_PROFILES is empty: no Docker app is enabled, nothing to pull."
   exit 0

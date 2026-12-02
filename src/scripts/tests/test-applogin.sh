@@ -195,6 +195,35 @@ bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null 
 wait_apps
 check_access
 ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt, leaves a stopped Syncthing alone without waiting, and sets a deleted one up fresh); migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
+# IPv6 for the containers: this test container has no public IPv6, so the
+# install chose "no". Switched to yes (migration 0014 = what sbox update
+# runs), the network is re-created with IPv6 and every container, a stopped
+# one stays stopped, the IPv4 gateway (qBittorrent's bypass) is still found
+# and every login still works; back to no likewise.
+grep -qx 'SBOX_DOCKER_IPV6=no' /etc/sbox-pack/sbox.conf || fail "the install did not decide SBOX_DOCKER_IPV6=no without IPv6: $(grep IPV6 /etc/sbox-pack/sbox.conf)"
+[ "$(docker network inspect sbox_default -f '{{.EnableIPv6}}')" = false ] || fail "the network has IPv6 without SBOX_DOCKER_IPV6=yes"
+v6switch() {
+  SBOX_ROOT=/opt/sbox-pack bash -c "source /opt/sbox-pack/scripts/lib/common.sh; sbox_conf_set SBOX_DOCKER_IPV6 $1" || fail "sbox_conf_set"
+  bash /opt/sbox-pack/scripts/migrations/0014-docker-ipv6.sh </dev/null >/tmp/v6.out 2>&1 || { tail -n 20 /tmp/v6.out; fail "migration 0014 (IPv6 $1)"; }
+}
+docker stop syncthing >/dev/null
+v6switch yes
+[ "$(docker network inspect sbox_default -f '{{.EnableIPv6}}')" = true ] && grep -q 'enable_ipv6: true' /home/seed/docker/docker-compose.yml || { tail -n 20 /tmp/v6.out; fail "the network did not get IPv6"; }
+[ -n "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}}{{end}}' sonarr)" ] || fail "sonarr has no IPv6 address"
+[ "$(docker inspect -f '{{.State.Running}}' syncthing)" = false ] || fail "the IPv6 switch started a stopped app"
+grep -q 'every container was restarted once' /tmp/v6.out || { cat /tmp/v6.out; fail "no note about the restart"; }
+gw=$(SBOX_ROOT=/opt/sbox-pack bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_gateway') && [ -n "${gw##*:*}" ] || fail "sbox_docker_gateway with IPv6: ${gw:-none}"
+grep -qx "AuthSubnetWhitelist=${gw}/32" /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's bypass is not ${gw}/32: $(grep AuthSubnetWhitelist= /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
+bash /opt/sbox-pack/scripts/migrations/0014-docker-ipv6.sh </dev/null >/tmp/v6.out 2>&1 && ! grep -q 'switches IPv6' /tmp/v6.out || { cat /tmp/v6.out; fail "a second run switched again"; }
+docker start syncthing >/dev/null
+wait_apps
+check_access
+v6switch no
+[ "$(docker network inspect sbox_default -f '{{.EnableIPv6}}')" = false ] && ! grep -q 'enable_ipv6' /home/seed/docker/docker-compose.yml || fail "IPv6 did not switch off"
+wait_apps
+check_access
+ok "IPv6: off without a public address; SBOX_DOCKER_IPV6=yes re-creates the network with IPv6 (stopped apps stay stopped, IPv4 gateway and qBittorrent bypass kept, logins work), a re-run changes nothing, no switches it off"
+
 # Docker update, one app at a time: only an app with a new image is stopped,
 # saved as ~/backup/docker/<app>-before-update.7z and started on the new
 # image; the others keep running. Sonarr gets a "new image" by retagging.
@@ -256,7 +285,9 @@ grep -q '^name = "sonarr"' /tmp/dc.toml || fail "dashboard config lacks the sona
 ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
 printf 'all steps done\n'
 INNER
-out=$(docker run --rm --privileged -v /var/lib/docker -v /var/lib/containerd -v "${src}:/src:ro" "${IMAGE}" bash /src/.test-inner.sh </dev/null 2>&1) || status=$?
+# IPv6 on inside (Docker turns it off in containers without an IPv6
+# network), so the inner Docker can build an IPv6 network for the test.
+out=$(docker run --rm --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 -v /var/lib/docker -v /var/lib/containerd -v "${src}:/src:ro" "${IMAGE}" bash /src/.test-inner.sh </dev/null 2>&1) || status=$?
 grep -E '^(ok|FAIL):' <<<"${out}" || true
 if [[ "${status:-0}" -ne 0 || "$(tail -n 1 <<<"${out}")" != "all steps done" ]]; then
   tail -n 40 <<<"${out}"

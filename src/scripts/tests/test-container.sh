@@ -522,6 +522,9 @@ done
 for p in docker.io docker-compose; do
   if dpkg -s "$p" >/dev/null 2>&1; then fail "Debian's $p got installed"; fi
 done
+# No public IPv6 in this container: the containers stay IPv4-only.
+grep -qx 'SBOX_DOCKER_IPV6=no' /etc/sbox-pack/sbox.conf || fail "SBOX_DOCKER_IPV6 is not no without IPv6: $(grep IPV6 /etc/sbox-pack/sbox.conf)"
+if grep -q 'enable_ipv6' /home/seed/docker/docker-compose.yml || [ -e /etc/sysctl.d/90-sbox-ipv6-ra.conf ]; then fail "IPv6 set up without IPv6"; fi
 python3 -c 'import json; d = json.load(open("/etc/docker/daemon.json")); assert d["ip-forward-no-drop"] is True and d["log-opts"]["max-size"] == "10m", d' || fail "daemon.json"
 id -nG seed | tr ' ' '\n' | grep -qx docker || fail "seed is not in group docker"
 grep -q 'root-equivalent' /tmp/err || fail "no warning that group docker is root-equivalent"
