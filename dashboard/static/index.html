@@ -25,8 +25,9 @@ header .meta { color: var(--muted); font-size: 13px; }
 header .status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .layout { display: flex; align-items: flex-start; }
 .layout > main { flex: 1; min-width: 0; }
+/* auto-fit: the page's boxes share the whole width (no empty tracks left). */
 main { display: grid; gap: 14px; padding: 14px 16px 32px;
-       grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+       grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
 [hidden] { display: none !important; }
 /* The sidebar, like Swizzin's: the dashboard's pages, then the "Apps" menu.
    On narrow screens the pages become a row of tabs and the apps a tile grid. */
@@ -57,6 +58,7 @@ nav#side .dot { margin: 0; }
 /* Overview: three columns like Swizzin's panel (glance + services | system,
    disks, RAM | network); fewer on narrow screens. */
 .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+@media (min-width: 1100px) { main[data-view="overview"] { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .ramline { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; margin-bottom: 6px; }
 .ramline .label { color: var(--muted); font-size: 12px; }
 section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
@@ -200,6 +202,7 @@ const PAGES = ["overview", "containers", "health"];
 let page = "overview";
 function sectionOf(id) { return $(id).closest("section"); }
 function applyVisibility() {
+  document.querySelector("main").dataset.view = page;
   for (const s of document.querySelectorAll("main > [data-page]")) s.hidden = s.dataset.page !== page || s.dataset.empty === "1";
   for (const a of document.querySelectorAll("#pages a")) {
     if (a.dataset.page === page) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
@@ -331,13 +334,15 @@ function renderServices(o) {
     rows.push(el("tr", {}, el("td", { title: s.unit }, stateDot(state, state + (s.SubState ? " / " + s.SubState : "")), s.label),
       el("td", { class: "acts" }, btns), el("td", { class: "num" }, boot)));
   }
-  // The Docker apps too, read-only (the dashboard has no Docker access):
-  // state from sbox-docker-status, names from the Apps menu.
+  // The Docker apps too: state from sbox-docker-status, names from the Apps
+  // menu, the same buttons as on the Containers page (sbox-container@ units;
+  // the dashboard has no Docker access). No boot setting: Compose's
+  // "restart: unless-stopped" starts them unless they were stopped.
   const names = new Map((o.links || []).filter((l) => l.container).map((l) => [l.container, l.label]));
   for (const c of (o.docker.containers || []).slice().sort((a, b) => (names.get(a.name) || a.name).localeCompare(names.get(b.name) || b.name))) {
     const st = o.docker.stale ? "stale" : c.state;
     rows.push(el("tr", {}, el("td", { title: "container " + c.name }, stateDot(st, "container " + st + (c.status ? " · " + c.status : "")), names.get(c.name) || c.name),
-      el("td", { class: "muted", text: "container" }), el("td")));
+      el("td", { class: "acts" }, containerButtons(o, c)), el("td", { class: "num muted", text: "container" })));
   }
   fill($("services"), rows.length ? rows : el("tr", {}, el("td", { class: "muted", text: "no whitelisted services" })));
 }
@@ -369,20 +374,22 @@ async function containerAct(name, action, btn) {
   catch (e) { toast(`${action} ${name}: ${e.message}`); }
   finally { await overview(); }
 }
+// The buttons that make sense now (running: restart, stop; else start), of
+// those the server allows for this container. Also on the Overview's Services.
+function containerButtons(o, c) {
+  if (o.docker.stale) return [];
+  const may = (o.container_actions || {})[c.name] || [], running = c.state === "running" || c.state === "restarting";
+  return (running ? ["restart", "stop"] : ["start"]).filter((a) => may.includes(a)).map((a) => {
+    const b = el("button", { text: a }); b.addEventListener("click", () => containerAct(c.name, a, b)); return b; });
+}
 function renderDocker(o) {
-  const d = o.docker, allowed = o.container_actions || {};
+  const d = o.docker;
   $("dockerage").textContent = d.age == null ? "" : `(${ago(d.age)})`;
   if (!d.available && !d.containers.length) { fill($("docker"), el("tr", {}, el("td", { class: "muted", text: "Docker is not installed" }))); return; }
-  const buttons = (c) => {
-    const may = allowed[c.name] || [], running = c.state === "running" || c.state === "restarting";
-    const want = running ? ["restart", "stop"] : ["start"];
-    return want.filter((a) => may.includes(a)).map((a) => { const b = el("button", { text: a });
-      b.addEventListener("click", () => containerAct(c.name, a, b)); return b; });
-  };
   fill($("docker"), d.stale ? el("caption", {}, pill("stale: sbox-docker-status.timer is not updating", "stale")) : null,
     el("tr", {}, el("th", { text: "Name" }), el("th", { text: "State" }), el("th", { text: "Status" }), el("th", { text: "Image" }), el("th", { text: "" })),
     d.containers.map((c) => el("tr", {}, el("td", { text: c.name }), el("td", {}, pill(c.state)), el("td", { text: c.status }),
-      el("td", { class: "muted", text: c.image }), el("td", { class: "acts" }, d.stale ? null : buttons(c)))));
+      el("td", { class: "muted", text: c.image }), el("td", { class: "acts" }, containerButtons(o, c)))));
 }
 function renderCerts(o) {
   const out = o.certs.map((c) => el("div", {}, el("b", { text: c.host }), " ",
