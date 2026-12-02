@@ -30,10 +30,15 @@ Subcommands (the containers that read these files are stopped meanwhile):
   arr-api BASE CONFIG_XML VER USER    Sonarr/Prowlarr: Forms login through
                                       their API, key from config.xml (stdin:
                                       password; the container is running)
+  arr-rootfolder BASE CONFIG_XML VER PATH
+                                      Sonarr: PATH as a root folder through
+                                      its API, unless it has it already
+                                      (exit 3); other root folders stay
   jellyfin-wizard BASE USER           Jellyfin's first-start wizard with USER
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
-Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (jellyfin-wizard, --check).
+Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
+jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
@@ -284,11 +289,16 @@ def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None
         return exc.code, None
 
 
-def arr_api(base: str, config_xml: Path, ver: str, user: str, password: str) -> None:
+def arr_key(config_xml: Path) -> dict[str, str]:
+    """The API key header of a Sonarr/Prowlarr, from its config.xml."""
     found = re.search(r"<ApiKey>([^<]+)</ApiKey>", config_xml.read_text(encoding="utf-8"))
     if not found:
         raise SystemExit(f"applogin: no API key in {config_xml}")
-    key = {"X-Api-Key": found.group(1)}
+    return {"X-Api-Key": found.group(1)}
+
+
+def arr_api(base: str, config_xml: Path, ver: str, user: str, password: str) -> None:
+    key = arr_key(config_xml)
     code, host = http("GET", f"{base}/api/{ver}/config/host", headers=key)
     if code != 200 or not isinstance(host, dict):
         raise SystemExit(f"applogin: GET config/host answered {code}")
@@ -302,10 +312,7 @@ def arr_api(base: str, config_xml: Path, ver: str, user: str, password: str) -> 
 def arr_external(base: str, config_xml: Path, ver: str) -> None:
     """Sonarr/Prowlarr trust the login of the proxy in front of them
     ("External"); their API still needs the API key."""
-    found = re.search(r"<ApiKey>([^<]+)</ApiKey>", config_xml.read_text(encoding="utf-8"))
-    if not found:
-        raise SystemExit(f"applogin: no API key in {config_xml}")
-    key = {"X-Api-Key": found.group(1)}
+    key = arr_key(config_xml)
     code, host = http("GET", f"{base}/api/{ver}/config/host", headers=key)
     if code != 200 or not isinstance(host, dict):
         raise SystemExit(f"applogin: GET config/host answered {code}")
@@ -315,6 +322,21 @@ def arr_external(base: str, config_xml: Path, ver: str) -> None:
     code, new = http("PUT", f"{base}/api/{ver}/config/host/{host['id']}", host, headers=key)
     if code not in (200, 202) or not isinstance(new, dict) or str(new.get("authenticationMethod")).lower() != "external":
         raise SystemExit(f"applogin: PUT config/host answered {code}")
+
+
+def arr_rootfolder(base: str, config_xml: Path, ver: str, path: str) -> int:
+    """Add PATH to Sonarr's root folders (Settings > Media Management); 3 if it is there."""
+    key = arr_key(config_xml)
+    code, folders = http("GET", f"{base}/api/{ver}/rootfolder", headers=key)
+    if code != 200 or not isinstance(folders, list):
+        raise SystemExit(f"applogin: GET rootfolder answered {code}")
+    want = path.rstrip("/")
+    if any(isinstance(f, dict) and str(f.get("path", "")).rstrip("/") == want for f in folders):
+        return 3
+    code, new = http("POST", f"{base}/api/{ver}/rootfolder", {"path": want}, headers=key)
+    if code not in (200, 201) or not isinstance(new, dict):
+        raise SystemExit(f"applogin: POST rootfolder {want} answered {code}")
+    return 0
 
 
 def jellyfin_wizard(base: str, user: str, password: str) -> int:
@@ -377,6 +399,8 @@ def main(argv: list[str]) -> int:
         arr_external(args[0], Path(args[1]), args[2])
     elif cmd == "arr-api" and len(args) == 4:
         arr_api(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
+    elif cmd == "arr-rootfolder" and len(args) == 4 and args[3].startswith("/"):
+        return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
     elif cmd == "jellyfin-wizard" and len(args) == 2:
         return jellyfin_wizard(args[0], args[1], secret_from_stdin())
     else:

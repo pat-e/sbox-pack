@@ -91,7 +91,7 @@ official image. FileZilla is the maintainer's exception (jlesage).
 
 | App | Image | Host port → path |
 |---|---|---|
-| sonarr | `lscr.io/linuxserver/sonarr` | 127.0.0.1:8989 → `/sonarr/` |
+| sonarr | `lscr.io/linuxserver/sonarr` | 127.0.0.1:8989 → `/sonarr/`; root folder `~/tv` set at install (full path, as Sonarr sees the home at the same path); your own root folders stay |
 | prowlarr | `lscr.io/linuxserver/prowlarr` | 127.0.0.1:9696 → `/prowlarr/` |
 | sabnzbd | `lscr.io/linuxserver/sabnzbd` | 127.0.0.1:65080 → `/sabnzbd/` |
 | qbittorrent | `lscr.io/linuxserver/qbittorrent` | 127.0.0.1:10767 → `/qbittorrent/`; 42181 tcp/udp public |
