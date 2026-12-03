@@ -33,7 +33,7 @@ Usage: sbox <command> [options]
   sbox logins [app...]         single sign-on / master logins for the apps
   sbox adduser <name>          create an FTP-only user (no shell, no SSH, no sudo)
   sbox deluser <name>          delete an FTP-only user
-  sbox passwd <name>           change an FTP-only user's password
+  sbox passwd <name>           change a password: the master's (everywhere) or an FTP-only user's
   sbox users                   list FTP-only users
   sbox fixperms <name>         fix ownership inside an FTP-only user's home
   sbox wg peer add <name>      add a WireGuard peer (also: peer list|show|remove)
@@ -475,11 +475,22 @@ EOF
       ;;
     passwd)
       cat <<'EOF'
-Usage: sbox passwd <name> [--password-stdin]
+Usage: sudo sbox passwd <name> [--password-stdin] [--dry-run]
 
-Change an FTP-only account's password. Refuses the master user (use the
-system's passwd for that). The password is typed twice or read from one
-line on stdin, never passed as an argument.
+Change a password. It is typed twice or read from one line on stdin, never
+passed as an argument.
+
+The master user (like Swizzin's box chpasswd): the new password everywhere
+sbox-pack set the master password:
+  - the Linux login (SSH, sudo, FTP) and the web login (nginx, ruTorrent)
+  - the logins of FileBrowser, qui, Jellyfin (until its first-start wizard
+    is done) and qBittorrent (for qui and Sonarr)
+  - Sonarr's and Prowlarr's download clients that log in to qBittorrent or
+    rTorrent as the master user
+What is left to change by hand is listed at the end. The current password
+again re-applies it to the apps (after an app failed).
+
+An FTP-only account (sbox adduser): its password.
 EOF
       ;;
     users)
@@ -505,6 +516,42 @@ EOF
 
 # The FTP account commands live in lib/ftpusers.sh, which ships with the
 # vsftpd app.
+# True when the name among the arguments is the master user's (sbox passwd
+# <master>); an FTP-only name goes to lib/ftpusers.sh as before.
+is_master_arg() {
+  local arg master
+  master=$(sbox_conf_get SBOX_MASTER 2>/dev/null) || return 1
+  for arg in "$@"; do
+    case "${arg}" in
+      -*) ;;
+      *) [[ "${arg}" == "${master}" ]] && return 0 || return 1 ;;
+    esac
+  done
+  return 1
+}
+
+cmd_master_passwd() {
+  local arg name=""
+  for arg in "$@"; do
+    case "${arg}" in
+      -h | --help)
+        usage_ftp passwd
+        exit 0
+        ;;
+      --password-stdin) export SBOX_PASSWORD_STDIN=1 ;;
+      --dry-run) export SBOX_DRY_RUN=1 ;;
+      -*) usage_error "unknown option: ${arg}" ;;
+      *)
+        [[ -z "${name}" ]] || usage_error "sbox passwd takes one name"
+        name=${arg}
+        ;;
+    esac
+  done
+  sbox_require_root "sbox passwd"
+  sbox_assert_supported_os
+  sbox_master_password_change
+}
+
 cmd_ftp() {
   local name=$1
   shift
@@ -631,7 +678,15 @@ main() {
       shift
       cmd_wg "$@"
       ;;
-    adduser | deluser | passwd | users | fixperms)
+    passwd)
+      shift
+      if is_master_arg "$@"; then
+        cmd_master_passwd "$@"
+      else
+        cmd_ftp passwd "$@"
+      fi
+      ;;
+    adduser | deluser | users | fixperms)
       local name=$1
       shift
       cmd_ftp "${name}" "$@"

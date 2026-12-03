@@ -39,11 +39,18 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       "sabnzbd" on its host_whitelist, the
                                       categories sonarr and prowlarr saved;
                                       exit 3 when all was so already
+  arr-clients-password BASE CONFIG_XML VER USER
+                                      Sonarr/Prowlarr: the new password in
+                                      their download clients that log in to
+                                      qBittorrent or rTorrent (hosts
+                                      qbittorrent, rtorrent) as USER (stdin:
+                                      password); prints their names; exit 3
+                                      when there is none
   jellyfin-wizard BASE USER           Jellyfin's first-start wizard with USER
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
-sabnzbd-arr, jellyfin-wizard, --check).
+sabnzbd-arr, arr-clients-password, jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
@@ -70,6 +77,9 @@ QBT_ITERATIONS = 100_000
 # SABnzbd's categories for Sonarr's and Prowlarr's downloads
 # (~/step_by_step_guide.txt names them).
 SABNZBD_CATEGORIES = ("sonarr", "prowlarr")
+# This server's download clients as other containers reach them (Compose
+# service names), whose login is the master user's.
+MASTER_CLIENT_HOSTS = ("qbittorrent", "rtorrent")
 
 
 def secret_from_stdin() -> str:
@@ -348,6 +358,32 @@ def arr_rootfolder(base: str, config_xml: Path, ver: str, path: str) -> int:
     return 0
 
 
+def arr_clients_password(base: str, config_xml: Path, ver: str, user: str, password: str) -> int:
+    """Sonarr/Prowlarr: PASSWORD for the download clients that log in to
+    this server's qBittorrent or rTorrent as USER. Saved with forceSave
+    (without the app's connection test: the client may just be restarting).
+    Prints the clients' names; 3 when there is none."""
+    key = arr_key(config_xml)
+    code, clients = http("GET", f"{base}/api/{ver}/downloadclient", headers=key)
+    if code != 200 or not isinstance(clients, list):
+        raise SystemExit(f"applogin: GET downloadclient answered {code}")
+    changed = 0
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        fields = {f.get("name"): f for f in client.get("fields", []) if isinstance(f, dict)}
+        host = str(fields.get("host", {}).get("value") or "").strip().lower()
+        if host not in MASTER_CLIENT_HOSTS or fields.get("username", {}).get("value") != user or "password" not in fields:
+            continue
+        fields["password"]["value"] = password
+        code, _ = http("PUT", f"{base}/api/{ver}/downloadclient/{client['id']}?forceSave=true", client, headers=key)
+        if code not in (200, 202):
+            raise SystemExit(f"applogin: PUT downloadclient {client.get('name')!r} answered {code}")
+        print(client.get("name"))
+        changed += 1
+    return 0 if changed else 3
+
+
 def sabnzbd_arr(base: str, ini: Path) -> int:
     """Readies SABnzbd as Sonarr's and Prowlarr's download client (host
     sabnzbd, port 8080, categories sonarr and prowlarr: the maintainer's
@@ -471,6 +507,8 @@ def main(argv: list[str]) -> int:
         return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
     elif cmd == "sabnzbd-arr" and len(args) == 2:
         return sabnzbd_arr(args[0], Path(args[1]))
+    elif cmd == "arr-clients-password" and len(args) == 4:
+        return arr_clients_password(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "jellyfin-wizard" and len(args) == 2:
         return jellyfin_wizard(args[0], args[1], secret_from_stdin())
     else:

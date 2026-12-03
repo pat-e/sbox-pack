@@ -619,13 +619,13 @@ sbox fixperms tester >/tmp/fix.out 2>&1 || { cat /tmp/fix.out; fail "sbox fixper
 printf '%s\n' "new-$ftp_pw" | sbox passwd tester --password-stdin >/dev/null 2>&1 || fail "sbox passwd"
 ( umask 077; printf 'machine 127.0.0.1 login tester password new-%s\n' "$ftp_pw" >/root/ftp.netrc )
 ftp ftp://127.0.0.1/ >/dev/null || fail "the new password does not work"
-for cmd in "passwd seed --password-stdin" "fixperms seed" "deluser seed --yes" "deluser root --yes" "fixperms www-data"; do
+for cmd in "fixperms seed" "deluser seed --yes" "deluser root --yes" "fixperms www-data"; do
   if printf 'whatever-pw\n' | sbox $cmd >/dev/null 2>&1; then fail "sbox $cmd was accepted"; fi
 done
 if printf '%s\n' "$ftp_pw" | sbox adduser seed --password-stdin >/dev/null 2>&1; then fail "adduser accepted the master's name"; fi
 if printf 'short\n' | sbox adduser shorty --password-stdin >/dev/null 2>&1; then fail "adduser accepted a short password"; fi
 getent passwd shorty >/dev/null && fail "a refused adduser left an account"
-ok "sbox users, fixperms (no symlink escape), passwd; master, root and system accounts refused"
+ok "sbox users, fixperms (no symlink escape), passwd; master (except sbox passwd), root and system accounts refused"
 
 if sbox deluser tester >/dev/null 2>&1 </dev/null; then fail "deluser without --yes deleted the home unattended"; fi
 sbox deluser tester --yes >/tmp/del.out 2>&1 || { cat /tmp/del.out; fail "sbox deluser"; }
@@ -816,6 +816,28 @@ cp -p /etc/htpasswd.d/htpasswd.seed /tmp/ht.bak && printf 'seed:$2y$05$changedch
 PATH=/tmp/stubbin:$PATH sbox install cli-tools >/dev/null 2>&1
 grep -q changed /home/seed/docker/rtorrent/passwd/rpc.htpasswd || fail "the htpasswd copies did not follow the login"
 cp -p /tmp/ht.bak /etc/htpasswd.d/htpasswd.seed && PATH=/tmp/stubbin:$PATH sbox install cli-tools >/dev/null 2>&1
+# sudo sbox passwd <master>: the new password in the Linux login, the web
+# login and ruTorrent's copies of it, the old one nowhere; the current
+# password again changes nothing there; never written anywhere. Then back
+# to the old one for the rest of the test.
+shadow_ok() { perl -e 'chomp(my $p = <STDIN>); exit(crypt($p, $ARGV[0]) eq $ARGV[0] ? 0 : 1)' "$(getent shadow seed | cut -d: -f2)"; }
+ht_ok() { htpasswd -v -i /etc/htpasswd.d/htpasswd.seed seed >/dev/null 2>&1; }
+( umask 077; printf 'n3w-%s\n' "$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" >/root/newpw )
+PATH=/tmp/stubbin:$PATH sbox passwd seed --password-stdin </root/newpw >/tmp/mp.out 2>&1 || { tail -n 20 /tmp/mp.out; fail "sbox passwd seed"; }
+shadow_ok </root/newpw && ! shadow_ok </root/pw || fail "the Linux login did not get the new master password"
+ht_ok </root/newpw && ! ht_ok </root/pw || fail "the web login did not get the new master password"
+[ "$(stat -c '%a %U %G' /etc/htpasswd.d/htpasswd.seed)" = "640 root www-data" ] || fail "htpasswd is $(stat -c '%a %U %G' /etc/htpasswd.d/htpasswd.seed) after sbox passwd"
+for f in rutorrent rpc webdav; do
+  cmp -s /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/$f.htpasswd || fail "ruTorrent's $f.htpasswd did not follow the new master password"
+done
+grep -q 'Change by hand: programs elsewhere that log in as seed' /home/seed/install_log.txt || { tail -n 8 /home/seed/install_log.txt; fail "sbox passwd seed: no list of what to change by hand"; }
+if grep -rqsF -f /root/newpw /var/log/sbox-pack /etc/sbox-pack /etc/htpasswd.d /tmp/mp.out /home/seed/install_log.txt; then fail "the new master password was written somewhere"; fi
+if ls -d /run/sbox-pack-pw.* >/dev/null 2>&1; then fail "the held password was left in /run"; fi
+PATH=/tmp/stubbin:$PATH sbox passwd seed --password-stdin </root/newpw >/tmp/mp.out 2>&1 && grep -q 'That is the current password of seed' /tmp/mp.out && shadow_ok </root/newpw || { tail -n 20 /tmp/mp.out; fail "sbox passwd seed with the current password"; }
+PATH=/tmp/stubbin:$PATH sbox passwd seed --password-stdin </root/pw >/tmp/mp.out 2>&1 && shadow_ok </root/pw && ht_ok </root/pw || { tail -n 20 /tmp/mp.out; fail "sbox passwd seed back to the old password"; }
+cmp -s /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/rpc.htpasswd || fail "ruTorrent's copy did not follow the second change"
+rm -f /root/newpw
+ok "sbox passwd <master>: Linux login, web login and ruTorrent's copies take the new password (the old one fails), the current one again changes nothing, never written anywhere"
 PATH=/tmp/stubbin:$PATH sbox remove rtorrent >/tmp/rt2.out 2>&1 || { cat /tmp/rt2.out; fail "sbox remove rtorrent"; }
 [ ! -e /etc/nginx/conf.d/sbox-rutorrent.conf ] && [ ! -e /etc/nginx/apps/rtorrent.conf ] && [ -f $rc ] || fail "remove: nginx files left, or config deleted"
 grep -q 'compose stop rtorrent' /tmp/docker.log || fail "remove: container not stopped"
