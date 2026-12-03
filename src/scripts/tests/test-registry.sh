@@ -365,6 +365,21 @@ for script in "${ROOT}"/scripts/install/*.sh; do
   sbox_app_known "${id}" || fail "scripts/install/${id}.sh has no line in apps.conf"
 done
 shopt -u nullglob
+# Every tree file a script names by a fixed path ("${SBOX_ROOT}/x" or
+# "$(sbox_root)/x") must reach a server: a server downloads only the core
+# files (install.sh's CORE_FILES) and the files of its installed apps, while
+# the tests copy the whole tree. v0.1.3 shipped a template that only
+# common.sh named, so servers never got it.
+fetched=$(
+  awk '/^CORE_FILES=\(/ { f = 1; next } f && /^\)/ { exit } f { print $1 }' "${TOP}/install.sh"
+  for id in "${SBOX_APP_ORDER[@]}"; do sbox_app_files "${id}"; done
+)
+named=$(grep -rhoE '(\$\{SBOX_ROOT\}|\$\(sbox_root\))/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*' "${ROOT}/scripts" | sed -E 's#^[^/]*/##' | sort -u)
+while IFS= read -r rel; do
+  [[ -f "${ROOT}/${rel}" ]] || continue
+  case "${rel}" in scripts/migrations/*) continue ;; esac # fetched from SHA256SUMS
+  grep -qxF "${rel}" <<<"${fetched}" || fail "${rel} is named by a script but listed neither in CORE_FILES nor in any app's files (apps.conf): servers would not get it"
+done <<<"${named}"
 ok "registry files"
 
 if ( export SBOX_NONINTERACTIVE=1 SBOX_MASTER_PASSWORD=secret; pw=""; ask_password pw ); then
