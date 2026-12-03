@@ -2269,33 +2269,34 @@ sbox_sonarr_rootfolder() {
   esac
 }
 
-# SABnzbd ready for Sonarr's download client (host sabnzbd, port 8080,
-# category tv), through SABnzbd's API (applogin.py sabnzbd-sonarr): "sabnzbd"
-# on its host_whitelist (it answers other containers only under a known name;
-# an address is always fine, and nginx sends 127.0.0.1:65080), and its
-# default categories saved (a fresh SABnzbd keeps them in memory only, and
-# Sonarr's Test then says "Category does not exist"). Run by the sabnzbd app
-# and migration 0015.
-sbox_sabnzbd_sonarr() {
+# SABnzbd ready as Sonarr's and Prowlarr's download client (host sabnzbd,
+# port 8080, categories sonarr and prowlarr), through SABnzbd's API
+# (applogin.py sabnzbd-arr): "sabnzbd" on its host_whitelist (it answers
+# other containers only under a known name; an address is always fine, and
+# nginx sends 127.0.0.1:65080), its default categories saved (a fresh SABnzbd
+# keeps them in memory only, and Sonarr's Test then says "Category does not
+# exist"), and the categories sonarr and prowlarr created when missing. Run
+# by the sabnzbd app and migrations 0015 and 0017.
+sbox_sabnzbd_arr() {
   local dir rc=0 wait=180 soft=0
   [[ "${1:-}" == --if-running ]] && soft=1 wait=30
   if sbox_dry_run; then
-    log "Would make SABnzbd ready for Sonarr (host name sabnzbd, category tv)."
+    log "Would make SABnzbd ready for Sonarr and Prowlarr (host name sabnzbd, categories sonarr and prowlarr)."
     return 0
   fi
   dir=$(sbox_docker_dir)
   if _sbox_wait_url "http://127.0.0.1:65080/sabnzbd/api?mode=version" "${wait}" &&
     _sbox_wait_file "${dir}/sabnzbd/sabnzbd.ini" 30 "api_key = "; then
-    _sbox_applogin sabnzbd-sonarr "http://127.0.0.1:65080/sabnzbd" "${dir}/sabnzbd/sabnzbd.ini" || rc=$?
+    _sbox_applogin sabnzbd-arr "http://127.0.0.1:65080/sabnzbd" "${dir}/sabnzbd/sabnzbd.ini" || rc=$?
   else
     rc=1
   fi
   case "${rc}" in
-    0) log "SABnzbd is ready for Sonarr: it answers to the name sabnzbd and has the category tv." ;;
-    3) log "SABnzbd was ready for Sonarr already (name sabnzbd, category tv)." ;;
+    0) sbox_note "SABnzbd is ready for Sonarr and Prowlarr: it answers to the name sabnzbd and has the categories sonarr and prowlarr." ;;
+    3) log "SABnzbd was ready for Sonarr and Prowlarr already (name sabnzbd, categories sonarr and prowlarr)." ;;
     *)
-      ((soft)) || die "could not make SABnzbd ready for Sonarr (is SABnzbd running? sudo sbox install sabnzbd --reinstall retries)."
-      sbox_note "SABnzbd: not made ready for Sonarr (SABnzbd not running). Until then Sonarr cannot reach it as sabnzbd:8080; in SABnzbd: Config > Special > host_whitelist, add sabnzbd, and check Config > Categories has tv."
+      ((soft)) || die "could not make SABnzbd ready for Sonarr and Prowlarr (is SABnzbd running? sudo sbox install sabnzbd --reinstall retries)."
+      sbox_note "SABnzbd: not made ready for Sonarr and Prowlarr (SABnzbd not running); sudo sbox update does it while SABnzbd runs. By hand: Config > Special > host_whitelist, add sabnzbd; Config > Categories, add sonarr and prowlarr."
       ;;
   esac
 }
@@ -2801,7 +2802,7 @@ sbox_update_done() {
 
 # Everything after the self-update: run by the new tree.
 sbox_update_rest() {
-  local prev_sums=$1 app hook
+  local prev_sums=$1 app hook docker_rc=0
   sbox_run_migrations "${prev_sums}"
   # apt-get update only warns when a package list cannot be refreshed and
   # then uses the old one, so the upgrade would find nothing new while
@@ -2822,8 +2823,11 @@ sbox_update_rest() {
       bash "${hook}" || warn "the update hook of ${app} failed; the rest of the update goes on. Retry: sudo sbox update ${app}"
     fi
   done
+  # A failed Docker step (an image server refusing downloads, say) must not
+  # skip the rest: firewall, notes, dashboard. The run still ends with an
+  # error, so sbox update does not say "up to date".
   if sbox_marker_installed docker; then
-    bash "$(sbox_root)/scripts/update-docker.sh"
+    bash "$(sbox_root)/scripts/update-docker.sh" || docker_rc=$?
   fi
   sbox_finish
   sbox_release_cache_prune
@@ -2831,6 +2835,7 @@ sbox_update_rest() {
   if sbox_marker_installed dashboard && sbox_systemd_running && ! sbox_dry_run; then
     systemctl try-restart sbox-dash.service || warn "could not restart sbox-dash.service"
   fi
+  ((docker_rc == 0)) || die "the Docker apps were not all updated (see the messages above); everything else is done. Run sudo sbox update again later."
 }
 
 # ---------------------------------------------------------------------------
@@ -3120,11 +3125,58 @@ sbox_guide_render() {
   for a in prowlarr flaresolverr sonarr qbittorrent rtorrent sabnzbd qui; do
     if sbox_marker_installed "${a}"; then has[${a}]=1; fi
   done
+  local clients=${has[qbittorrent]:-}${has[rtorrent]:-}${has[sabnzbd]:-}
   _step() {
     local h
     n=$((n + 1))
     h="Step ${n}. $*"
     printf '\n%s\n%s\n' "${h}" "${h//?/-}"
+  }
+  # The download clients as Sonarr and Prowlarr ask for them. $1 the
+  # category field's label, $2 the torrent category, $3 SABnzbd's.
+  _clients() {
+    local label
+    label=$(printf '%-18s' "$1:")
+    if [[ -n "${has[qbittorrent]:-}" ]]; then
+      cat <<EOF
+
+qBittorrent
+  Host:             qbittorrent
+  Port:             10767
+  Use SSL:          off
+  Username:         ${user}
+  Password:         your password
+  ${label}${2}
+EOF
+    fi
+    if [[ -n "${has[rtorrent]:-}" ]]; then
+      cat <<EOF
+
+rTorrent
+  Host:             rtorrent
+  Port:             8000
+  Use SSL:          off
+  Url Path:         RPC2
+  Username:         ${user}
+  Password:         your password
+  ${label}${2}
+EOF
+    fi
+    if [[ -n "${has[sabnzbd]:-}" ]]; then
+      cat <<EOF
+
+SABnzbd (first finish SABnzbd's own wizard: your Usenet server)
+  Host:             sabnzbd
+  Port:             8080
+  Use SSL:          off
+  API Key:          SABnzbd's key. Print it with
+                      sed -n 's/^api_key = //p' ~/docker/sabnzbd/sabnzbd.ini
+                    (or in SABnzbd: Config > General > Security > API Key)
+  Username:         (empty: SABnzbd has no login of its own, the web login
+  Password:          protects it)
+  ${label}${3} (sbox-pack created this category in SABnzbd)
+EOF
+    fi
   }
   cat <<EOF
 sbox-pack: connecting your apps, step by step
@@ -3143,6 +3195,9 @@ Good to know
 - "Your login" means the user ${user} and its password (the web login).
 - API keys are secrets, so this file only gives the command that prints
   one. Run it in an SSH session as ${user}.
+- Categories (labels in ruTorrent): Sonarr's downloads get tv-sonarr
+  (torrents) or sonarr (SABnzbd), Prowlarr's get prowlarr. That keeps them
+  apart from what you download by hand.
 EOF
   if [[ -n "${has[prowlarr]:-}" ]]; then
     _step "Prowlarr: add your indexers"
@@ -3175,59 +3230,25 @@ In Prowlarr: Settings > Apps > "+" under Applications > Sonarr
   Prowlarr Server:  http://prowlarr:9696/prowlarr
   Sonarr Server:    http://sonarr:8989/sonarr
   API Key:          Sonarr's key. Print it with
-                      sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' ~/docker/sonarr/config.xml
+                      sed -n 's:.*<ApiKey>\\(.*\\)</ApiKey>.*:\\1:p' ~/docker/sonarr/config.xml
                     (or in Sonarr: Settings > General > Security > API Key)
 Test, Save, then "Sync App Indexers" at the top of the page. Sonarr's
 Settings > Indexers then lists them as "<name> (Prowlarr)". Change indexers
 in Prowlarr only: with Full Sync it overwrites changes made in Sonarr.
 EOF
   fi
-  if [[ -n "${has[sonarr]:-}" && -n "${has[qbittorrent]:-}${has[rtorrent]:-}${has[sabnzbd]:-}" ]]; then
+  if [[ -n "${has[sonarr]:-}" && -n "${clients}" ]]; then
     _step "Sonarr: download clients"
     printf '%s\n' 'In Sonarr: Settings > Download Clients > "+" > pick the client, fill in,' \
       'Test, Save. Fields not listed here keep their defaults.'
-    if [[ -n "${has[qbittorrent]:-}" ]]; then
-      cat <<EOF
-
-qBittorrent
-  Host:             qbittorrent
-  Port:             10767
-  Use SSL:          off
-  URL Base:         (empty)
-  Username:         ${user}
-  Password:         your password
-  Category:         tv-sonarr (the default)
-Downloads land in qBittorrent's save path, ${home}/torrents/qbittorrent.
-EOF
-    fi
-    if [[ -n "${has[rtorrent]:-}" ]]; then
-      cat <<EOF
-
-rTorrent
-  Host:             rtorrent
-  Port:             8000
-  Use SSL:          off
-  URL Path:         RPC2
-  Username:         ${user}
-  Password:         your password
-  Category:         tv-sonarr (the default; shown as a label in ruTorrent)
-Downloads land in ${home}/torrents/rtorrent.
-EOF
-    fi
-    if [[ -n "${has[sabnzbd]:-}" ]]; then
-      cat <<EOF
-
-SABnzbd (first finish SABnzbd's own wizard: your Usenet server)
-  Host:             sabnzbd
-  Port:             8080
-  Use SSL:          off
-  URL Base:         /sabnzbd
-  API Key:          SABnzbd's key. Print it with
-                      sed -n 's/^api_key = //p' ~/docker/sabnzbd/sabnzbd.ini
-                    (or in SABnzbd: Config > General > Security > API Key)
-  Category:         tv (the default; SABnzbd has a "tv" category)
-EOF
-    fi
+    _clients Category tv-sonarr sonarr
+  fi
+  if [[ -n "${has[prowlarr]:-}" && -n "${clients}" ]]; then
+    _step "Prowlarr: download clients (optional)"
+    printf '%s\n' 'Only needed to grab a release straight from Prowlarr'"'"'s own search' \
+      '(Sonarr uses its own download clients). In Prowlarr: Settings > Download' \
+      'Clients > "+" > pick the client, fill in, Test, Save.'
+    _clients "Default Category" prowlarr prowlarr
   fi
   if [[ -n "${has[sonarr]:-}" ]]; then
     _step "Sonarr: root folder (already done)"
@@ -3235,6 +3256,26 @@ EOF
 sbox-pack added ${home}/tv as Sonarr's root folder (Settings > Media
 Management > Root Folders). Add a series and pick it; Sonarr moves finished
 episodes there.
+EOF
+    _step "Sonarr: skip releases with program files (optional)"
+    cat <<'EOF'
+In Sonarr: Settings > Profiles > "+" under Release Profiles
+  Name:             Bad extensions
+  Must Not Contain: /\.(exe|iso|img|scr|lnk|com|bat|cmd|zipx)$/i
+                    (press Enter after it, so it becomes a tag)
+Save. Sonarr then rejects releases whose name ends in one of these
+extensions: a TV episode never does, malware often pretends to.
+EOF
+  fi
+  if [[ -n "${has[rtorrent]:-}" && -n "${has[sonarr]:-}${has[prowlarr]:-}" ]]; then
+    _step "ruTorrent: ratio rules by label (optional)"
+    cat <<EOF
+Sonarr and Prowlarr label their torrents tv-sonarr and prowlarr. In
+ruTorrent's Ratio Rules Manager, one rule per label:
+  If:               Torrent Label contains tv-sonarr (or: prowlarr)
+  Then:             Set ratio to one of your ratio groups, Set throttle to
+                    one of your throttle channels (both defined in
+                    ruTorrent's settings)
 EOF
   fi
   if [[ -n "${has[qui]:-}" && -n "${has[qbittorrent]:-}" ]]; then
@@ -3249,7 +3290,7 @@ EOF
   if ((n == 0)); then
     printf '\n%s\n' "Nothing to connect: none of the installed apps needs another one."
   fi
-  unset -f _step
+  unset -f _step _clients
 }
 
 # Writes the guide to the master's home, as the master user (like the notes:

@@ -182,7 +182,10 @@ sys.exit(0 if code in (200, 204) else 1)
 PY
 sbox install sabnzbd >/tmp/sab.out 2>&1 || { tail -n 30 /tmp/sab.out; fail "sbox install sabnzbd"; }
 skey=$(sed -n 's/^api_key = //p' /home/seed/docker/sabnzbd/sabnzbd.ini)
-sab_test() { python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient Sabnzbd host=sabnzbd port=8080 urlBase=/sabnzbd apiKey="${skey}" tvCategory=tv; }
+grep -q 'SABnzbd is ready for Sonarr and Prowlarr' /home/seed/install_log.txt || { tail -n 20 /tmp/sab.out; fail "no SABnzbd ready note"; }
+# As the guide says: no URL Base (an advanced field; SABnzbd answers with and
+# without /sabnzbd), category sonarr.
+sab_test() { python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient Sabnzbd host=sabnzbd port=8080 apiKey="${skey}" tvCategory=sonarr; }
 sab_cats() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=get_cats&output=json&apikey=${skey}"; }
 sab_debug() {
   cat /tmp/sabtest.out; sab_cats; echo
@@ -212,28 +215,35 @@ own=$(wl | tr ',' '\n' | grep -vx sabnzbd | paste -sd, -)
 [ -n "${own}" ] || fail "SABnzbd's own names left its host_whitelist: $(wl)"
 curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=set_config&section=misc&keyword=host_whitelist&value=${own},mine&output=json&apikey=${skey}" >/dev/null
 if sab_test >/tmp/sabtest.out 2>&1; then fail "Sonarr reached SABnzbd without sabnzbd on its host_whitelist"; fi
-curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=tv&output=json&apikey=${skey}" >/dev/null
-sab_cats | grep -q '"tv"' && fail "could not delete the category tv for the test"
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=sonarr&output=json&apikey=${skey}" >/dev/null
+sab_cats | grep -q '"sonarr"' && fail "could not delete the category sonarr for the test"
 bash /opt/sbox-pack/scripts/migrations/0015-sabnzbd-access.sh </dev/null >/tmp/mig15.out 2>&1 || { tail -n 20 /tmp/mig15.out; fail "migration 0015"; }
 [ "$(wl)" = "${own},mine,sabnzbd" ] || fail "host_whitelist after migration 0015: $(wl)"
-sab_cats | grep -q '"tv"' || fail "migration 0015 did not bring back the category tv"
+sab_cats | grep -q '"sonarr"' || fail "migration 0015 did not bring back the category sonarr"
 sab_test >/tmp/sabtest.out 2>&1 || { sab_debug; fail "Sonarr's test of SABnzbd after migration 0015"; }
 bash /opt/sbox-pack/scripts/migrations/0015-sabnzbd-access.sh </dev/null >/tmp/mig15.out 2>&1 || { tail -n 20 /tmp/mig15.out; fail "migration 0015 (again)"; }
-grep -q 'SABnzbd was ready for Sonarr already' /tmp/mig15.out || { cat /tmp/mig15.out; fail "migration 0015 re-run"; }
+grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig15.out || { cat /tmp/mig15.out; fail "migration 0015 re-run"; }
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=prowlarr&output=json&apikey=${skey}" >/dev/null
+bash /opt/sbox-pack/scripts/migrations/0017-sabnzbd-categories.sh </dev/null >/tmp/mig17.out 2>&1 || { tail -n 20 /tmp/mig17.out; fail "migration 0017"; }
+sab_cats | grep -q '"prowlarr"' && sab_cats | grep -q '"sonarr"' || { sab_cats; fail "migration 0017 did not bring back the category prowlarr"; }
 python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient QBittorrent host=qbittorrent port=10767 username=seed password=@stdin tvCategory=tv-sonarr </root/pw >/tmp/qbtest.out 2>&1 ||
   { cat /tmp/qbtest.out; fail "Sonarr's test of qBittorrent with the guide's values"; }
 pkey=$(sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' /home/seed/docker/prowlarr/config.xml)
+python3 /tmp/arrtest.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" downloadclient Sabnzbd host=sabnzbd port=8080 apiKey="${skey}" category=prowlarr >/tmp/pwsab.out 2>&1 ||
+  { cat /tmp/pwsab.out; fail "Prowlarr's test of SABnzbd with the guide's values"; }
+python3 /tmp/arrtest.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" downloadclient QBittorrent host=qbittorrent port=10767 username=seed password=@stdin category=prowlarr </root/pw >/tmp/pwqb.out 2>&1 ||
+  { cat /tmp/pwqb.out; fail "Prowlarr's test of qBittorrent with the guide's values"; }
 python3 /tmp/arrtest.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" applications Sonarr syncLevel=fullSync prowlarrUrl=http://prowlarr:9696/prowlarr baseUrl=http://sonarr:8989/sonarr apiKey="${key}" >/tmp/pwtest.out 2>&1 ||
   { cat /tmp/pwtest.out; fail "Prowlarr's test of Sonarr with the guide's values"; }
 g=/home/seed/step_by_step_guide.txt
 [ "$(stat -c '%U %a' "${g}")" = "seed 600" ] || fail "guide: $(stat -c '%U %a' "${g}")"
 for want in "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:    http://sonarr:8989/sonarr" \
-  "URL Base:         /sabnzbd" "Port:             10767" "Username:         seed"; do
+  "Category:         sonarr (sbox-pack created" "Default Category: prowlarr" "Port:             10767" "Username:         seed"; do
   grep -qF "${want}" "${g}" || { cat "${g}"; fail "guide misses: ${want}"; }
 done
 if grep -qF -e "${key}" -e "${skey}" -e "${pkey}" "${g}" || grep -qF -f /root/pw "${g}"; then fail "a key or the password is in the guide"; fi
 [ "$(grep -c 'step_by_step_guide.txt (kept up to date' /home/seed/install_log.txt)" = 1 ] || fail "the guide note should be written once"
-ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category tv; after the install and after migration 0015, which keeps the other names and restores tv) and qBittorrent, Prowlarr tests Sonarr; guide 0600, no keys, noted once"
+ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; guide 0600, no keys, noted once"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }
@@ -335,6 +345,24 @@ docker tag "${orig}" lscr.io/linuxserver/sonarr:latest
 upd
 [ "$(docker inspect -f '{{.Image}}' sonarr)" = "${orig}" ] || fail "sonarr is not back on its image"
 ok "Docker update per app: nothing stopped without a new image; only sonarr stopped, saved (one 7z, seed, 0600, tests clean) and started on its new image, prowlarr and qbittorrent kept running"
+
+# An image server refusing downloads (lscr.io: "error from registry:
+# retry-after"): update-docker.sh tries again (SBOX_PULL_WAITS shortens the
+# pauses), keeps every app running on the image it has, and ends with an
+# error. The registries are made unreachable through /etc/hosts, which the
+# dockerd in this container resolves with.
+cp /etc/hosts /tmp/hosts.bak
+printf '%s\n' '127.0.0.1 lscr.io ghcr.io pkg-containers.githubusercontent.com registry-1.docker.io index.docker.io auth.docker.io production.cloudflare.docker.com' >>/etc/hosts
+for a in sonarr prowlarr qbittorrent; do eval "before_${a}=\$(started ${a})"; done
+SBOX_PULL_WAITS="1 1" bash /opt/sbox-pack/scripts/update-docker.sh </dev/null >/tmp/pullfail.out 2>&1 && { tail -n 20 /tmp/pullfail.out; cp /tmp/hosts.bak /etc/hosts; fail "a refused pull ended without an error"; }
+cp /tmp/hosts.bak /etc/hosts
+[ "$(grep -c 'trying again in 1 s' /tmp/pullfail.out)" = 2 ] && grep -q 'pull --ignore-pull-failures' /tmp/pullfail.out &&
+  grep -q 'not every Docker image could be downloaded' /tmp/pullfail.out || { tail -n 30 /tmp/pullfail.out; fail "refused pull: no retries or no clear error"; }
+for a in sonarr prowlarr qbittorrent; do
+  eval "b=\${before_${a}}"
+  [ "$(started "${a}")" = "${b}" ] && [ "$(docker inspect -f '{{.State.Running}}' "${a}")" = true ] || fail "${a} was restarted or stopped by a refused pull"
+done
+ok "refused image downloads: two more tries, every app keeps running on its image, the run ends with a clear error"
 
 # The dashboard's container buttons: what sbox-container@<action>-<app>.service
 # runs (no systemd here, so the helper is called the way the unit calls it).

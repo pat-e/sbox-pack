@@ -34,15 +34,16 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       Sonarr: PATH as a root folder through
                                       its API, unless it has it already
                                       (exit 3); other root folders stay
-  sabnzbd-sonarr BASE INI             SABnzbd ready for Sonarr through its API
-                                      (key from sabnzbd.ini): "sabnzbd" on its
-                                      host_whitelist, category tv saved;
-                                      exit 3 when both were so already
+  sabnzbd-arr BASE INI                SABnzbd ready for Sonarr and Prowlarr
+                                      through its API (key from sabnzbd.ini):
+                                      "sabnzbd" on its host_whitelist, the
+                                      categories sonarr and prowlarr saved;
+                                      exit 3 when all was so already
   jellyfin-wizard BASE USER           Jellyfin's first-start wizard with USER
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
-sabnzbd-sonarr, jellyfin-wizard, --check).
+sabnzbd-arr, jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
@@ -66,6 +67,9 @@ from typing import Any
 # 100 000 iterations, 16-byte salt, 64-byte key, stored as
 # @ByteArray(<salt base64>:<key base64>).
 QBT_ITERATIONS = 100_000
+# SABnzbd's categories for Sonarr's and Prowlarr's downloads
+# (~/step_by_step_guide.txt names them).
+SABNZBD_CATEGORIES = ("sonarr", "prowlarr")
 
 
 def secret_from_stdin() -> str:
@@ -344,17 +348,19 @@ def arr_rootfolder(base: str, config_xml: Path, ver: str, path: str) -> int:
     return 0
 
 
-def sabnzbd_sonarr(base: str, ini: Path) -> int:
-    """Readies SABnzbd for Sonarr's download client (host sabnzbd, port 8080,
-    category tv); 3 if it was ready already. Two things:
+def sabnzbd_arr(base: str, ini: Path) -> int:
+    """Readies SABnzbd as Sonarr's and Prowlarr's download client (host
+    sabnzbd, port 8080, categories sonarr and prowlarr: the maintainer's
+    names); 3 if it was ready already. Two things:
     - SABnzbd refuses a request whose Host is a name not on its
       host_whitelist (against DNS rebinding; an address is always fine), so
       "sabnzbd" goes on the list next to the names already there;
     - a fresh SABnzbd holds its default categories (movies, tv, ...) only in
       memory until something lists them (mode=get_cats), and its get_config,
       which Sonarr's "Test" reads, shows none before: Sonarr then says
-      "Category does not exist". get_cats saves them; "tv" is created if the
-      user deleted it."""
+      "Category does not exist". get_cats saves them, and
+      user deleted it; then "sonarr" and "prowlarr" are created when missing
+      (folders and settings: SABnzbd's defaults)."""
     found = re.search(r"^api_key\s*=\s*([0-9A-Za-z]{16,64})\s*$", ini.read_text(encoding="utf-8"), re.M)
     if not found:
         raise SystemExit(f"applogin: no API key in {ini}")
@@ -386,13 +392,18 @@ def sabnzbd_sonarr(base: str, ini: Path) -> int:
         ready = False
         if "sabnzbd" not in whitelist("set_config", value=",".join([*names, "sabnzbd"])):
             raise SystemExit("applogin: SABnzbd did not keep sabnzbd on its host_whitelist")
-    if "tv" not in saved_categories():
+    saved = saved_categories()
+    if not saved:
         ready = False
-        listed = call("get_cats").get("categories")
-        if not isinstance(listed, list) or "tv" not in listed:
-            call("set_config", section="categories", keyword="tv", name="tv")
-        if "tv" not in saved_categories():
-            raise SystemExit("applogin: SABnzbd has no category tv")
+        call("get_cats")
+        saved = saved_categories()
+    for cat in SABNZBD_CATEGORIES:
+        if cat not in saved:
+            ready = False
+            call("set_config", section="categories", keyword=cat, name=cat)
+    missing = [c for c in SABNZBD_CATEGORIES if c not in saved_categories()]
+    if missing:
+        raise SystemExit(f"applogin: SABnzbd did not keep the categories {missing}")
     return 3 if ready else 0
 
 
@@ -458,8 +469,8 @@ def main(argv: list[str]) -> int:
         arr_api(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "arr-rootfolder" and len(args) == 4 and args[3].startswith("/"):
         return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
-    elif cmd == "sabnzbd-sonarr" and len(args) == 2:
-        return sabnzbd_sonarr(args[0], Path(args[1]))
+    elif cmd == "sabnzbd-arr" and len(args) == 2:
+        return sabnzbd_arr(args[0], Path(args[1]))
     elif cmd == "jellyfin-wizard" and len(args) == 2:
         return jellyfin_wizard(args[0], args[1], secret_from_stdin())
     else:

@@ -6,7 +6,10 @@
 # image is stopped, saved as ~/backup/docker/<app>-before-update.7z and
 # started on the new image (sbox_docker_update_apps); containers whose
 # settings changed are recreated, the rest keep running. Removes containers
-# no longer in the file and deletes dangling images. sbox update runs it; by hand: sudo update-docker.sh.
+# no longer in the file and deletes dangling images. A pull the image
+# server refuses is tried twice more (20 s, 60 s); then the apps whose image
+# arrived are updated and the run ends with an error.
+# sbox update runs it; by hand: sudo update-docker.sh.
 # Compose runs as the master user.
 #
 # Usage: update-docker.sh [--dry-run]
@@ -24,7 +27,7 @@ case "${1:-}" in
   "") ;;
   --dry-run) export SBOX_DRY_RUN=1 ;;
   -h | --help)
-    sed -n '2,11p' "${script_path}" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "${script_path}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *) usage_error "unknown argument: $1" ;;
@@ -40,10 +43,32 @@ if [[ -z "$(sbox_compose_profiles_get)" ]]; then
   log "COMPOSE_PROFILES is empty: no Docker app is enabled, nothing to pull."
   exit 0
 fi
-sbox_compose pull
+# Image servers limit how fast one address may download (lscr.io answers
+# "error from registry: retry-after ..."), and such a refusal is gone
+# seconds later. So: two more tries after a pause (SBOX_PULL_WAITS, seconds;
+# the tests shorten it), then download what can be downloaded and update
+# those apps. An app whose image did not come keeps running the one it has
+# (sbox_docker_update_apps only switches apps whose image changed), and the
+# run ends with an error that says so.
+pulled=0
+for wait in 0 ${SBOX_PULL_WAITS:-20 60}; do
+  if ((wait > 0)); then
+    warn "docker compose pull failed (see above); trying again in ${wait} s."
+    sleep "${wait}"
+  fi
+  if sbox_compose pull; then
+    pulled=1
+    break
+  fi
+done
+if ((!pulled)); then
+  warn "some images still cannot be downloaded. Updating the apps whose new image did arrive; the others keep the version they run."
+  sbox_compose pull --ignore-pull-failures || true
+fi
 sbox_docker_update_apps
 if ! sbox_dry_run; then
   sbox_compose up -d --remove-orphans --no-recreate
 fi
 sbox_run docker image prune -f
+((pulled)) || die "not every Docker image could be downloaded (see docker compose pull above); those apps keep their current version. Run sudo sbox update again later."
 log "Docker apps are up to date."
