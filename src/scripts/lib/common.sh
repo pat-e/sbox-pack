@@ -772,9 +772,11 @@ _sbox_password_from_file() {
 
 # The master password, into the variable named by $1. In order: the copy
 # install.sh already holds; stdin (--password-stdin); SBOX_MASTER_PASSWORD_FILE
-# in non-interactive mode; otherwise the whiptail dialog, typed twice.
+# in non-interactive mode; otherwise the whiptail dialog, typed twice ($2:
+# its label, default "Master user password").
 ask_password() {
   local -n _out=$1
+  local label=${2:-Master user password}
   local xtrace=0
   case $- in
     *x*)
@@ -800,8 +802,8 @@ ask_password() {
     _sbox_password_from_file "${f}" _out
   else
     local first="" second=""
-    first=$(whiptail --title "sbox-pack" --passwordbox "Master user password (at least ${SBOX_PASSWORD_MIN} characters)" 10 72 3>&1 1>&2 2>&3) || die "cancelled"
-    second=$(whiptail --title "sbox-pack" --passwordbox "Repeat the master user password" 10 72 3>&1 1>&2 2>&3) || die "cancelled"
+    first=$(whiptail --title "sbox-pack" --passwordbox "${label} (at least ${SBOX_PASSWORD_MIN} characters)" 10 72 3>&1 1>&2 2>&3) || die "cancelled"
+    second=$(whiptail --title "sbox-pack" --passwordbox "Repeat: ${label}" 10 72 3>&1 1>&2 2>&3) || die "cancelled"
     if [[ -z "${first}" || ${#first} -lt ${SBOX_PASSWORD_MIN} ]]; then
       unset first second
       die "password is empty or shorter than ${SBOX_PASSWORD_MIN} characters."
@@ -2389,6 +2391,112 @@ sbox_app_login() {
   esac
   pw=""
   sbox_note "${label} login: ${user} with the master password."
+}
+
+# After a master password change: Sonarr's or Prowlarr's download clients
+# that log in to this server's qBittorrent or rTorrent (host qbittorrent or
+# rtorrent on the Compose network) as the master get the new password,
+# through the app's API (applogin arr-clients-password; password on stdin).
+# Other clients are the user's own and stay as they are.
+sbox_arr_clients_password() {
+  local app=$1 port ver user dir label out rc=0 pw=""
+  case "${app}" in
+    sonarr) port=8989 ver=v3 ;;
+    prowlarr) port=9696 ver=v1 ;;
+    *) die "sbox_arr_clients_password: no such app: ${app}" ;;
+  esac
+  sbox_marker_installed "${app}" || return 0
+  label=$(sbox_app_field "${app}" label)
+  if sbox_dry_run; then
+    log "Would give ${label}'s qBittorrent and rTorrent download clients the new password."
+    return 0
+  fi
+  user=$(master_user)
+  dir=$(sbox_docker_dir)
+  if ! _sbox_wait_url "http://127.0.0.1:${port}/${app}/ping" 120; then
+    warn "${label} is not running, so its download clients still have the old password. Start it and run sudo sbox passwd ${user} again, or change them in ${label} (Settings > Download Clients)."
+    return 1
+  fi
+  sbox_master_password_get pw
+  out=$(printf '%s\n' "${pw}" | _sbox_applogin arr-clients-password "http://127.0.0.1:${port}/${app}" "${dir}/${app}/config.xml" "${ver}" "${user}") || rc=$?
+  pw=""
+  case "${rc}" in
+    0) log "${label}: new password in its download clients: $(paste -sd, <<<"${out}" | sed 's/,/, /g')." ;;
+    3) log "${label}: no download client logs in to qBittorrent or rTorrent as ${user}; nothing to change." ;;
+    *)
+      warn "${label} did not take the new password for its download clients. Change it in ${label} (Settings > Download Clients)."
+      return 1
+      ;;
+  esac
+}
+
+# sudo sbox passwd <master> (maintainer's wish 2026-12-03, like Swizzin's
+# box chpasswd): a new master password everywhere sbox-pack set it, e.g.
+# after it leaked. In order: the Linux login (chpasswd: SSH, sudo, FTP via
+# PAM), the web login (htpasswd, which nginx reads on every request: no
+# reload) and ruTorrent's copies of it, then the apps with the master login
+# (sbox_app_login, the same as sbox logins) and Sonarr's/Prowlarr's
+# download clients. An app that fails does not stop the others; the run
+# then ends with an error. The current password again skips the two logins
+# and re-applies it to the apps. The password travels on stdin only.
+sbox_master_password_change() {
+  local user ht pw="" tmp app label
+  local -a failed=() manual=()
+  user=$(master_user)
+  ht="/etc/htpasswd.d/htpasswd.${user}"
+  if sbox_dry_run; then
+    log "Would set a new password for ${user}: the Linux login, the web login (${ht}) and ruTorrent's copies, then the master logins of the installed apps and Sonarr's/Prowlarr's qBittorrent and rTorrent download clients."
+    return 0
+  fi
+  ask_password pw "New password for ${user}"
+  sbox_notes_begin "sbox passwd ${user}"
+  if [[ -f "${ht}" ]] && sbox_master_password_ok pw; then
+    log "That is the current password of ${user}: the Linux and web logins stay as they are; the apps get it again."
+  else
+    log "Setting the new password of ${user}: Linux login (SSH, sudo, FTP)."
+    # printf is a shell builtin, so the password is not a process argument.
+    printf '%s:%s\n' "${user}" "${pw}" | chpasswd || {
+      pw=""
+      die "chpasswd failed. Nothing was changed."
+    }
+    if [[ -f "${ht}" ]]; then
+      log "Web login: ${ht}."
+      tmp=$(mktemp)
+      printf '%s\n' "${pw}" | htpasswd -i -B -c "${tmp}" "${user}" >/dev/null 2>&1 || {
+        rm -f -- "${tmp}"
+        pw=""
+        die "htpasswd could not write the web login. The Linux login has the new password already; run sudo sbox passwd ${user} again."
+      }
+      install -m 0640 -o root -g www-data "${tmp}" "${ht}"
+      rm -f -- "${tmp}"
+      sbox_rtorrent_passwd_refresh
+    fi
+  fi
+  sbox_hold_password pw
+  pw=""
+  trap 'sbox_shred_password_file || true' EXIT
+  for app in ${SBOX_LOGIN_PW_APPS}; do
+    sbox_marker_installed "${app}" || continue
+    (sbox_app_login "${app}") || failed+=("$(sbox_app_field "${app}" label)")
+  done
+  for app in sonarr prowlarr; do
+    sbox_marker_installed "${app}" || continue
+    (sbox_arr_clients_password "${app}") || failed+=("$(sbox_app_field "${app}" label)")
+  done
+  sbox_shred_password_file || true
+  sbox_note "New master password for ${user}: Linux login (SSH, sudo, FTP), web login, and every app that uses the master login. Browsers ask for the new web login on their next page."
+  if sbox_marker_installed qui; then
+    manual+=("qui: the password of its qBittorrent instance (Settings > Instances)")
+  fi
+  if sbox_marker_installed jellyfin; then
+    manual+=("Jellyfin, if its first-start wizard was done before sbox-pack set the login: Dashboard > Users")
+  fi
+  manual+=("programs elsewhere that log in as ${user}: FTP programs, apps on a phone, Sonarr or Prowlarr on other servers, passwords saved in browsers")
+  for label in "${manual[@]}"; do
+    sbox_note "Change by hand: ${label}."
+  done
+  sbox_note "Logins that are open now may stay open until they end: SSH sessions (see them with: who) and sessions in FileBrowser or qui."
+  ((${#failed[@]} == 0)) || die "the new password is set, but not in: ${failed[*]} (see the messages above). When that is fixed, run sudo sbox passwd ${user} again with the same password."
 }
 
 # An app's nginx locations: nginx/apps/<app>.conf and <app>-*.conf (one

@@ -155,7 +155,7 @@ ok "Sonarr: root folder ~/tv set by the install; migration 0012 adds it next to 
 # saved (the sabnzbd install; migration 0015 for older servers, keeping the
 # names already there and bringing back a deleted tv).
 cat >/tmp/arrtest.py <<'PY'
-import json, sys, urllib.error, urllib.request
+import json, os, sys, urllib.error, urllib.request
 base, key, kind, impl = sys.argv[1:5]
 values = dict(a.split("=", 1) for a in sys.argv[5:])
 values = {k: (sys.stdin.readline().strip() if v == "@stdin" else v) for k, v in values.items()}
@@ -176,9 +176,10 @@ for f in item["fields"]:
     if f["name"] in values:
         f["value"] = int(values[f["name"]]) if f["name"] == "port" else values[f["name"]]
 item.update(name=impl, **extra)
-code, body = call("POST", f"/{kind}/test", item)
+# ARR_SAVE=1: save it (as the user would after the test) instead of testing.
+code, body = call("POST", f"/{kind}?forceSave=true", item) if os.environ.get("ARR_SAVE") == "1" else call("POST", f"/{kind}/test", item)
 print(code, body[:400])
-sys.exit(0 if code in (200, 204) else 1)
+sys.exit(0 if code in (200, 201, 204) else 1)
 PY
 sbox install sabnzbd >/tmp/sab.out 2>&1 || { tail -n 30 /tmp/sab.out; fail "sbox install sabnzbd"; }
 skey=$(sed -n 's/^api_key = //p' /home/seed/docker/sabnzbd/sabnzbd.ini)
@@ -398,6 +399,49 @@ if grep -q 'sbox-container@[a-z]*-docker\|\*' /tmp/sd; then fail "sudoers names 
 if command -v visudo >/dev/null; then visudo -cf /tmp/sd >/dev/null || fail "the sudoers rule does not validate"; fi
 grep -q '^name = "sonarr"' /tmp/dc.toml || fail "dashboard config lacks the sonarr container"
 ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
+# sudo sbox passwd <master> with the apps running: qBittorrent, FileBrowser
+# and qui take the new password, and the qBittorrent clients saved in
+# Sonarr and Prowlarr (as the guide says) get it through their API, so their
+# own test of the saved client passes. Afterwards /root/pw holds the new
+# password for the rest of the test.
+ARR_SAVE=1 python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient QBittorrent host=qbittorrent port=10767 username=seed password=@stdin tvCategory=tv-sonarr </root/pw >/tmp/save.out 2>&1 || { cat /tmp/save.out; fail "saving Sonarr's qBittorrent client"; }
+ARR_SAVE=1 python3 /tmp/arrtest.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" downloadclient QBittorrent host=qbittorrent port=10767 username=seed password=@stdin category=prowlarr </root/pw >/tmp/save.out 2>&1 || { cat /tmp/save.out; fail "saving Prowlarr's qBittorrent client"; }
+cat >/tmp/arrsaved.py <<'PY'
+import json, sys, urllib.error, urllib.request
+base, key = sys.argv[1:3]
+def call(method, path, body=None):
+    req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"X-Api-Key": key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+bad = 0
+for client in json.loads(call("GET", "/downloadclient")[1]):
+    code, body = call("POST", "/downloadclient/test", client)
+    print(client["name"], code, body[:300])
+    bad |= code not in (200, 204)
+sys.exit(bad)
+PY
+( umask 077; printf 'n3w-%s\n' "$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" >/root/newpw )
+sbox passwd seed --password-stdin </root/newpw >/tmp/mp.out 2>&1 || { tail -n 30 /tmp/mp.out; fail "sbox passwd seed (apps running)"; }
+for a in Sonarr Prowlarr; do
+  grep -q "${a}: new password in its download clients: QBittorrent" /tmp/mp.out || { cat /tmp/mp.out; fail "${a}'s qBittorrent client did not get the new password"; }
+done
+if grep -rqsF -f /root/newpw /tmp/mp.out /var/log/sbox-pack /home/seed/install_log.txt /home/seed/docker/qbittorrent /home/seed/docker/sonarr/config.xml; then fail "the new master password was written in clear"; fi
+cp /root/newpw /root/pw && rm -f /root/newpw
+oldpw=${pw}
+pw=$(cat /root/pw)
+wait_apps
+check_access
+python3 /tmp/arrsaved.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" >/tmp/saved.out 2>&1 && python3 /tmp/arrsaved.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" >>/tmp/saved.out 2>&1 ||
+  { cat /tmp/saved.out; fail "a saved download client in Sonarr or Prowlarr fails with the new password"; }
+[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:19754/filebrowser/api/login)" = 403 ] || fail "filebrowser still takes the old password"
+[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:10334/qui/api/auth/login)" = 401 ] || fail "qui still takes the old password"
+grep -q 'Change by hand: qui: the password of its qBittorrent instance' /home/seed/install_log.txt || fail "no qui note after sbox passwd"
+ok "sbox passwd <master> with the apps running: qBittorrent, FileBrowser and qui take the new password (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
+
 # BBR (base app, migration 0016). This privileged test container has its
 # own network namespace, so switching the value here leaves the host alone.
 sysctl -q -w net.ipv4.tcp_congestion_control=cubic

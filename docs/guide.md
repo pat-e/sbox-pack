@@ -107,13 +107,20 @@ Categories keep each app's downloads apart: Sonarr uses `tv-sonarr` (torrents) a
 | `sudo sbox logins [app...]` | Set the apps' own logins to the master user and password |
 | `sudo sbox adduser <name>` | Create an **FTP-only** user (no shell, no SSH, no sudo) |
 | `sudo sbox deluser <name>` | Delete an FTP-only user |
-| `sudo sbox passwd <name>` | Change an FTP-only user's password |
+| `sudo sbox passwd <name>` | Change a password: an FTP-only user's, or the master's everywhere (see below) |
 | `sbox users` | List FTP-only users |
 | `sudo sbox fixperms <name>` | Fix ownership/permissions in an FTP user's home |
 | `sudo sbox wg peer add <name>` | Add a WireGuard peer (also `peer list`, `peer show <name> [--qr]`, `peer remove <name>`) |
 | `sudo sbox wg --status` | WireGuard interface, peers, forwarding and NAT |
 
 Example: `sudo sbox adduser ftpfriend`
+
+**A new master password** (for example after it leaked): `sudo sbox passwd <master>` asks for the new one twice and sets it everywhere sbox-pack set the master password:
+- the Linux login (SSH, sudo, FTP) and the web login (nginx, ruTorrent);
+- the logins of FileBrowser, qui, Jellyfin (until its first-start wizard is done) and qBittorrent;
+- the download clients in Sonarr and Prowlarr that log in to this server's qBittorrent or rTorrent as the master.
+
+At the end it lists what is left to change by hand: qui's qBittorrent instance, and programs elsewhere that log in as the master (FTP programs, phone apps, passwords saved in browsers). Logins that are open now (SSH sessions, see `who`) may stay open until they end. If an app could not take the new password, fix the app and run the command again with the same password: the logins stay as they are and the apps get it again.
 
 Every command that does work ends with how long it took, e.g. `sbox update: done in 1 min 05 s.` (or `stopped after …` when it failed), so a step that suddenly takes longer stands out. A fresh install ends with `sbox-pack install: done in …`.
 
