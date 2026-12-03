@@ -85,7 +85,9 @@ It also switches TCP to **BBR** (`/etc/sysctl.d/60-sbox-tcp-bbr.conf`) instead o
 | `rtorrent` | rTorrent + ruTorrent ([crazymax/rtorrent-rutorrent](https://github.com/crazy-max/docker-rtorrent-rutorrent)); peers on 61963/tcp | Docker |
 | `jellyfin` | Media server (optional, off by default) | Docker |
 
-**Connecting the apps to each other** (Prowlarr → Sonarr, FlareSolverr, Sonarr's download clients, qui → qBittorrent): `~/step_by_step_guide.txt` in the master user's home lists the steps for the installed apps with the exact values (container names, ports, URL bases, and the command that prints each API key). sbox-pack rewrites it after every `sbox install`, `sbox remove` and `sbox update`.
+**Connecting the apps to each other** (Prowlarr → Sonarr, FlareSolverr, the download clients in Sonarr and Prowlarr, qui → qBittorrent): `~/step_by_step_guide.txt` in the master user's home lists the steps for the installed apps with the exact values (container names, ports, URL bases, categories, and the command that prints each API key). Optional steps at the end: a Sonarr release profile that skips program files (`.exe`, `.iso`, …) and ruTorrent ratio rules for the labels Sonarr and Prowlarr set. sbox-pack rewrites it after every `sbox install`, `sbox remove` and `sbox update`.
+
+Categories keep each app's downloads apart: Sonarr uses `tv-sonarr` (torrents) and `sonarr` (SABnzbd), Prowlarr's own grabs use `prowlarr`. sbox-pack creates the categories `sonarr` and `prowlarr` in SABnzbd; the torrent clients create theirs on the first download.
 
 - **Docker apps** live in one `~/docker/docker-compose.yml`, one profile per app. Installing or removing an app switches its profile in `~/docker/.env`.
 - Web UIs listen on `127.0.0.1` only and are reached through nginx with HTTPS.
@@ -128,7 +130,7 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 2. **Migrations:** applies changes to sbox-pack's own config files, each one exactly once.
 3. **Packages:** `apt-get full-upgrade`. Config files you or sbox-pack changed are kept.
 4. **App hooks:** apps with an update step of their own (rclone).
-5. **Containers:** pulls the new images (every image follows `latest`; pin one in `~/docker/docker-compose.override.yml`). Only an app that got a new image is stopped, its settings saved as `~/backup/docker/<app>-before-update.7z` (7-Zip, one per app; `--no-backup` skips it) and started on the new image; every other app keeps running. Old images are removed.
+5. **Containers:** pulls the new images (every image follows `latest`; pin one in `~/docker/docker-compose.override.yml`). Only an app that got a new image is stopped, its settings saved as `~/backup/docker/<app>-before-update.7z` (7-Zip, one per app; `--no-backup` skips it) and started on the new image; every other app keeps running. Old images are removed. An image server can refuse downloads for a moment when many come at once (lscr.io: "error from registry: retry-after …"). The pull is then tried twice more (after 20 and 60 seconds); if images are still missing, the apps whose image arrived are updated, the others keep running the version they have, and `sbox update` finishes everything else and ends with an error: run it again later.
 6. **Refresh:** firewall, fail2ban and the dashboard, as after every `sbox install`.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.

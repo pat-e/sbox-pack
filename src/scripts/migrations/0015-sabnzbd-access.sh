@@ -6,9 +6,9 @@
 #     to ~/backup first;
 #   - SABnzbd ready for Sonarr (through its API), as a fresh sabnzbd install
 #     now does: "sabnzbd" on its host_whitelist, so Sonarr reaches it as
-#     sabnzbd:8080 (the names already there stay), and the category tv saved
-#     (created if missing). A stopped SABnzbd is skipped with a note
-#     (sbox_sabnzbd_sonarr --if-running).
+#     sabnzbd:8080 (the names already there stay), and its categories saved
+#     (since v0.1.8 also sonarr and prowlarr, see 0017). A stopped SABnzbd is
+#     skipped with a note (sbox_sabnzbd_arr --if-running).
 # No-op without the sabnzbd app.
 set -Eeuo pipefail
 SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
@@ -17,4 +17,4 @@ export SBOX_ROOT
 source "${SBOX_ROOT}/scripts/lib/common.sh"
 sbox_marker_installed sabnzbd || exit 0
 sbox_app_nginx_refresh sabnzbd
-sbox_sabnzbd_sonarr --if-running
+sbox_sabnzbd_arr --if-running

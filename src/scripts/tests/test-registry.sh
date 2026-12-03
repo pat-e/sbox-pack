@@ -479,18 +479,22 @@ out=$(guide)
 touch "${SBOX_MARKERS}/sonarr" "${SBOX_MARKERS}/sabnzbd"
 out=$(guide)
 [[ "${out}" == *"Step 1. Sonarr: download clients"* && "${out}" == *"Step 2. Sonarr: root folder"* ]] || fail "guide steps for sonarr + sabnzbd: ${out}"
-[[ "${out}" == *"URL Base:         /sabnzbd"* && "${out}" == *"~/docker/sabnzbd/sabnzbd.ini"* ]] || fail "guide: SABnzbd values"
+[[ "${out}" == *"Step 3. Sonarr: skip releases with program files"* && "${out}" != *"Step 4."* ]] || fail "guide: optional Sonarr step"
+[[ "${out}" == *"Category:         sonarr (sbox-pack created"* && "${out}" == *"~/docker/sabnzbd/sabnzbd.ini"* ]] || fail "guide: SABnzbd values"
+[[ "${out}" == *'Must Not Contain: /\.(exe|iso|img|scr|lnk|com|bat|cmd|zipx)$/i'* ]] || fail "guide: release profile pattern"
 [[ "${out}" != *qBittorrent* && "${out}" != *Prowlarr:* && "${out}" != *"Nothing to connect"* ]] || fail "guide lists apps that are not installed"
 for a in prowlarr flaresolverr qbittorrent rtorrent qui; do touch "${SBOX_MARKERS}/${a}"; done
 out=$(guide)
-for want in "Step 6. qui: connect qBittorrent" "Host:             http://flaresolverr:8191/" \
+for want in "Step 9. qui: connect qBittorrent" "Step 5. Prowlarr: download clients (optional)" \
+  "Step 8. ruTorrent: ratio rules by label" "Host:             http://flaresolverr:8191/" \
+  "Category:         tv-sonarr" "Default Category: prowlarr" \
   "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:    http://sonarr:8989/sonarr" \
-  "Port:             10767" "URL Path:         RPC2" "Username:         alice" "/home/alice/tv" \
+  "Port:             10767" "Url Path:         RPC2" "Username:         alice" "/home/alice/tv" \
   "https://sbox.example.com/prowlarr/"; do
   [[ "${out}" == *"${want}"* ]] || fail "guide misses: ${want}"
 done
 underlines=$(grep -c '^Step ' <<<"${out}")
-[[ "${underlines}" -eq 6 ]] || fail "guide has ${underlines} steps, not 6"
+[[ "${underlines}" -eq 9 ]] || fail "guide has ${underlines} steps, not 9"
 # Every heading is underlined to its own length.
 awk '/^Step [0-9]+\. / { h = length($0); getline; if (length($0) != h || $0 !~ /^-+$/) bad = 1 } END { exit bad }' <<<"${out}" || fail "guide headings not underlined"
 ! grep -Eq '[0-9a-f]{32}' <<<"${out}" || fail "the guide contains something like a key"
