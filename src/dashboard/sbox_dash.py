@@ -142,6 +142,46 @@ def parse_fastfetch(text: str) -> list[list[str]]:
     return out
 
 
+# fastfetch's "Local IP (eth0)" row names the interface; its IPv6 addresses
+# come from `ip` (fastfetch's own IPv6 choice moved into its JSON config).
+LOCAL_IP_RE = re.compile(r"^Local IP \(([A-Za-z0-9_.@-]{1,15})\)$")
+# Addresses that are not "the server's address": still being checked or
+# failed the duplicate check, on their way out, or short-lived privacy ones.
+IPV6_SKIP_FLAGS = ("tentative", "dadfailed", "deprecated", "temporary")
+
+
+def global_ipv6(data: object) -> list[str]:
+    """`ip -j -6 addr show dev X scope global` -> ["2001:db8::10/64"]. Link-local
+    (fe80::/10, valid only on the wire itself) and loopback (::1) are never
+    global scope; checked again here so the page never shows them."""
+    out: list[str] = []
+    for iface in data if isinstance(data, list) else []:
+        for a in iface.get("addr_info", []) if isinstance(iface, dict) else []:
+            if not isinstance(a, dict) or a.get("family") != "inet6" or a.get("scope") != "global":
+                continue
+            addr = str(a.get("local", ""))
+            if not addr or addr == "::1" or addr.lower().startswith(("fe8", "fe9", "fea", "feb")):
+                continue
+            if any(a.get(flag) for flag in IPV6_SKIP_FLAGS):
+                continue
+            out.append(f"{addr}/{a['prefixlen']}" if isinstance(a.get("prefixlen"), int) else addr)
+    return out[:4]
+
+
+def with_ipv6(rows: list[list[str]], ipv6: Any) -> list[list[str]]:
+    """Adds "Local IPv6 (eth0)" right after fastfetch's "Local IP (eth0)" row
+    when that interface has a global IPv6 address; else rows as they are.
+    `ipv6` is called with the interface name."""
+    for i, (key, _) in enumerate(rows):
+        m = LOCAL_IP_RE.match(key)
+        if m:
+            addrs = ipv6(m.group(1))
+            if addrs:
+                return rows[:i + 1] + [[f"Local IPv6 ({m.group(1)})", ", ".join(addrs)]] + rows[i + 1:]
+            break
+    return rows
+
+
 def parse_loadavg(text: str) -> tuple[float, float, float]:
     parts = text.split()
     return float(parts[0]), float(parts[1]), float(parts[2])
@@ -445,15 +485,27 @@ class Adapter:
                 for a in iface.get("addr_info", []) if isinstance(a, dict) and a.get("local")]
 
     def sysinfo(self) -> list[list[str]]:
-        """fastfetch's facts about the server; [] without fastfetch."""
+        """fastfetch's facts about the server, plus its IPv6 address; [] without fastfetch."""
+        return with_ipv6(parse_fastfetch(self.fastfetch()), self.ipv6_addresses)
+
+    def fastfetch(self) -> str:
         if not os.access(FASTFETCH, os.X_OK):
-            return []
+            return ""
         try:
             res = subprocess.run([FASTFETCH, "--config", "none", "--pipe", "--logo", "none", "-s", FASTFETCH_MODULES],
                                  capture_output=True, text=True, timeout=10, check=False)
         except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return res.stdout
+
+    def ipv6_addresses(self, iface: str) -> list[str]:
+        """The global IPv6 addresses of `iface` (a name LOCAL_IP_RE accepted)."""
+        try:
+            res = subprocess.run(["ip", "-j", "-6", "addr", "show", "dev", iface, "scope", "global"],
+                                 capture_output=True, text=True, timeout=5, check=False)
+            return global_ipv6(json.loads(res.stdout or "[]"))
+        except (OSError, subprocess.TimeoutExpired, ValueError):
             return []
-        return parse_fastfetch(res.stdout)
 
     def timers(self) -> list[dict[str, Any]]:
         try:
@@ -546,8 +598,11 @@ class SampleAdapter(Adapter):
     def addresses(self) -> list[str]:
         return ["192.0.2.10", "2001:db8::10"]
 
-    def sysinfo(self) -> list[list[str]]:
-        return parse_fastfetch((self.base / "fastfetch.txt").read_text())
+    def fastfetch(self) -> str:
+        return (self.base / "fastfetch.txt").read_text()
+
+    def ipv6_addresses(self, iface: str) -> list[str]:
+        return global_ipv6(self.read_json(self.base / "ip-6-addr.json"))
 
     def units(self, names: list[str]) -> dict[str, dict[str, str]]:
         return {n: dict(self.unit_state.get(n, {"ActiveState": "inactive", "SubState": "dead",

@@ -1,0 +1,5 @@
+[{"ifindex": 2, "ifname": "eth0", "addr_info": [
+  {"family": "inet6", "local": "2001:db8:5301:125::10", "prefixlen": 64, "scope": "global", "dynamic": true, "mngtmpaddr": true},
+  {"family": "inet6", "local": "2001:db8:5301:125:a1b2::1", "prefixlen": 64, "scope": "global", "temporary": true},
+  {}
+]}]

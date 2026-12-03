@@ -52,6 +52,34 @@ class FormulaTest(unittest.TestCase):
         self.assertEqual(dash.parse_fastfetch(text),
                          [["OS", "Debian GNU/Linux 13 (trixie) x86_64"], ["Local IP (eth0)", "192.0.2.10/24"]])
 
+    def test_ipv6_row(self) -> None:
+        ip_json = [{"ifname": "eth0", "addr_info": [
+            {"family": "inet6", "local": "2001:db8::10", "prefixlen": 64, "scope": "global", "dynamic": True},
+            {"family": "inet6", "local": "2001:db8::99", "prefixlen": 64, "scope": "global", "temporary": True},
+            {"family": "inet6", "local": "2001:db8::98", "prefixlen": 64, "scope": "global", "deprecated": True},
+            {"family": "inet6", "local": "2001:db8::97", "prefixlen": 64, "scope": "global", "tentative": True},
+            {"family": "inet6", "local": "fe80::1", "prefixlen": 64, "scope": "global"},
+            {"family": "inet6", "local": "fe80::2", "prefixlen": 64, "scope": "link"},
+            {"family": "inet6", "local": "::1", "prefixlen": 128, "scope": "host"},
+            {"family": "inet", "local": "192.0.2.10", "prefixlen": 24, "scope": "global"},
+            {}]}]
+        self.assertEqual(dash.global_ipv6(ip_json), ["2001:db8::10/64"])
+        self.assertEqual(dash.global_ipv6("junk"), [])
+        rows = [["OS", "Debian"], ["Local IP (eth0)", "192.0.2.10/24"], ["Swap", "0 B"]]
+        asked: list[str] = []
+        def ipv6(iface: str) -> list[str]:
+            asked.append(iface)
+            return ["2001:db8::10/64"]
+        self.assertEqual(dash.with_ipv6(rows, ipv6),
+                         [["OS", "Debian"], ["Local IP (eth0)", "192.0.2.10/24"],
+                          ["Local IPv6 (eth0)", "2001:db8::10/64"], ["Swap", "0 B"]])
+        self.assertEqual(asked, ["eth0"])
+        # No IPv6 address, no row; no (or an odd) interface name, no lookup.
+        self.assertEqual(dash.with_ipv6(rows, lambda _: []), rows)
+        odd = [["Local IP (eth0 x)", "192.0.2.10/24"]]
+        self.assertEqual(dash.with_ipv6(odd, ipv6), odd)
+        self.assertEqual(asked, ["eth0"])
+
     def test_default_interface_and_cpus(self) -> None:
         route = (SAMPLE / "proc" / "net" / "route").read_text()
         self.assertEqual(dash.default_interface(route), "eth0")
@@ -241,6 +269,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(o["cpus"], 4)
         self.assertEqual(o["sysinfo"][0], ["OS", "Debian GNU/Linux 13 (trixie) x86_64"])
+        self.assertEqual(o["sysinfo"][-1], ["Local IPv6 (eth0)", "2001:db8:5301:125::10/64"])
         self.assertEqual(o["memory"]["used_pct"], 37.5)
         self.assertEqual(len(o["services"]), 5)
         self.assertFalse(o["docker"]["stale"])
