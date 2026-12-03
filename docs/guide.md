@@ -87,7 +87,7 @@ It also switches TCP to **BBR** (`/etc/sysctl.d/60-sbox-tcp-bbr.conf`) instead o
 
 **Connecting the apps to each other** (Prowlarr → Sonarr, FlareSolverr, the download clients in Sonarr and Prowlarr, qui → qBittorrent): `~/step_by_step_guide.txt` in the master user's home lists the steps for the installed apps with the exact values (container names, ports, URL bases, categories, and the command that prints each API key). Optional steps at the end: a Sonarr release profile that skips program files (`.exe`, `.iso`, …) and ruTorrent ratio rules for the labels Sonarr and Prowlarr set. sbox-pack rewrites it after every `sbox install`, `sbox remove` and `sbox update`.
 
-Categories keep each app's downloads apart: Sonarr uses `tv-sonarr` (torrents) and `sonarr` (SABnzbd), Prowlarr's own grabs use `prowlarr`. sbox-pack creates the categories `sonarr` and `prowlarr` in SABnzbd; the torrent clients create theirs on the first download.
+Categories keep each app's downloads apart: Sonarr uses `tv-sonarr` (torrents) and `sonarr` (SABnzbd), Prowlarr's own grabs use `prowlarr`. sbox-pack creates the categories `sonarr` and `prowlarr` in SABnzbd; the torrent clients create theirs on the first download. SABnzbd downloads to `~/Downloads/incomplete` and `~/Downloads/complete`, where Sonarr sees them at the same path, and picks up `.nzb` files dropped into `~/Downloads/import` (a handy folder to share with Syncthing).
 
 - **Docker apps** live in one `~/docker/docker-compose.yml`, one profile per app. Installing or removing an app switches its profile in `~/docker/.env`.
 - Web UIs listen on `127.0.0.1` only and are reached through nginx with HTTPS.

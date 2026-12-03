@@ -34,11 +34,13 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       Sonarr: PATH as a root folder through
                                       its API, unless it has it already
                                       (exit 3); other root folders stay
-  sabnzbd-arr BASE INI                SABnzbd ready for Sonarr and Prowlarr
+  sabnzbd-arr BASE INI [HOME]         SABnzbd ready for Sonarr and Prowlarr
                                       through its API (key from sabnzbd.ini):
-                                      "sabnzbd" on its host_whitelist, the
-                                      categories sonarr and prowlarr saved;
-                                      exit 3 when all was so already
+                                      with HOME its folders under
+                                      HOME/Downloads, "sabnzbd" on its
+                                      host_whitelist, the categories sonarr
+                                      and prowlarr saved; exit 3 when all was
+                                      so already
   arr-clients-password BASE CONFIG_XML VER USER
                                       Sonarr/Prowlarr: the new password in
                                       their download clients that log in to
@@ -80,6 +82,12 @@ SABNZBD_CATEGORIES = ("sonarr", "prowlarr")
 # This server's download clients as other containers reach them (Compose
 # service names), whose login is the master user's.
 MASTER_CLIENT_HOSTS = ("qbittorrent", "rtorrent")
+# SABnzbd's folders: setting, the image's default (relative to /config,
+# which only SABnzbd mounts), and the folder under ~/Downloads it gets
+# instead, a path that is the same in every container with the master's home.
+SABNZBD_FOLDERS = (("download_dir", "Downloads/incomplete", "incomplete"),
+                   ("complete_dir", "Downloads/complete", "complete"),
+                   ("dirscan_dir", "", "import"))
 
 
 def secret_from_stdin() -> str:
@@ -384,10 +392,17 @@ def arr_clients_password(base: str, config_xml: Path, ver: str, user: str, passw
     return 0 if changed else 3
 
 
-def sabnzbd_arr(base: str, ini: Path) -> int:
+def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
     """Readies SABnzbd as Sonarr's and Prowlarr's download client (host
     sabnzbd, port 8080, categories sonarr and prowlarr: the maintainer's
-    names); 3 if it was ready already. Two things:
+    names); 3 if it was ready already. Three things:
+    - with HOME: its folders under HOME/Downloads (incomplete, complete, and
+      import as the watched folder) instead of the image's defaults under
+      /config, which Sonarr cannot see ("download client SABnzbd places
+      downloads in /config/Downloads/complete but this directory does not
+      appear to exist inside the container"). Only a folder still at the
+      image's default changes; the temporary one not while downloads are
+      queued (SABnzbd allows that only with an empty queue);
     - SABnzbd refuses a request whose Host is a name not on its
       host_whitelist (against DNS rebinding; an address is always fine), so
       "sabnzbd" goes on the list next to the names already there;
@@ -423,6 +438,21 @@ def sabnzbd_arr(base: str, ini: Path) -> int:
         return [str(c.get("name")) for c in cats if isinstance(c, dict)] if isinstance(cats, list) else []
 
     ready = True
+    if home:
+        misc = call("get_config", section="misc").get("config", {}).get("misc", {})
+        queued = int(call("queue", limit="1").get("queue", {}).get("noofslots_total") or 0)
+        for key, default, sub in SABNZBD_FOLDERS:
+            if str(misc.get(key, "")).rstrip("/") != default:
+                continue
+            want = f"{home.rstrip('/')}/Downloads/{sub}"
+            if key == "download_dir" and queued:
+                print(f"applogin: SABnzbd: {key} stays {default!r} while downloads are queued", file=sys.stderr)
+                continue
+            ready = False
+            call("set_config", section="misc", keyword=key, value=want)
+            got = call("get_config", section="misc", keyword=key).get("config", {}).get("misc", {}).get(key)
+            if str(got).rstrip("/") != want:
+                raise SystemExit(f"applogin: SABnzbd did not keep {key} = {want} ({got!r})")
     names = whitelist("get_config")
     if "sabnzbd" not in names:
         ready = False
@@ -505,8 +535,8 @@ def main(argv: list[str]) -> int:
         arr_api(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "arr-rootfolder" and len(args) == 4 and args[3].startswith("/"):
         return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
-    elif cmd == "sabnzbd-arr" and len(args) == 2:
-        return sabnzbd_arr(args[0], Path(args[1]))
+    elif cmd == "sabnzbd-arr" and len(args) in (2, 3) and (len(args) == 2 or args[2].startswith("/")):
+        return sabnzbd_arr(args[0], Path(args[1]), *args[2:])
     elif cmd == "arr-clients-password" and len(args) == 4:
         return arr_clients_password(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "jellyfin-wizard" and len(args) == 2:

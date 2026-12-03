@@ -227,6 +227,23 @@ grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig15.out || { 
 curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=prowlarr&output=json&apikey=${skey}" >/dev/null
 bash /opt/sbox-pack/scripts/migrations/0017-sabnzbd-categories.sh </dev/null >/tmp/mig17.out 2>&1 || { tail -n 20 /tmp/mig17.out; fail "migration 0017"; }
 sab_cats | grep -q '"prowlarr"' && sab_cats | grep -q '"sonarr"' || { sab_cats; fail "migration 0017 did not bring back the category prowlarr"; }
+# Folders under ~/Downloads, which Sonarr sees at the same path (the
+# image's defaults are under /config, SABnzbd's alone). A server from
+# before gets them from migration 0018; a folder the user changed stays;
+# downloads left in the old folder get a note.
+sab_misc() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=get_config&section=misc&output=json&apikey=${skey}" | python3 -c 'import json, sys; m = json.load(sys.stdin)["config"]["misc"]; print(m["download_dir"], m["complete_dir"], m["dirscan_dir"] or "-")'; }
+sab_set() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=set_config&section=misc&keyword=$1&value=$2&output=json&apikey=${skey}" >/dev/null; }
+[ "$(sab_misc)" = "/home/seed/Downloads/incomplete /home/seed/Downloads/complete /home/seed/Downloads/import" ] || fail "SABnzbd folders after the install: $(sab_misc)"
+[ "$(stat -c '%U' /home/seed/Downloads/import)" = seed ] && docker exec sonarr test -d /home/seed/Downloads/complete || fail "the watched folder is not seed's, or Sonarr cannot see SABnzbd's complete folder"
+sab_set download_dir Downloads/incomplete; sab_set complete_dir /home/seed/mine; sab_set dirscan_dir ""
+[ "$(sab_misc)" = "Downloads/incomplete /home/seed/mine -" ] || fail "could not set SABnzbd's old folders for the test: $(sab_misc)"
+install -d -o seed -g seed /home/seed/docker/sabnzbd/Downloads/complete/Old.Show.S01E01
+bash /opt/sbox-pack/scripts/migrations/0018-sabnzbd-folders.sh </dev/null >/tmp/mig18.out 2>&1 || { tail -n 20 /tmp/mig18.out; fail "migration 0018"; }
+[ "$(sab_misc)" = "/home/seed/Downloads/incomplete /home/seed/mine /home/seed/Downloads/import" ] || fail "migration 0018: SABnzbd folders $(sab_misc)"
+grep -q 'SABnzbd downloads that finished before are still in /home/seed/docker/sabnzbd/Downloads/complete' /home/seed/install_log.txt || { cat /tmp/mig18.out; fail "migration 0018: no note about the old downloads"; }
+sab_set complete_dir /home/seed/Downloads/complete
+rm -rf /home/seed/docker/sabnzbd/Downloads/complete/Old.Show.S01E01 /home/seed/mine
+bash /opt/sbox-pack/scripts/migrations/0018-sabnzbd-folders.sh </dev/null >/tmp/mig18.out 2>&1 && grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig18.out || { cat /tmp/mig18.out; fail "migration 0018 re-run"; }
 python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient QBittorrent host=qbittorrent port=10767 username=seed password=@stdin tvCategory=tv-sonarr </root/pw >/tmp/qbtest.out 2>&1 ||
   { cat /tmp/qbtest.out; fail "Sonarr's test of qBittorrent with the guide's values"; }
 pkey=$(sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' /home/seed/docker/prowlarr/config.xml)
@@ -244,7 +261,7 @@ for want in "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:   
 done
 if grep -qF -e "${key}" -e "${skey}" -e "${pkey}" "${g}" || grep -qF -f /root/pw "${g}"; then fail "a key or the password is in the guide"; fi
 [ "$(grep -c 'step_by_step_guide.txt (kept up to date' /home/seed/install_log.txt)" = 1 ] || fail "the guide note should be written once"
-ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; guide 0600, no keys, noted once"
+ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; SABnzbd's folders under ~/Downloads (migration 0018 moves only defaults, notes old downloads); guide 0600, no keys, noted once"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }
