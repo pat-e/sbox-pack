@@ -33,4 +33,4 @@ log "prowlarr app: Prowlarr in ~/docker."
 sbox_docker_app_install prowlarr
 sbox_app_login prowlarr fresh
 sbox_note "prowlarr app done: https://$(sbox_web_host)/prowlarr/"
-sbox_note "Apps: Sonarr at http://sonarr:8989/sonarr; FlareSolverr (if installed) at http://flaresolverr:8191."
+sbox_note "Connecting Sonarr (Settings > Apps) and FlareSolverr: the exact values are in ~/step_by_step_guide.txt."

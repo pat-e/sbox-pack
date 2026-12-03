@@ -30,4 +30,4 @@ sbox_require_root "the flaresolverr app"
 log "flaresolverr app: FlareSolverr in ~/docker."
 sbox_docker_app_install flaresolverr
 sbox_note "flaresolverr app done."
-sbox_note "In Prowlarr: Settings > Indexers > add FlareSolverr with host http://flaresolverr:8191, and give it a tag used by the indexers that need it."
+sbox_note "In Prowlarr: Settings > Indexers > add FlareSolverr with host http://flaresolverr:8191/ and a tag; give that tag to the indexers that need it (details: ~/step_by_step_guide.txt)."

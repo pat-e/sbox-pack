@@ -469,4 +469,32 @@ set -e
 [[ "${boot_status}" -eq 2 ]] || fail "bootstrap --dry-run without root status ${boot_status}"
 ok "sbox commands"
 
+# ~/step_by_step_guide.txt: only the installed apps' steps, numbered in
+# order, with the values the compose files and seeds set; never a key.
+rm -rf "${SBOX_MARKERS}"
+mkdir -p "${SBOX_MARKERS}"
+guide() { sbox_guide_render alice /home/alice sbox.example.com; }
+out=$(guide)
+[[ "${out}" == *"Nothing to connect"* && "${out}" != *"Step 1."* ]] || fail "guide without apps: ${out}"
+touch "${SBOX_MARKERS}/sonarr" "${SBOX_MARKERS}/sabnzbd"
+out=$(guide)
+[[ "${out}" == *"Step 1. Sonarr: download clients"* && "${out}" == *"Step 2. Sonarr: root folder"* ]] || fail "guide steps for sonarr + sabnzbd: ${out}"
+[[ "${out}" == *"URL Base:         /sabnzbd"* && "${out}" == *"~/docker/sabnzbd/sabnzbd.ini"* ]] || fail "guide: SABnzbd values"
+[[ "${out}" != *qBittorrent* && "${out}" != *Prowlarr:* && "${out}" != *"Nothing to connect"* ]] || fail "guide lists apps that are not installed"
+for a in prowlarr flaresolverr qbittorrent rtorrent qui; do touch "${SBOX_MARKERS}/${a}"; done
+out=$(guide)
+for want in "Step 6. qui: connect qBittorrent" "Host:             http://flaresolverr:8191/" \
+  "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:    http://sonarr:8989/sonarr" \
+  "Port:             10767" "URL Path:         RPC2" "Username:         alice" "/home/alice/tv" \
+  "https://sbox.example.com/prowlarr/"; do
+  [[ "${out}" == *"${want}"* ]] || fail "guide misses: ${want}"
+done
+underlines=$(grep -c '^Step ' <<<"${out}")
+[[ "${underlines}" -eq 6 ]] || fail "guide has ${underlines} steps, not 6"
+# Every heading is underlined to its own length.
+awk '/^Step [0-9]+\. / { h = length($0); getline; if (length($0) != h || $0 !~ /^-+$/) bad = 1 } END { exit bad }' <<<"${out}" || fail "guide headings not underlined"
+! grep -Eq '[0-9a-f]{32}' <<<"${out}" || fail "the guide contains something like a key"
+rm -rf "${SBOX_MARKERS}"
+ok "step-by-step guide: only installed apps, numbered, exact values, no keys"
+
 printf 'registry tests passed\n'

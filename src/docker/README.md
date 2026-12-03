@@ -108,7 +108,7 @@ official image. FileZilla is the maintainer's exception (jlesage).
 |---|---|---|
 | sonarr | `lscr.io/linuxserver/sonarr` | 127.0.0.1:8989 → `/sonarr/`; root folder `~/tv` set at install (full path, as Sonarr sees the home at the same path); your own root folders stay |
 | prowlarr | `lscr.io/linuxserver/prowlarr` | 127.0.0.1:9696 → `/prowlarr/` |
-| sabnzbd | `lscr.io/linuxserver/sabnzbd` | 127.0.0.1:65080 → `/sabnzbd/` |
+| sabnzbd | `lscr.io/linuxserver/sabnzbd` | 127.0.0.1:65080 → `/sabnzbd/`; ready for Sonarr at install, through its API: `sabnzbd` on its `host_whitelist` (so Sonarr reaches it as `sabnzbd:8080`) and the category `tv` saved (a fresh SABnzbd keeps its default categories in memory only, and Sonarr's Test then says "Category does not exist"); nginx sends it no `X-Forwarded-For` (SABnzbd 5 refuses a public address there) |
 | qbittorrent | `lscr.io/linuxserver/qbittorrent` | 127.0.0.1:10767 → `/qbittorrent/`; 42181 tcp/udp public |
 | qui | `ghcr.io/autobrr/qui` | 127.0.0.1:10334 → `/qui/` |
 | syncthing | `lscr.io/linuxserver/syncthing` | 127.0.0.1:8384 → `/syncthing/`; 22000 tcp/udp public; initial settings: new folders start in `~/sync` (full path: `~` is `/config` in the container) and no "no password" warning (`insecureAdminAccess`). `~/docker/syncthing/adjusted.txt` marks them as set, so your own changes stay; delete it and run `sudo sbox update syncthing` to get them back (Syncthing must be running). A fresh Syncthing (new device ID, no folders or devices): stop it, delete `~/docker/syncthing`, run `sudo sbox update syncthing` |

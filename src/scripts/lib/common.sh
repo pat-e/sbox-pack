@@ -2239,6 +2239,37 @@ sbox_sonarr_rootfolder() {
   esac
 }
 
+# SABnzbd ready for Sonarr's download client (host sabnzbd, port 8080,
+# category tv), through SABnzbd's API (applogin.py sabnzbd-sonarr): "sabnzbd"
+# on its host_whitelist (it answers other containers only under a known name;
+# an address is always fine, and nginx sends 127.0.0.1:65080), and its
+# default categories saved (a fresh SABnzbd keeps them in memory only, and
+# Sonarr's Test then says "Category does not exist"). Run by the sabnzbd app
+# and migration 0015.
+sbox_sabnzbd_sonarr() {
+  local dir rc=0 wait=180 soft=0
+  [[ "${1:-}" == --if-running ]] && soft=1 wait=30
+  if sbox_dry_run; then
+    log "Would make SABnzbd ready for Sonarr (host name sabnzbd, category tv)."
+    return 0
+  fi
+  dir=$(sbox_docker_dir)
+  if _sbox_wait_url "http://127.0.0.1:65080/sabnzbd/api?mode=version" "${wait}" &&
+    _sbox_wait_file "${dir}/sabnzbd/sabnzbd.ini" 30 "api_key = "; then
+    _sbox_applogin sabnzbd-sonarr "http://127.0.0.1:65080/sabnzbd" "${dir}/sabnzbd/sabnzbd.ini" || rc=$?
+  else
+    rc=1
+  fi
+  case "${rc}" in
+    0) log "SABnzbd is ready for Sonarr: it answers to the name sabnzbd and has the category tv." ;;
+    3) log "SABnzbd was ready for Sonarr already (name sabnzbd, category tv)." ;;
+    *)
+      ((soft)) || die "could not make SABnzbd ready for Sonarr (is SABnzbd running? sudo sbox install sabnzbd --reinstall retries)."
+      sbox_note "SABnzbd: not made ready for Sonarr (SABnzbd not running). Until then Sonarr cannot reach it as sabnzbd:8080; in SABnzbd: Config > Special > host_whitelist, add sabnzbd, and check Config > Categories has tv."
+      ;;
+  esac
+}
+
 # sbox_app_login <app> [fresh]: the app's login as decided above: single
 # sign-on where it can (sbox_app_sso), else the master user and password.
 # fresh: right after the first start (FileBrowser then deletes its admin
@@ -3036,6 +3067,184 @@ sbox_finish() {
   sbox_fail2ban_refresh
   sbox_rtorrent_passwd_refresh
   sbox_dash_refresh
+  sbox_guide_write
+}
+
+# ---------------------------------------------------------------------------
+# ~/step_by_step_guide.txt (maintainer's wish 2026-12-03): how to connect the
+# installed apps to each other, with the exact values (container names,
+# ports, URL bases, where each API key is). Rewritten whole by every
+# sbox_finish (install, sbox install/remove, sbox update), so it always fits
+# the installed apps; ~/install_log.txt keeps the per-run notes. Like the
+# notes, it never contains a secret, only the command that prints one.
+# Values: docker/compose.d/<app>.yml (ports, *__URLBASE), docker/seed/
+# (SABnzbd url_base, rTorrent's directory), nginx/apps/.
+# ---------------------------------------------------------------------------
+SBOX_GUIDE_NAME="step_by_step_guide.txt"
+
+# The guide for the installed apps on stdout. $1 master user, $2 its home,
+# $3 the web host.
+sbox_guide_render() {
+  local user=$1 home=$2 host=$3 n=0 a
+  local -A has=()
+  for a in prowlarr flaresolverr sonarr qbittorrent rtorrent sabnzbd qui; do
+    if sbox_marker_installed "${a}"; then has[${a}]=1; fi
+  done
+  _step() {
+    local h
+    n=$((n + 1))
+    h="Step ${n}. $*"
+    printf '\n%s\n%s\n' "${h}" "${h//?/-}"
+  }
+  cat <<EOF
+sbox-pack: connecting your apps, step by step
+=============================================
+For the apps installed on ${host} (sbox-pack $(sbox_installed_tag)).
+sbox-pack writes this file anew after every sbox install, sbox remove and
+sbox update, so it always matches the installed apps. Keep your own notes in
+another file. Per-run notes (addresses, first logins): ~/install_log.txt
+
+Good to know
+- Inside Docker the apps reach each other by container name (sonarr,
+  prowlarr, qbittorrent, ...), not through https://${host}/.
+  Type the addresses below exactly as written.
+- Every app sees your files under the same path as you do (${home}/...),
+  so Sonarr needs no "Remote Path Mappings".
+- "Your login" means the user ${user} and its password (the web login).
+- API keys are secrets, so this file only gives the command that prints
+  one. Run it in an SSH session as ${user}.
+EOF
+  if [[ -n "${has[prowlarr]:-}" ]]; then
+    _step "Prowlarr: add your indexers"
+    cat <<EOF
+Open https://${host}/prowlarr/ > Indexers > Add Indexer.
+Search for the indexer, fill in what it asks for (your account details at
+that site), then Test and Save.
+EOF
+  fi
+  if [[ -n "${has[prowlarr]:-}" && -n "${has[flaresolverr]:-}" ]]; then
+    _step "Prowlarr: FlareSolverr (only for indexers behind Cloudflare)"
+    cat <<EOF
+In Prowlarr: Settings > Indexers > "+" under Indexer Proxies > FlareSolverr
+  Name:             FlareSolverr
+  Tags:             flaresolverr
+  Host:             http://flaresolverr:8191/
+  Request Timeout:  60 (the default)
+Test, Save. Prowlarr uses FlareSolverr only for indexers with the same tag:
+Indexers > click the indexer > Tags: flaresolverr > Save. Leave the tag off
+indexers that work without it (FlareSolverr makes searches slower).
+EOF
+  fi
+  if [[ -n "${has[prowlarr]:-}" && -n "${has[sonarr]:-}" ]]; then
+    _step "Prowlarr: hand the indexers to Sonarr"
+    cat <<EOF
+In Prowlarr: Settings > Apps > "+" under Applications > Sonarr
+  Name:             Sonarr
+  Sync Level:       Full Sync
+  Tags:             (empty: every indexer goes to Sonarr)
+  Prowlarr Server:  http://prowlarr:9696/prowlarr
+  Sonarr Server:    http://sonarr:8989/sonarr
+  API Key:          Sonarr's key. Print it with
+                      sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' ~/docker/sonarr/config.xml
+                    (or in Sonarr: Settings > General > Security > API Key)
+Test, Save, then "Sync App Indexers" at the top of the page. Sonarr's
+Settings > Indexers then lists them as "<name> (Prowlarr)". Change indexers
+in Prowlarr only: with Full Sync it overwrites changes made in Sonarr.
+EOF
+  fi
+  if [[ -n "${has[sonarr]:-}" && -n "${has[qbittorrent]:-}${has[rtorrent]:-}${has[sabnzbd]:-}" ]]; then
+    _step "Sonarr: download clients"
+    printf '%s\n' 'In Sonarr: Settings > Download Clients > "+" > pick the client, fill in,' \
+      'Test, Save. Fields not listed here keep their defaults.'
+    if [[ -n "${has[qbittorrent]:-}" ]]; then
+      cat <<EOF
+
+qBittorrent
+  Host:             qbittorrent
+  Port:             10767
+  Use SSL:          off
+  URL Base:         (empty)
+  Username:         ${user}
+  Password:         your password
+  Category:         tv-sonarr (the default)
+Downloads land in qBittorrent's save path, ${home}/torrents/qbittorrent.
+EOF
+    fi
+    if [[ -n "${has[rtorrent]:-}" ]]; then
+      cat <<EOF
+
+rTorrent
+  Host:             rtorrent
+  Port:             8000
+  Use SSL:          off
+  URL Path:         RPC2
+  Username:         ${user}
+  Password:         your password
+  Category:         tv-sonarr (the default; shown as a label in ruTorrent)
+Downloads land in ${home}/torrents/rtorrent.
+EOF
+    fi
+    if [[ -n "${has[sabnzbd]:-}" ]]; then
+      cat <<EOF
+
+SABnzbd (first finish SABnzbd's own wizard: your Usenet server)
+  Host:             sabnzbd
+  Port:             8080
+  Use SSL:          off
+  URL Base:         /sabnzbd
+  API Key:          SABnzbd's key. Print it with
+                      sed -n 's/^api_key = //p' ~/docker/sabnzbd/sabnzbd.ini
+                    (or in SABnzbd: Config > General > Security > API Key)
+  Category:         tv (the default; SABnzbd has a "tv" category)
+EOF
+    fi
+  fi
+  if [[ -n "${has[sonarr]:-}" ]]; then
+    _step "Sonarr: root folder (already done)"
+    cat <<EOF
+sbox-pack added ${home}/tv as Sonarr's root folder (Settings > Media
+Management > Root Folders). Add a series and pick it; Sonarr moves finished
+episodes there.
+EOF
+  fi
+  if [[ -n "${has[qui]:-}" && -n "${has[qbittorrent]:-}" ]]; then
+    _step "qui: connect qBittorrent"
+    cat <<EOF
+Open https://${host}/qui/ > add an instance
+  URL:              http://qbittorrent:10767
+  Username:         ${user}
+  Password:         your password
+EOF
+  fi
+  if ((n == 0)); then
+    printf '\n%s\n' "Nothing to connect: none of the installed apps needs another one."
+  fi
+  unset -f _step
+}
+
+# Writes the guide to the master's home, as the master user (like the notes:
+# a planted link cannot make root write elsewhere), 0600, in one move.
+sbox_guide_write() {
+  local user home f new=0
+  if [[ "$(id -u)" -ne 0 ]] || sbox_dry_run; then
+    return 0
+  fi
+  user=$(sbox_conf_get SBOX_MASTER 2>/dev/null) || return 0
+  sbox_username_valid "${user}" || return 0
+  home=$(getent passwd "${user}" | cut -d: -f6)
+  [[ -n "${home}" && -d "${home}" ]] || return 0
+  f="${home}/${SBOX_GUIDE_NAME}"
+  [[ -e "${f}" ]] || new=1
+  # $1 is expanded by that inner sh, not here.
+  # shellcheck disable=SC2016
+  if sbox_guide_render "${user}" "${home}" "$(sbox_web_host)" |
+    runuser -u "${user}" -- sh -c 'umask 077; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "${f}" 2>/dev/null; then
+    if ((new)); then
+      sbox_note "How to connect the apps to each other, with the exact values: ~/${SBOX_GUIDE_NAME} (kept up to date by sbox-pack)."
+    fi
+  else
+    warn "could not write ~/${SBOX_GUIDE_NAME}"
+  fi
 }
 
 # ---------------------------------------------------------------------------
