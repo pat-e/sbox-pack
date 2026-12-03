@@ -538,7 +538,12 @@ cmd_master_passwd() {
         usage_ftp passwd
         exit 0
         ;;
-      --password-stdin) export SBOX_PASSWORD_STDIN=1 ;;
+      # The new password comes from stdin; a SBOX_MASTER_PASSWORD_FILE
+      # (unattended installs) holds the current one, so it is ignored here.
+      --password-stdin)
+        export SBOX_PASSWORD_STDIN=1
+        unset SBOX_MASTER_PASSWORD_FILE
+        ;;
       --dry-run) export SBOX_DRY_RUN=1 ;;
       -*) usage_error "unknown option: ${arg}" ;;
       *)
