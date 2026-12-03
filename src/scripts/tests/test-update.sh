@@ -172,10 +172,15 @@ ok "second update: up to date, migration not repeated"
 # fails while /tmp/mig-fail exists.
 mig=/opt/sbox-pack/scripts/migrations/0098-retry-test.sh
 printf '%s\n' '#!/usr/bin/env bash' '[ ! -e /tmp/mig-fail ] || exit 1' 'echo ran >>/tmp/mig-ran' >"${mig}"
-{ cat /opt/sbox-pack/SHA256SUMS; printf '%s  %s\n' 0000 scripts/migrations/0098-retry-test.sh; } >/tmp/prev-sums
 migrun() { bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_run_migrations /tmp/prev-sums' >/tmp/mig.out 2>&1; }
+# First run = the update to a new release: the previous release did not
+# list 0098 yet, so it runs (and fails).
+cp /opt/sbox-pack/SHA256SUMS /tmp/prev-sums
 touch /tmp/mig-fail
 if migrun; then fail "a failing migration passed"; fi
+# Later runs = same-version updates: 0098 is in the "previous" list now
+# (that is what skipped the retry before), only its .failed marker runs it.
+printf '%s  %s\n' 0000 scripts/migrations/0098-retry-test.sh >>/tmp/prev-sums
 [ -f /var/lib/sbox-pack/migrations/0098-retry-test.sh.failed ] && [ ! -e /var/lib/sbox-pack/migrations/0098-retry-test.sh ] || fail "no .failed marker after a failed migration"
 grep -q 'it runs again then' /tmp/mig.out || { cat /tmp/mig.out; fail "no retry message"; }
 rm /tmp/mig-fail
