@@ -370,6 +370,17 @@ if grep -q 'sbox-container@[a-z]*-docker\|\*' /tmp/sd; then fail "sudoers names 
 if command -v visudo >/dev/null; then visudo -cf /tmp/sd >/dev/null || fail "the sudoers rule does not validate"; fi
 grep -q '^name = "sonarr"' /tmp/dc.toml || fail "dashboard config lacks the sonarr container"
 ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
+# BBR (base app, migration 0016). This privileged test container has its
+# own network namespace, so switching the value here leaves the host alone.
+sysctl -q -w net.ipv4.tcp_congestion_control=cubic
+bash /opt/sbox-pack/scripts/migrations/0016-tcp-bbr.sh </dev/null >/tmp/mig16.out 2>&1 || { tail -n 20 /tmp/mig16.out; fail "migration 0016"; }
+[ "$(sysctl -n net.ipv4.tcp_congestion_control)" = bbr ] || { cat /tmp/mig16.out; fail "migration 0016 did not switch to bbr"; }
+grep -qx 'net.ipv4.tcp_congestion_control = bbr' /etc/sysctl.d/60-sbox-tcp-bbr.conf || fail "no BBR sysctl file"
+grep -q 'TCP congestion control is now BBR (was cubic)' /home/seed/install_log.txt || fail "no BBR note"
+bash /opt/sbox-pack/scripts/migrations/0016-tcp-bbr.sh </dev/null >/tmp/mig16.out 2>&1 || { tail -n 20 /tmp/mig16.out; fail "migration 0016 (again)"; }
+grep -q 'TCP congestion control is bbr already' /tmp/mig16.out || { cat /tmp/mig16.out; fail "migration 0016 re-run"; }
+ok "BBR: migration 0016 installs the sysctl file and switches cubic to bbr with a note; a re-run says already"
+
 printf 'all steps done\n'
 INNER
 # IPv6 on inside (Docker turns it off in containers without an IPv6

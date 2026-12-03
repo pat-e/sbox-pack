@@ -13,6 +13,8 @@
 #     only fail there.
 #   - sbox-health.timer: every minute sbox-health writes
 #     /run/sbox-pack/health.json and keeps the health alerts in step.
+#   - TCP congestion control BBR instead of cubic:
+#     /etc/sysctl.d/60-sbox-tcp-bbr.conf (sysctl/ says why), set right away.
 #   - SSH: asks for the port and renders /etc/ssh/sshd_config.d/10-sbox.conf
 #     (Port, AllowUsers <master>, DenyGroups ftponly, PermitRootLogin no,
 #     X11Forwarding no) into /etc/sbox-pack/pending/. sbox_finish applies it
@@ -35,7 +37,7 @@ case "${1:-}" in
   "") ;;
   --dry-run) export SBOX_DRY_RUN=1 ;;
   -h | --help)
-    sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *) usage_error "unknown argument: $1" ;;
@@ -102,6 +104,9 @@ else
   log "smartctl finds no disks (a VM?). smartd is disabled, because it would only fail here."
   sbox_systemctl disable --now smartmontools.service
 fi
+
+# --- network --------------------------------------------------------------
+sbox_tcp_bbr
 
 # --- health timer ---------------------------------------------------------
 sbox_install_file "${SBOX_ROOT}/systemd/sbox-health.service" /etc/systemd/system/sbox-health.service 0644
