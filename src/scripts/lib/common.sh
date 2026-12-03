@@ -2273,32 +2273,41 @@ sbox_sonarr_rootfolder() {
 
 # SABnzbd ready as Sonarr's and Prowlarr's download client (host sabnzbd,
 # port 8080, categories sonarr and prowlarr), through SABnzbd's API
-# (applogin.py sabnzbd-arr): "sabnzbd" on its host_whitelist (it answers
+# (applogin.py sabnzbd-arr): its folders ~/Downloads/{incomplete,complete}
+# and the watched folder ~/Downloads/import, where only they are still the
+# image's defaults (under /config, which Sonarr cannot see), "sabnzbd" on its host_whitelist (it answers
 # other containers only under a known name; an address is always fine, and
 # nginx sends 127.0.0.1:65080), its default categories saved (a fresh SABnzbd
 # keeps them in memory only, and Sonarr's Test then says "Category does not
 # exist"), and the categories sonarr and prowlarr created when missing. Run
-# by the sabnzbd app and migrations 0015 and 0017.
+# by the sabnzbd app and migrations 0015, 0017 and 0018.
 sbox_sabnzbd_arr() {
-  local dir rc=0 wait=180 soft=0
+  local dir home sub rc=0 wait=180 soft=0
   [[ "${1:-}" == --if-running ]] && soft=1 wait=30
   if sbox_dry_run; then
-    log "Would make SABnzbd ready for Sonarr and Prowlarr (host name sabnzbd, categories sonarr and prowlarr)."
+    log "Would make SABnzbd ready for Sonarr and Prowlarr (folders under ~/Downloads, host name sabnzbd, categories sonarr and prowlarr)."
     return 0
   fi
   dir=$(sbox_docker_dir)
+  home=$(sbox_master_home)
+  # The master's folders (SABnzbd would create them as well, but these
+  # get the master's mode like the rest of ~/Downloads).
+  sbox_master_dir "${home}/Downloads"
+  for sub in incomplete complete import; do
+    sbox_master_dir "${home}/Downloads/${sub}"
+  done
   if _sbox_wait_url "http://127.0.0.1:65080/sabnzbd/api?mode=version" "${wait}" &&
     _sbox_wait_file "${dir}/sabnzbd/sabnzbd.ini" 30 "api_key = "; then
-    _sbox_applogin sabnzbd-arr "http://127.0.0.1:65080/sabnzbd" "${dir}/sabnzbd/sabnzbd.ini" || rc=$?
+    _sbox_applogin sabnzbd-arr "http://127.0.0.1:65080/sabnzbd" "${dir}/sabnzbd/sabnzbd.ini" "${home}" || rc=$?
   else
     rc=1
   fi
   case "${rc}" in
-    0) sbox_note "SABnzbd is ready for Sonarr and Prowlarr: it answers to the name sabnzbd and has the categories sonarr and prowlarr." ;;
-    3) log "SABnzbd was ready for Sonarr and Prowlarr already (name sabnzbd, categories sonarr and prowlarr)." ;;
+    0) sbox_note "SABnzbd is ready for Sonarr and Prowlarr: folders ~/Downloads/incomplete and ~/Downloads/complete (Sonarr sees them at the same path), watched folder ~/Downloads/import (where it had its defaults), the name sabnzbd and the categories sonarr and prowlarr." ;;
+    3) log "SABnzbd was ready for Sonarr and Prowlarr already (folders, name sabnzbd, categories sonarr and prowlarr)." ;;
     *)
       ((soft)) || die "could not make SABnzbd ready for Sonarr and Prowlarr (is SABnzbd running? sudo sbox install sabnzbd --reinstall retries)."
-      sbox_note "SABnzbd: not made ready for Sonarr and Prowlarr (SABnzbd not running); sudo sbox update does it while SABnzbd runs. By hand: Config > Special > host_whitelist, add sabnzbd; Config > Categories, add sonarr and prowlarr."
+      sbox_note "SABnzbd: not made ready for Sonarr and Prowlarr (SABnzbd not running); sudo sbox update does it while SABnzbd runs. By hand: Config > Folders, ${home}/Downloads/incomplete, ${home}/Downloads/complete and ${home}/Downloads/import; Config > Special > host_whitelist, add sabnzbd; Config > Categories, add sonarr and prowlarr."
       ;;
   esac
 }
