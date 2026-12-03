@@ -142,7 +142,7 @@ follows later releases.
 
 `https://<your host>/panel/` (your web login) has four pages:
 
-- **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services, Docker apps included, with their buttons; system (with fastfetch's summary when the cli-tools app is installed, plus the server's public IPv6 address when it has one), disks and RAM; network traffic (live, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
+- **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services, Docker apps included, with their buttons; system (with fastfetch's summary when the cli-tools app is installed, plus the server's public IPv6 address when it has one), disks and RAM; network traffic (live in KiB/s and MiB/s as in Swizzin, so a gigabit line tops out near 112 MiB/s, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
 - **Containers**: every container with its state, status and image, and buttons to start, stop or restart an installed app (`docker compose start|stop|restart <app>`; a newly pulled image is only put in place by `sudo sbox update`, which saves the app first).
 - **Health**: alerts (acknowledge them there), failed units, RAID and SMART, certificates and timers, fail2ban bans and WireGuard peers. Blocks with nothing to show, such as RAID and SMART on a VM, are left out.
 - **Alerts**: the current alerts and the **history**, i.e. every alert whose cause is gone, with when it opened, when it was resolved, how long it lasted and how often it was seen.
