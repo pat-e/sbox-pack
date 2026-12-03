@@ -2124,6 +2124,36 @@ sbox_docker_ipv6_decide() {
 # (docker/90-sbox-ipv6-ra.conf explains). accept_ra 0 (static, or a network
 # manager that handles them itself) and 2 need nothing. An installed file is
 # kept up to date (the uplink may have been renamed).
+# TCP congestion control BBR (base app, migration 0016; maintainer's decision
+# 2026-12-03): sysctl/60-sbox-tcp-bbr.conf says why. The file is installed
+# always; the running value is set through systemd-sysctl with that one key,
+# so a later file of the user's (99-*.conf, /etc/sysctl.conf) still wins.
+# Without systemd (a container) sysctl -w is tried, which may be read-only.
+SBOX_BBR_CONF=/etc/sysctl.d/60-sbox-tcp-bbr.conf
+
+sbox_tcp_bbr() {
+  local key=net.ipv4.tcp_congestion_control cur was
+  sbox_install_file "$(sbox_root)/sysctl/60-sbox-tcp-bbr.conf" "${SBOX_BBR_CONF}" 0644
+  sbox_dry_run && return 0
+  cur=$(sysctl -n "${key}" 2>/dev/null) || cur=""
+  if [[ "${cur}" == bbr ]]; then
+    log "TCP congestion control is bbr already."
+    return 0
+  fi
+  was=${cur:-?}
+  if [[ -x /usr/lib/systemd/systemd-sysctl ]] && sbox_systemd_running; then
+    /usr/lib/systemd/systemd-sysctl --prefix="${key}" 2>/dev/null || true
+  else
+    sysctl -q -w "${key}=bbr" 2>/dev/null || true
+  fi
+  cur=$(sysctl -n "${key}" 2>/dev/null) || cur="?"
+  if [[ "${cur}" == bbr ]]; then
+    sbox_note "TCP congestion control is now BBR (was ${was}): this server sends faster over the internet (downloads from it, seeding). Docker apps take it at their next start (a reboot, or in ~/docker: docker compose restart)."
+  else
+    log "TCP congestion control stays ${cur}: ${SBOX_BBR_CONF} asks for bbr, but a later file of yours wins, or this system cannot change it (a container, a kernel without BBR)."
+  fi
+}
+
 SBOX_IPV6_RA_CONF=/etc/sysctl.d/90-sbox-ipv6-ra.conf
 sbox_ipv6_keep_ra() {
   local dev cur

@@ -66,6 +66,8 @@ There is also a non-interactive mode (answers file / environment variables), mai
 
 The `base` app also sets up RAID and SMART monitoring (when the machine has md arrays or SMART disks) and a health check every minute. Problems show up as alerts in the dashboard; nothing is mailed.
 
+It also switches TCP to **BBR** (`/etc/sysctl.d/60-sbox-tcp-bbr.conf`) instead of Debian's cubic. A single connection from the server then reaches far more of the line rate over the internet: on a gigabit VM the speed test's download went from about 500 to about 880 Mbit/s. That helps everything the server sends: the speed test, FileBrowser and nginx downloads, seeding. Docker apps take it when their container starts. A file of your own that sorts later (for example `/etc/sysctl.d/99-local.conf` with `net.ipv4.tcp_congestion_control = cubic`) overrides it.
+
 ## Apps
 
 | App | What | Runs as |
