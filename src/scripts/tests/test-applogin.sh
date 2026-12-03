@@ -179,7 +179,7 @@ item.update(name=impl, **extra)
 # ARR_SAVE=1: save it (as the user would after the test) instead of testing.
 code, body = call("POST", f"/{kind}?forceSave=true", item) if os.environ.get("ARR_SAVE") == "1" else call("POST", f"/{kind}/test", item)
 print(code, body[:400])
-sys.exit(0 if code in (200, 204) else 1)
+sys.exit(0 if code in (200, 201, 204) else 1)
 PY
 sbox install sabnzbd >/tmp/sab.out 2>&1 || { tail -n 30 /tmp/sab.out; fail "sbox install sabnzbd"; }
 skey=$(sed -n 's/^api_key = //p' /home/seed/docker/sabnzbd/sabnzbd.ini)
