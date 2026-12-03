@@ -2570,7 +2570,9 @@ sbox_commit_tree() {
 
 # Run each migration of this tree that the previous release did not have
 # (its SHA256SUMS does not list it), once. Markers keep a rerun after an
-# interruption from running one twice.
+# interruption from running one twice. A failed one leaves <name>.failed:
+# the next `sbox update` is a same-version run whose "previous" SHA256SUMS
+# already lists it, and the marker makes that run try it again.
 sbox_run_migrations() {
   local prev_sums=$1 f name dir="${SBOX_STATE}/migrations"
   shopt -s nullglob
@@ -2579,16 +2581,21 @@ sbox_run_migrations() {
   for f in "${all[@]+"${all[@]}"}"; do
     name=$(basename "${f}")
     [[ -f "${dir}/${name}" ]] && continue
-    if [[ -f "${prev_sums}" ]] && awk -v p="scripts/migrations/${name}" '$2 == p { found = 1 } END { exit !found }' "${prev_sums}"; then
+    if [[ ! -f "${dir}/${name}.failed" && -f "${prev_sums}" ]] &&
+      awk -v p="scripts/migrations/${name}" '$2 == p { found = 1 } END { exit !found }' "${prev_sums}"; then
       continue
     fi
     log "Migration ${name}."
     if sbox_dry_run; then
       continue
     fi
-    bash "${f}" || die "migration ${name} failed. Fix the cause and run sudo sbox update again; finished migrations are not repeated."
     install -d -m 0755 "${dir}"
+    if ! bash "${f}"; then
+      printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}.failed"
+      die "migration ${name} failed. Fix the cause and run sudo sbox update again; it runs again then, finished migrations do not."
+    fi
     printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}"
+    rm -f -- "${dir}/${name}.failed"
   done
 }
 
