@@ -38,4 +38,4 @@ sbox_docker_app_install sonarr \
 sbox_app_login sonarr fresh
 sbox_sonarr_rootfolder
 sbox_note "sonarr app done: https://$(sbox_web_host)/sonarr/"
-sbox_note "Download clients: SABnzbd at sabnzbd:8080, qBittorrent at qbittorrent:10767 (login: the master user and password); indexers come from Prowlarr (prowlarr:9696)."
+sbox_note "Download clients and indexers (from Prowlarr): the exact values are in ~/step_by_step_guide.txt."

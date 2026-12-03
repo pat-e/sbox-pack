@@ -83,6 +83,8 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 | `rtorrent` | rTorrent + ruTorrent ([crazymax/rtorrent-rutorrent](https://github.com/crazy-max/docker-rtorrent-rutorrent)); peers on 61963/tcp | Docker |
 | `jellyfin` | Media server (optional, off by default) | Docker |
 
+**Connecting the apps to each other** (Prowlarr → Sonarr, FlareSolverr, Sonarr's download clients, qui → qBittorrent): `~/step_by_step_guide.txt` in the master user's home lists the steps for the installed apps with the exact values (container names, ports, URL bases, and the command that prints each API key). sbox-pack rewrites it after every `sbox install`, `sbox remove` and `sbox update`.
+
 - **Docker apps** live in one `~/docker/docker-compose.yml`, one profile per app. Installing or removing an app switches its profile in `~/docker/.env`.
 - Web UIs listen on `127.0.0.1` only and are reached through nginx with HTTPS.
 - The first Docker app pulls in **docker-ce** from download.docker.com and puts the master user in group `docker` (Docker's post-install setup: `docker` without sudo). That group is root-equivalent; see [src/docker/README.md](../src/docker/README.md).

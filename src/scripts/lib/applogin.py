@@ -34,11 +34,15 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       Sonarr: PATH as a root folder through
                                       its API, unless it has it already
                                       (exit 3); other root folders stay
+  sabnzbd-sonarr BASE INI             SABnzbd ready for Sonarr through its API
+                                      (key from sabnzbd.ini): "sabnzbd" on its
+                                      host_whitelist, category tv saved;
+                                      exit 3 when both were so already
   jellyfin-wizard BASE USER           Jellyfin's first-start wizard with USER
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
-jellyfin-wizard, --check).
+sabnzbd-sonarr, jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
@@ -52,6 +56,7 @@ import secrets
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -339,6 +344,58 @@ def arr_rootfolder(base: str, config_xml: Path, ver: str, path: str) -> int:
     return 0
 
 
+def sabnzbd_sonarr(base: str, ini: Path) -> int:
+    """Readies SABnzbd for Sonarr's download client (host sabnzbd, port 8080,
+    category tv); 3 if it was ready already. Two things:
+    - SABnzbd refuses a request whose Host is a name not on its
+      host_whitelist (against DNS rebinding; an address is always fine), so
+      "sabnzbd" goes on the list next to the names already there;
+    - a fresh SABnzbd holds its default categories (movies, tv, ...) only in
+      memory until something lists them (mode=get_cats), and its get_config,
+      which Sonarr's "Test" reads, shows none before: Sonarr then says
+      "Category does not exist". get_cats saves them; "tv" is created if the
+      user deleted it."""
+    found = re.search(r"^api_key\s*=\s*([0-9A-Za-z]{16,64})\s*$", ini.read_text(encoding="utf-8"), re.M)
+    if not found:
+        raise SystemExit(f"applogin: no API key in {ini}")
+
+    def call(mode: str, **params: str) -> Any:
+        query = urllib.parse.urlencode({"mode": mode, **params, "output": "json", "apikey": found.group(1)})
+        try:
+            code, data = http("GET", f"{base}/api?{query}")
+        except ValueError:  # "API Key Incorrect" and other plain-text refusals
+            code, data = 0, None
+        if code != 200 or not isinstance(data, dict):
+            raise SystemExit(f"applogin: SABnzbd {mode} answered {code}")
+        return data
+
+    def whitelist(mode: str, **params: str) -> list[str]:
+        names = call(mode, section="misc", keyword="host_whitelist", **params).get("config", {}).get("misc", {})
+        names = names.get("host_whitelist") if isinstance(names, dict) else None
+        if not isinstance(names, list):
+            raise SystemExit(f"applogin: SABnzbd {mode} host_whitelist: no list")
+        return [str(n).strip().lower() for n in names if str(n).strip()]
+
+    def saved_categories() -> list[str]:
+        cats = call("get_config", section="categories").get("config", {}).get("categories")
+        return [str(c.get("name")) for c in cats if isinstance(c, dict)] if isinstance(cats, list) else []
+
+    ready = True
+    names = whitelist("get_config")
+    if "sabnzbd" not in names:
+        ready = False
+        if "sabnzbd" not in whitelist("set_config", value=",".join([*names, "sabnzbd"])):
+            raise SystemExit("applogin: SABnzbd did not keep sabnzbd on its host_whitelist")
+    if "tv" not in saved_categories():
+        ready = False
+        listed = call("get_cats").get("categories")
+        if not isinstance(listed, list) or "tv" not in listed:
+            call("set_config", section="categories", keyword="tv", name="tv")
+        if "tv" not in saved_categories():
+            raise SystemExit("applogin: SABnzbd has no category tv")
+    return 3 if ready else 0
+
+
 def jellyfin_wizard(base: str, user: str, password: str) -> int:
     code, info = http("GET", f"{base}/System/Info/Public")
     if code != 200 or not isinstance(info, dict):
@@ -401,6 +458,8 @@ def main(argv: list[str]) -> int:
         arr_api(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "arr-rootfolder" and len(args) == 4 and args[3].startswith("/"):
         return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
+    elif cmd == "sabnzbd-sonarr" and len(args) == 2:
+        return sabnzbd_sonarr(args[0], Path(args[1]))
     elif cmd == "jellyfin-wizard" and len(args) == 2:
         return jellyfin_wizard(args[0], args[1], secret_from_stdin())
     else:

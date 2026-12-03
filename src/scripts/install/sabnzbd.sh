@@ -8,6 +8,8 @@
 #     first start; ~/Downloads/{incomplete,complete}
 #   - the container, on 127.0.0.1:65080, with the master's home at the same path
 #   - nginx: /sabnzbd (basic auth)
+#   - ready for Sonarr (sbox_sabnzbd_sonarr): "sabnzbd" on its host_whitelist,
+#     so Sonarr reaches it as sabnzbd:8080, and its category tv saved
 #
 # Usage: sabnzbd.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -40,5 +42,6 @@ sbox_master_dir "${home}/Downloads/incomplete"
 sbox_master_dir "${home}/Downloads/complete"
 sbox_master_seed "${SBOX_ROOT}/docker/seed/sabnzbd/sabnzbd.ini" "${dir}/sabnzbd/sabnzbd.ini"
 sbox_docker_app_install sabnzbd
+sbox_sabnzbd_sonarr
 sbox_note "sabnzbd app done: https://$(sbox_web_host)/sabnzbd/"
 sbox_note "The wizard asks for your Usenet server. Folders: ~/Downloads/incomplete (temporary) and ~/Downloads/complete, as full paths under the home directory."

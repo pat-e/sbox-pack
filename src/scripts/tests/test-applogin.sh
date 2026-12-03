@@ -148,6 +148,93 @@ bash /opt/sbox-pack/scripts/migrations/0012-sonarr-root-folder.sh </dev/null >/t
 docker start sonarr >/dev/null && wait_apps
 ok "Sonarr: root folder ~/tv set by the install; migration 0012 adds it next to the user's own, says already on a re-run, skips a stopped Sonarr"
 
+# ~/step_by_step_guide.txt's values, tested by the apps themselves: Sonarr's
+# own "Test" for SABnzbd and qBittorrent, Prowlarr's for Sonarr, each with
+# exactly what the guide says. SABnzbd answers sabnzbd:8080 only with that
+# name on its host_whitelist, and Sonarr sees its category tv only once it is
+# saved (the sabnzbd install; migration 0015 for older servers, keeping the
+# names already there and bringing back a deleted tv).
+cat >/tmp/arrtest.py <<'PY'
+import json, sys, urllib.error, urllib.request
+base, key, kind, impl = sys.argv[1:5]
+values = dict(a.split("=", 1) for a in sys.argv[5:])
+values = {k: (sys.stdin.readline().strip() if v == "@stdin" else v) for k, v in values.items()}
+def call(method, path, body=None):
+    req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"X-Api-Key": key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+item = next(s for s in json.loads(call("GET", f"/{kind}/schema")[1]) if s["implementation"] == impl)
+extra = {k: values.pop(k) for k in ("syncLevel",) if k in values}
+missing = set(values) - {f["name"] for f in item["fields"]}
+if missing:
+    sys.exit(f"{impl}: no fields {sorted(missing)}")
+for f in item["fields"]:
+    if f["name"] in values:
+        f["value"] = int(values[f["name"]]) if f["name"] == "port" else values[f["name"]]
+item.update(name=impl, **extra)
+code, body = call("POST", f"/{kind}/test", item)
+print(code, body[:400])
+sys.exit(0 if code in (200, 204) else 1)
+PY
+sbox install sabnzbd >/tmp/sab.out 2>&1 || { tail -n 30 /tmp/sab.out; fail "sbox install sabnzbd"; }
+skey=$(sed -n 's/^api_key = //p' /home/seed/docker/sabnzbd/sabnzbd.ini)
+sab_test() { python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient Sabnzbd host=sabnzbd port=8080 urlBase=/sabnzbd apiKey="${skey}" tvCategory=tv; }
+sab_cats() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=get_cats&output=json&apikey=${skey}"; }
+sab_debug() {
+  cat /tmp/sabtest.out; sab_cats; echo
+  docker exec sonarr curl -s "http://sabnzbd:8080/sabnzbd/api?mode=get_config&output=json&apikey=${skey}" | python3 -c 'import json, sys; c = json.load(sys.stdin).get("config", {}); print("misc.complete_dir:", c.get("misc", {}).get("complete_dir"), "| categories:", [x.get("name") for x in c.get("categories", [])])' || true
+  docker exec sonarr curl -s "http://sabnzbd:8080/sabnzbd/api?mode=version&output=json" || true; echo
+  docker logs sonarr 2>&1 | grep -i -B2 -A6 'sabnzbd' | tail -40 | cut -c1-300
+}
+sab_test >/tmp/sabtest.out 2>&1 || { sab_debug; fail "Sonarr's test of SABnzbd with the guide's values"; }
+# Behind nginx: SABnzbd 5 (verify_xff_header) refuses a page whose
+# X-Forwarded-For holds a public address; nginx must not pass one on, not
+# even one the browser sent. 8.8.8.8: a public address (SABnzbd counts the
+# documentation ranges 192.0.2.0/24 etc. as private). A server entry gets
+# SABnzbd past its first-start wizard, which it never refuses.
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=set_config&section=servers&keyword=dummy&host=news.example.com&port=563&enable=0&output=json&apikey=${skey}" >/dev/null
+got=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 8.8.8.8' http://127.0.0.1:65080/sabnzbd/)
+[ "${got}" = 403 ] || fail "SABnzbd took a public X-Forwarded-For (${got}): this check no longer tests anything"
+if pgrep -x nginx >/dev/null; then nginx -s reload; else nginx; fi
+( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "${pw}" >/root/netrc )
+sleep 1
+got=$(curl -sk --netrc-file /root/netrc -o /tmp/sabpage -w '%{http_code}' -H 'X-Forwarded-For: 8.8.8.8' https://127.0.0.1/sabnzbd/)
+[ "${got}" = 200 ] && ! grep -q 'access denied' /tmp/sabpage || { head -c 300 /tmp/sabpage; fail "SABnzbd through nginx: ${got}"; }
+got=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/sabnzbd/)
+[ "${got}" = 401 ] || fail "SABnzbd through nginx without the web login: ${got}"
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=servers&keyword=dummy&output=json&apikey=${skey}" >/dev/null
+wl() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=get_config&section=misc&keyword=host_whitelist&output=json&apikey=${skey}" | python3 -c 'import json, sys; print(",".join(json.load(sys.stdin)["config"]["misc"]["host_whitelist"]))'; }
+own=$(wl | tr ',' '\n' | grep -vx sabnzbd | paste -sd, -)
+[ -n "${own}" ] || fail "SABnzbd's own names left its host_whitelist: $(wl)"
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=set_config&section=misc&keyword=host_whitelist&value=${own},mine&output=json&apikey=${skey}" >/dev/null
+if sab_test >/tmp/sabtest.out 2>&1; then fail "Sonarr reached SABnzbd without sabnzbd on its host_whitelist"; fi
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=tv&output=json&apikey=${skey}" >/dev/null
+sab_cats | grep -q '"tv"' && fail "could not delete the category tv for the test"
+bash /opt/sbox-pack/scripts/migrations/0015-sabnzbd-access.sh </dev/null >/tmp/mig15.out 2>&1 || { tail -n 20 /tmp/mig15.out; fail "migration 0015"; }
+[ "$(wl)" = "${own},mine,sabnzbd" ] || fail "host_whitelist after migration 0015: $(wl)"
+sab_cats | grep -q '"tv"' || fail "migration 0015 did not bring back the category tv"
+sab_test >/tmp/sabtest.out 2>&1 || { sab_debug; fail "Sonarr's test of SABnzbd after migration 0015"; }
+bash /opt/sbox-pack/scripts/migrations/0015-sabnzbd-access.sh </dev/null >/tmp/mig15.out 2>&1 || { tail -n 20 /tmp/mig15.out; fail "migration 0015 (again)"; }
+grep -q 'SABnzbd was ready for Sonarr already' /tmp/mig15.out || { cat /tmp/mig15.out; fail "migration 0015 re-run"; }
+python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient QBittorrent host=qbittorrent port=10767 username=seed password=@stdin tvCategory=tv-sonarr </root/pw >/tmp/qbtest.out 2>&1 ||
+  { cat /tmp/qbtest.out; fail "Sonarr's test of qBittorrent with the guide's values"; }
+pkey=$(sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' /home/seed/docker/prowlarr/config.xml)
+python3 /tmp/arrtest.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" applications Sonarr syncLevel=fullSync prowlarrUrl=http://prowlarr:9696/prowlarr baseUrl=http://sonarr:8989/sonarr apiKey="${key}" >/tmp/pwtest.out 2>&1 ||
+  { cat /tmp/pwtest.out; fail "Prowlarr's test of Sonarr with the guide's values"; }
+g=/home/seed/step_by_step_guide.txt
+[ "$(stat -c '%U %a' "${g}")" = "seed 600" ] || fail "guide: $(stat -c '%U %a' "${g}")"
+for want in "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:    http://sonarr:8989/sonarr" \
+  "URL Base:         /sabnzbd" "Port:             10767" "Username:         seed"; do
+  grep -qF "${want}" "${g}" || { cat "${g}"; fail "guide misses: ${want}"; }
+done
+if grep -qF -e "${key}" -e "${skey}" -e "${pkey}" "${g}" || grep -qF -f /root/pw "${g}"; then fail "a key or the password is in the guide"; fi
+[ "$(grep -c 'step_by_step_guide.txt (kept up to date' /home/seed/install_log.txt)" = 1 ] || fail "the guide note should be written once"
+ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category tv; after the install and after migration 0015, which keeps the other names and restores tv) and qBittorrent, Prowlarr tests Sonarr; guide 0600, no keys, noted once"
+
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }
 # The user changes Syncthing's first-setup settings: sbox logins keeps them.
