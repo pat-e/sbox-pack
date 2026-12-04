@@ -35,6 +35,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -248,9 +249,28 @@ def sync(data: dict[str, Any], source: str, conditions: list[Mapping[str, Any]])
     return raised, cleared
 
 
-def mdadm_alert(event: str, md_device: str, member: str | None) -> tuple[str, str, str]:
+def md_active(md_device: str, mdstat: str) -> bool:
+    """Whether /proc/mdstat lists the array as active. md_device is mdadm's
+    name for it: /dev/md3, /dev/md/md3, or a /dev/md/<name> link to ../md127."""
+    names = {os.path.basename(md_device)}
+    try:
+        names.add(os.path.basename(os.path.realpath(md_device)))
+    except OSError:
+        pass
+    return any(re.match(rf"{re.escape(n)} : active\b", line) for n in names for line in mdstat.splitlines())
+
+
+def mdadm_alert(event: str, md_device: str, member: str | None, mdstat: str = "") -> tuple[str, str, str]:
     severity = MDADM_SEVERITY.get(event, "info" if event.startswith("Rebuild") else "warning")
     message = f"mdadm: {event} on {md_device}" + (f" (member {member})" if member else "")
+    # mdadm's monitor names the arrays of mdadm.conf's ARRAY lines /dev/md/mdN
+    # when it starts. Where udev made no such link (0.90 metadata, or arrays
+    # without a name), it reports DeviceDisappeared for /dev/md/mdN and then
+    # NewArray for /dev/mdN at every boot (seen on a rented Debian 13 server).
+    # An array that /proc/mdstat still lists as active has not disappeared.
+    if event == "DeviceDisappeared" and md_active(md_device, mdstat):
+        severity = "info"
+        message += " (still active in /proc/mdstat: mdadm lost its name at start, nothing is missing)"
     # One id per event and array, so a repeated DegradedArray bumps the count.
     return f"mdadm:{event}:{md_device}", severity, message
 
@@ -320,7 +340,11 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
             sync(data, args[1], conditions)
         return 0
     if len(args) in (2, 3) and args[0] not in ("list", "history", "ack", "sync", "purge"):
-        alert_id, severity, message = mdadm_alert(args[0], args[1], args[2] if len(args) == 3 else None)
+        try:
+            mdstat = (Path(env.get("SBOX_PROC", "/proc")) / "mdstat").read_text()
+        except OSError:
+            mdstat = ""
+        alert_id, severity, message = mdadm_alert(args[0], args[1], args[2] if len(args) == 3 else None, mdstat)
         with locked_store(store) as data:
             raise_alert(data, alert_id, "mdadm", severity, message)
         print(f"sbox-alert: {severity}: {message}", file=sys.stderr)
