@@ -2384,6 +2384,12 @@ sbox_app_login() {
       sbox_compose stop qbittorrent
       printf '%s\n' "${pw}" | _sbox_applogin qbittorrent-conf "${conf}" "${user}"
       _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent"
+      # A new qBittorrent (install/qbittorrent.sh sets SBOX_QBT_NEW=1):
+      # Saltbox's seeding settings, queueing off (applogin.py QBT_SEEDING).
+      if [[ "${SBOX_QBT_NEW:-0}" == 1 ]]; then
+        _sbox_applogin qbittorrent-seeding "${conf}"
+        sbox_note "qBittorrent: seeding settings set (Torrent Queueing off, no limit on connections and upload slots, files preallocated). Change them in qBittorrent as you like; sbox-pack sets them only on a new install."
+      fi
       sbox_compose start qbittorrent
       pw=""
       sbox_note "qBittorrent login for other apps (qui, Sonarr): ${user} with the master password."

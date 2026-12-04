@@ -69,6 +69,30 @@ class QbittorrentSavePathTest(unittest.TestCase):
         self.assertIn(f"Downloads\\SavePath={self.HOME}", out)
 
 
+class QbittorrentSeedingTest(unittest.TestCase):
+    def test_settings_replace_qbittorrents_defaults(self) -> None:
+        conf = ("[BitTorrent]\nSession\\Port=6881\nSession\\QueueingSystemEnabled=true\n"
+                "Session\\MaxConnections=500\n\n[Network]\nCookies=@Invalid()\n\n[WebUI]\nPort=10767\n")
+        out = applogin.qbittorrent_seeding(conf)
+        self.assertIn("Session\\QueueingSystemEnabled=false\n", out)
+        self.assertIn("Session\\MaxConnections=-1\n", out)
+        self.assertIn("Session\\Preallocation=true\n", out)
+        self.assertNotIn("=true\nSession\\QueueingSystemEnabled=true", out)
+        self.assertEqual(out.count("QueueingSystemEnabled"), 1)
+        self.assertEqual(out.count("MaxConnections="), 1)
+        for kept in ("Session\\Port=6881", "Cookies=@Invalid()", "[WebUI]\nPort=10767"):
+            self.assertIn(kept, out)
+        self.assertIn("[Network]\nPortForwardingEnabled=false\n", out)
+        self.assertEqual(applogin.qbittorrent_seeding(out), out)  # idempotent
+
+    def test_sections_created(self) -> None:
+        out = applogin.qbittorrent_seeding("[Preferences]\nX=1\n")
+        self.assertIn("\n[BitTorrent]\nSession\\QueueingSystemEnabled=false\n", out)
+        self.assertTrue(out.endswith("[Network]\nPortForwardingEnabled=false\n"))
+        # Saltbox's uTP switch-off is not taken over.
+        self.assertNotIn("BTProtocol", out)
+
+
 class OtherAppsTest(unittest.TestCase):
     def test_syncthing_gui_user(self) -> None:
         xml = '<configuration version="51"><gui enabled="true"><address>0.0.0.0:8384</address>' \
