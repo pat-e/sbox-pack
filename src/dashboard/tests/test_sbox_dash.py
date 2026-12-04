@@ -84,6 +84,12 @@ class FormulaTest(unittest.TestCase):
         route = (SAMPLE / "proc" / "net" / "route").read_text()
         self.assertEqual(dash.default_interface(route), "eth0")
         self.assertIsNone(dash.default_interface(route.splitlines()[0] + "\n"))
+        # A port without DHCP: dhcpcd's fallback default route comes first in
+        # the table but has the higher metric, so it is not the one in use.
+        two = (route.splitlines()[0] + "\n"
+               "eth1\t00000000\t00000000\t0001\t0\t0\t1001005\t00000000\t0\t0\t0\n"
+               "eth0\t00000000\t010200C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n")
+        self.assertEqual(dash.default_interface(two), "eth0")
         self.assertEqual(dash.ncpu_from_stat((SAMPLE / "proc" / "stat").read_text()), 4)
 
 

@@ -2081,6 +2081,31 @@ sbox_docker_gateway() {
 # `sudo sbox update` (update-docker.sh: sbox_docker_network_sync).
 # ---------------------------------------------------------------------------
 
+# The IPv4 address and the interface this server reaches the internet with:
+# those of the default route Linux actually uses (lowest metric). With several
+# network cards the first "scope global" address, or the first default route,
+# can belong to a port without DHCP: dhcpcd gives such a port a 169.254.x.x
+# stand-in and a default route with a metric near 1000000, which is never used.
+# `ip route get` only looks the route up; nothing is sent to 1.1.1.1.
+sbox_primary_ipv4() {
+  local ip
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null |
+    awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }') || true
+  if [[ ! "${ip}" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+    ip=$(ip -4 -o addr show scope global 2>/dev/null |
+      awk '{ split($4, a, "/"); if (a[1] !~ /^169\.254\./) { print a[1]; exit } }') || true
+  fi
+  printf '%s\n' "${ip}"
+}
+
+# The interface of the IPv4 default route with the lowest metric
+# (/proc/net/route, or the file given: field 2 destination, field 7 metric);
+# empty without one.
+sbox_default_iface() {
+  awk 'NR > 1 && $2 == "00000000" && (dev == "" || $7 + 0 < best) { dev = $1; best = $7 + 0 }
+       END { if (dev != "") print dev }' "${1:-/proc/net/route}" 2>/dev/null || true
+}
+
 # The interface of the IPv6 default route, when it has a public (global
 # unicast, 2000::/3) address that is usable: not tentative, not deprecated.
 sbox_ipv6_uplink() {
@@ -3163,7 +3188,7 @@ sbox_ssh_apply_pending() {
     keep=1
   else
     local ip host
-    ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }') || true
+    ip=$(sbox_primary_ipv4)
     host=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null || hostname -f 2>/dev/null || hostname)
     if whiptail --title "sbox-pack: confirm SSH" --yes-button "Keep" --no-button "Undo" --yesno \
       "The new SSH settings are active: port ${port}, only ${master} may log in, root login is off.
@@ -4026,7 +4051,7 @@ sbox_firewall_refresh() {
   if ((first)) && ! sbox_noninteractive; then
     local master ip
     master=$(master_user)
-    ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }') || true
+    ip=$(sbox_primary_ipv4)
     if ! whiptail --title "sbox-pack: confirm firewall" --yes-button "Keep" --no-button "Undo" --yesno \
       "The firewall is on: everything is dropped except $(sbox_firewall_ports | paste -sd' ' - | sed 's/tcp /tcp:/g; s/udp /udp:/g').
 
