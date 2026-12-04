@@ -12,7 +12,7 @@
 # "start" only starts the existing container. It does not recreate it, so a
 # newly pulled image is never put in place here: that is sbox update's job,
 # which saves the app first. Afterwards the container status file of the
-# dashboard is refreshed (sbox-docker-status.service).
+# dashboard is refreshed (scripts/sbox-docker-status, run directly).
 #
 # Refused while an sbox update runs (the same lock), for an app that is not
 # installed, not a Docker app, or the docker app itself.
@@ -57,7 +57,9 @@ exec 9>/run/sbox-pack/update.lock
 flock -n 9 || die "an sbox update is running; try again when it is done."
 
 sbox_compose "${action}" "${app}"
-if sbox_systemd_running; then
-  systemctl start sbox-docker-status.service >/dev/null 2>&1 || true
-fi
+# Refresh the dashboard's container status file now, by running its writer
+# directly. `systemctl start sbox-docker-status.service` would join a run
+# that the 30-second timer may have begun before this action finished, and
+# that run writes the old state.
+"${SBOX_ROOT}/scripts/sbox-docker-status" >/dev/null 2>&1 || true
 log "Container ${app}: ${action} done."

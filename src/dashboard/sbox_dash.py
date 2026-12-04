@@ -686,6 +686,11 @@ class Dashboard:
         # nginx only ever accepts https origins.
         self.origin_schemes: tuple[str, ...] = ("https", "http") if isinstance(adapter, SampleAdapter) else ("https",)
         self.lock = threading.Lock()
+        # Button actions still running ({"containers": {name: action},
+        # "units": {unit: action}}), so every page, also one reloaded in the
+        # meantime, shows "stopping…" and reads again until they are done.
+        self.busy: dict[str, dict[str, str]] = {"containers": {}, "units": {}}
+        self.busy_lock = threading.Lock()
         self.cpu_prev: tuple[int, int] | None = None
         self.iowait: float | None = None
         self.net_prev: tuple[float, int, int] | None = None
@@ -799,6 +804,7 @@ class Dashboard:
             "timers": timers,
             "links": self.links,
             "container_actions": self.containers,
+            "busy": self.busy_view(),
         }
 
     def network(self) -> dict[str, Any]:
@@ -821,13 +827,27 @@ class Dashboard:
         self.vn_cache = (now, result, ttl)
         return result
 
+    def _run_busy(self, kind: str, name: str, action: str, run: Any) -> tuple[bool, str]:
+        with self.busy_lock:
+            self.busy[kind][name] = action
+        try:
+            result: tuple[bool, str] = run(name, action)
+            return result
+        finally:
+            with self.busy_lock:
+                self.busy[kind].pop(name, None)
+
+    def busy_view(self) -> dict[str, dict[str, str]]:
+        with self.busy_lock:
+            return {kind: dict(items) for kind, items in self.busy.items()}
+
     def action(self, unit: str, action: str, user: str) -> tuple[bool, str]:
-        ok, out = self.adapter.run_action(unit, action)
+        ok, out = self._run_busy("units", unit, action, self.adapter.run_action)
         print(f"sbox-dash: {user or '-'} {action} {unit}: {'ok' if ok else 'failed'} {out}", file=sys.stderr, flush=True)
         return ok, out
 
     def container_action(self, name: str, action: str, user: str) -> tuple[bool, str]:
-        ok, out = self.adapter.run_container(name, action)
+        ok, out = self._run_busy("containers", name, action, self.adapter.run_container)
         print(f"sbox-dash: {user or '-'} {action} container {name}: {'ok' if ok else 'failed'} {out}", file=sys.stderr, flush=True)
         return ok, out
 
