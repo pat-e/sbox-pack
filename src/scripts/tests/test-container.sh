@@ -814,6 +814,10 @@ ok "openspeedtest: pinned tree, public page (no-store, HSTS, relative assets), 3
 # dashboard app: user, generated sudo rule, the server as sboxdash behind
 # nginx (no systemd here, so it is started by hand like the unit would).
 [ -f /var/lib/sbox-pack/installed/dashboard ] || fail "dashboard is not marked installed"
+# vnStat's fallback limit above 1 Gbit/s (Debian's 1000 dropped every sample
+# of a faster download when the link speed was unreadable at start).
+grep -q 'installed by sbox-pack' /etc/vnstat.conf && vnstat --showconfig | grep -qx 'MaxBandwidth 50000' || fail "vnstat.conf: $(vnstat --showconfig | grep -i bandwidth)"
+bash /src/src/scripts/migrations/0022-vnstat-max-bandwidth.sh >/tmp/m22.out 2>&1 && grep -q 'Unchanged: /etc/vnstat.conf' /tmp/m22.out || { cat /tmp/m22.out; fail "migration 0022 re-run"; }
 [ "$(getent passwd sboxdash | cut -d: -f6,7)" = "/nonexistent:/usr/sbin/nologin" ] || fail "sboxdash account: $(getent passwd sboxdash)"
 sd=/etc/sudoers.d/sbox-dash
 [ "$(stat -c '%a %U' $sd)" = "440 root" ] && visudo -cf $sd >/dev/null || fail "sudoers rule"
@@ -957,9 +961,11 @@ tail -n 1 /tmp/out5 | grep -Eq '^sbox install wireguard: done in [0-9]+ s\.$|^sb
 if sbox list 2>&1 | grep -q 'done in'; then fail "sbox list printed a runtime line"; fi
 [ "$key" = "$(sha256sum </etc/wireguard/wg1000.key)" ] && grep -q 'Name = seed' /etc/wireguard/wg1000.conf || fail "reinstall did not keep the server key and peer"
 ok "sbox remove wireguard: port, fragment and sysctl gone, keys kept; reinstall brings back the same server"
-sbox remove dashboard >/tmp/out6 2>&1 || { cat /tmp/out6; fail "sbox remove dashboard"; }
+SBOX_NONINTERACTIVE=1 SBOX_PURGE_CONFIRM=yes sbox remove dashboard --purge </dev/null >/tmp/out6 2>&1 || { cat /tmp/out6; fail "sbox remove dashboard --purge"; }
 [ ! -e /etc/sudoers.d/sbox-dash ] && [ ! -e /etc/nginx/apps/panel.conf ] || fail "remove left the sudo rule or /panel"
-ok "sbox remove dashboard: sudo rule and /panel gone"
+if grep -q 'installed by sbox-pack' /etc/vnstat.conf; then fail "--purge kept sbox-pack's vnstat.conf"; fi
+vnstat --showconfig | grep -qx ';MaxBandwidth 1000' || fail "Debian's vnstat.conf is not back: $(vnstat --showconfig | grep -i bandwidth)"
+ok "sbox remove dashboard --purge: sudo rule and /panel gone, Debian's vnstat.conf back"
 INNER
 
 # --- full: a real WireGuard tunnel ------------------------------------------
