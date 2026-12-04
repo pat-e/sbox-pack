@@ -390,15 +390,19 @@ def main(env: Mapping[str, str]) -> int:
         mdstat = (proc / "mdstat").read_text()
     except OSError:
         mdstat = ""
+    web = web_host(Path(env.get("SBOX_CONF", "/etc/sbox-pack/sbox.conf")))
     snapshot: dict[str, Any] = {
         "version": 1,
         "generated": now(),
-        "host": socket.getfqdn(),
+        # The dashboard's header. socket.getfqdn() alone gives the provider's
+        # reverse-DNS name (e.g. 12345.dedi.<provider>.net) on many rented
+        # servers; the name the site and its certificate use is the one meant.
+        "host": web,
         "raid": parse_mdstat(mdstat),
         "smart": smart_cached(run_dir / "smart-cache.json"),
         "disks": disk_usage(parse_mounts((proc / "mounts").read_text())),
         "failed_units": failed_units(),
-        "web_host": web_host(Path(env.get("SBOX_CONF", "/etc/sbox-pack/sbox.conf"))),
+        "web_host": web,
         "certs": certificates(Path(env.get("SBOX_NGINX_SSL", "/etc/nginx/ssl"))),
         "wireguard": wireguard(Path(env.get("SBOX_WG_STATE", "/etc/sbox-pack/wireguard"))),
         "fail2ban": fail2ban(),

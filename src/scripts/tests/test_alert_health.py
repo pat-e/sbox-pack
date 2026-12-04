@@ -209,6 +209,28 @@ class AlertStoreTest(unittest.TestCase):
         self.assertIn("member /dev/sdb1", alerts["mdadm:Fail:/dev/md0"]["message"])
         self.assertEqual(self.store.stat().st_mode & 0o777, 0o644)
 
+    def test_mdadm_disappeared_but_active(self) -> None:
+        # mdadm's monitor at boot: DeviceDisappeared for /dev/md/md3 (no such
+        # link), while /proc/mdstat lists md3 as active. Info, not critical.
+        proc = Path(self.tmp.name) / "proc"
+        proc.mkdir()
+        (proc / "mdstat").write_text(
+            "Personalities : [raid0] [raid1]\n"
+            "md3 : active raid1 sdc3[2] sdb3[1] sda3[0] sdd3[3]\n"
+            "      1046528 blocks super 1.2 [4/4] [UUUU]\n\n"
+            "md127 : active raid0 sdc4[2] sdb4[1] sda4[0] sdd4[3]\n"
+            "      31250000000 blocks super 1.2 512k chunks\n\n"
+            "unused devices: <none>\n")
+        env = {"SBOX_PROC": str(proc)}
+        self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md/md3", env=env), 0)
+        self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md2", env=env), 0)
+        self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md12", env=env), 0)
+        alerts = {a["id"]: a for a in self.alerts()}
+        self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md/md3"]["severity"], "info")
+        self.assertIn("still active", alerts["mdadm:DeviceDisappeared:/dev/md/md3"]["message"])
+        self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md2"]["severity"], "critical")
+        self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md12"]["severity"], "critical")
+
     def test_smartd_environment(self) -> None:
         env = {"SMARTD_DEVICE": "/dev/sda", "SMARTD_FAILTYPE": "CurrentPendingSector",
                "SMARTD_MESSAGE": "Device: /dev/sda, 8 Currently unreadable (pending) sectors"}
