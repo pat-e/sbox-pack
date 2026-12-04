@@ -376,8 +376,21 @@ got=$(curl -sk --netrc-file /root/netrc https://127.0.0.1/rutorrent/)
 code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' --data x=1 https://127.0.0.1/rutorrent/x)
 [ "$code" = 403 ] || { kill "$echo_pid"; fail "rtorrent.conf: a cross-site POST answered $code"; }
 code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://127.0.0.1' --data x=1 https://127.0.0.1/rutorrent/x)
+[ "$code" = 200 ] || { kill "$echo_pid"; fail "rtorrent.conf: a same-site POST answered $code"; }
+# A browser add-on (Torrent to Web: POST php/addtorrent.php with Basic auth)
+# gets through with the login, and not without it; a web page whose Origin
+# only looks like one does not.
+code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' -F torrent_file=@/etc/hostname https://127.0.0.1/rutorrent/php/addtorrent.php)
+[ "$code" = 200 ] || { kill "$echo_pid"; fail "rtorrent.conf: an add-on's POST answered $code"; }
+code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' --data x=1 https://127.0.0.1/rutorrent/php/addtorrent.php)
+[ "$code" = 401 ] || { kill "$echo_pid"; fail "rtorrent.conf: an add-on's POST without the login answered $code"; }
+code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -F torrent_file=@/etc/hostname https://127.0.0.1/rutorrent/php/addtorrent.php)
+[ "$code" = 200 ] || { kill "$echo_pid"; fail "rtorrent.conf: a POST without Origin and Referer answered $code"; }
+code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: null' --data x=1 https://127.0.0.1/rutorrent/x)
+[ "$code" = 403 ] || { kill "$echo_pid"; fail "rtorrent.conf: a POST with Origin null answered $code"; }
+code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://moz-extension.evil.example' --data x=1 https://127.0.0.1/rutorrent/x)
 kill "$echo_pid"
-[ "$code" = 200 ] || fail "rtorrent.conf: a same-site POST answered $code"
+[ "$code" = 403 ] || fail "rtorrent.conf: a look-alike Origin answered $code"
 # filebrowser.conf: no basic auth (its own login; share links work for
 # anyone).
 python3 -c '
