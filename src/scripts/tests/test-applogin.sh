@@ -429,6 +429,49 @@ upd
 [ "$(docker inspect -f '{{.Image}}' sonarr)" = "${orig}" ] || fail "sonarr is not back on its image"
 ok "Docker update per app: nothing stopped without a new image; only sonarr stopped, saved (one 7z, seed, 0600, tests clean) and started on its new image, prowlarr and qbittorrent kept running"
 
+# The image check before the pull: digests compared with the image servers,
+# and only images with a new digest are pulled. Sonarr gets an "old" image
+# by retagging; the real one comes back from lscr.io. (Should lscr.io publish
+# a new sonarr during the test, that is a new image too: the checks below
+# compare with whatever sonarr:latest is afterwards.)
+states() { bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_image_states "$@"' states "$@"; }
+states >/tmp/states.out 2>&1
+for a in sonarr prowlarr qbittorrent qui filebrowser syncthing; do
+  grep -Eq "^${a} [^ ]+ same$" /tmp/states.out || { cat /tmp/states.out; fail "image check: ${a} is not up to date right after its pull"; }
+done
+for a in sonarr prowlarr qbittorrent; do eval "before_${a}=\$(started ${a})"; done
+SECONDS=0
+bash /opt/sbox-pack/scripts/update-docker.sh </dev/null >/tmp/nopull.out 2>&1 || { tail -n 20 /tmp/nopull.out; fail "update-docker.sh with nothing new"; }
+grep -q 'nothing to download' /tmp/nopull.out && ! grep -q 'docker compose pull' /tmp/nopull.out || { cat /tmp/nopull.out; fail "update-docker.sh pulled although no image has an update"; }
+[ "$(started sonarr)" = "${before_sonarr}" ] && [ "$(started prowlarr)" = "${before_prowlarr}" ] || fail "an app was restarted without a new image"
+nopull_s=${SECONDS}
+# Sonarr on an "old" image: the prowlarr image under sonarr's name, put in
+# place by the per-app update.
+docker tag lscr.io/linuxserver/prowlarr:latest lscr.io/linuxserver/sonarr:latest
+upd
+[ "$(states sonarr prowlarr | paste -sd,)" = "prowlarr lscr.io/linuxserver/prowlarr:latest same,sonarr lscr.io/linuxserver/sonarr:latest new" ] || { states sonarr prowlarr; fail "image check: the retagged sonarr is not new, or the names were not filtered"; }
+sbox update --check >/tmp/ucheck.out 2>&1 || { cat /tmp/ucheck.out; fail "sbox update --check"; }
+grep -Eq '^  sonarr +lscr.io/linuxserver/sonarr:latest +UPDATE available$' /tmp/ucheck.out &&
+  grep -Eq '^  prowlarr +[^ ]+ +up to date$' /tmp/ucheck.out && grep -q 'only one: sudo sbox update sonarr' /tmp/ucheck.out ||
+  { cat /tmp/ucheck.out; fail "sbox update --check does not list sonarr's new image"; }
+[ "$(docker image inspect -f '{{.Id}}' lscr.io/linuxserver/sonarr:latest)" = "$(docker image inspect -f '{{.Id}}' lscr.io/linuxserver/prowlarr:latest)" ] || fail "sbox update --check downloaded an image"
+sbox update sonarr >/tmp/usonarr.out 2>&1 || { tail -n 30 /tmp/usonarr.out; fail "sbox update sonarr"; }
+grep -q 'docker compose pull sonarr (as seed' /tmp/usonarr.out && grep -q 'sonarr: new image' /tmp/usonarr.out ||
+  { cat /tmp/usonarr.out; fail "sbox update sonarr did not pull and switch only sonarr"; }
+if grep -q 'up -d --remove-orphans' /tmp/usonarr.out; then fail "sbox update sonarr touched the whole project"; fi
+[ "$(docker inspect -f '{{.Image}}' sonarr)" = "$(docker image inspect -f '{{.Id}}' lscr.io/linuxserver/sonarr:latest)" ] &&
+  [ "$(docker image inspect -f '{{.Id}}' lscr.io/linuxserver/sonarr:latest)" != "$(docker image inspect -f '{{.Id}}' lscr.io/linuxserver/prowlarr:latest)" ] || fail "sonarr does not run the image pulled back from lscr.io"
+[ "$(started prowlarr)" = "${before_prowlarr}" ] && [ "$(started qbittorrent)" = "${before_qbittorrent}" ] || fail "sbox update sonarr restarted another app"
+# Only Docker apps (and rclone); a stopped app stays stopped without a new image.
+sbox update nginx >/tmp/unginx.out 2>&1 && fail "sbox update nginx was accepted"
+grep -q 'no update of its own' /tmp/unginx.out || { cat /tmp/unginx.out; fail "sbox update nginx: no clear refusal"; }
+docker stop prowlarr >/dev/null
+sbox update prowlarr >/tmp/uprowlarr.out 2>&1 || { tail -n 20 /tmp/uprowlarr.out; fail "sbox update prowlarr (stopped)"; }
+[ "$(docker inspect -f '{{.State.Running}}' prowlarr)" = false ] || { cat /tmp/uprowlarr.out; fail "sbox update prowlarr started a stopped prowlarr"; }
+docker start prowlarr >/dev/null
+wait_apps
+ok "image check: nothing pulled when every image is current (update in ${nopull_s} s); sbox update --check lists only sonarr's new image and downloads nothing; sbox update sonarr pulls and switches only sonarr; a stopped app stays stopped; sbox update nginx refused"
+
 # An image server refusing downloads (lscr.io: "error from registry:
 # retry-after"): update-docker.sh tries again (SBOX_PULL_WAITS shortens the
 # pauses), keeps every app running on the image it has, and ends with an

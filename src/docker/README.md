@@ -65,8 +65,10 @@ takes the user out of the group again.
   then lose it, so sbox-pack writes `/etc/sysctl.d/90-sbox-ipv6-ra.conf`
   (`accept_ra = 2` for the uplink) there.
 - `sbox-compose diff` shows what a re-render would change;
-  `scripts/update-docker.sh` (run by `sbox update`) re-renders, pulls,
-  recreates changed containers and prunes dangling images.
+  `scripts/update-docker.sh` (run by `sbox update`) re-renders, asks the
+  image servers which images have a new digest (`docker buildx imagetools
+  inspect`, nothing downloaded), pulls only those, recreates changed
+  containers and prunes dangling images.
 
 ## Rules for a fragment (`compose.d/<app>.yml`)
 
@@ -82,7 +84,7 @@ takes the user out of the group again.
 - `restart: unless-stopped`; no systemd units for containers;
 - `PUID`/`PGID`/`TZ`/`UMASK` from `.env` (jlesage images: `USER_ID`/`GROUP_ID`);
 - `:latest` for every image (maintainer's decision, 2026-11-30). `sudo sbox
-  update` pulls, then stops only the apps that got a new image, saves each one's
+  update` pulls the images that changed on their image server, then stops only the apps that got a new image, saves each one's
   `~/docker/<app>` as `~/backup/docker/<app>-before-update.7z` (one per app,
   replaced each time) and starts it on the new image; the others keep running.
 

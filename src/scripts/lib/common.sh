@@ -2851,14 +2851,18 @@ sbox_run_migrations() {
 # release's install.sh on a server that already has an older sbox-pack
 # (its own sbox may predate this function). Ends by handing over to the NEW
 # tree's sbox (update --continue) for migrations, packages and containers.
-sbox_update_run() {
-  local tag=$1 target=$2 root
-  root=$(sbox_root)
-  # One update at a time; the lock is held until this process (and the new
-  # sbox it hands over to) ends.
+# One update at a time; the lock is held until this process (and what it
+# execs or starts) ends. sbox-container takes the same lock.
+sbox_update_lock() {
   install -d -m 0755 /run/sbox-pack
   exec 9>/run/sbox-pack/update.lock
   flock -n 9 || die "another sbox update is running."
+}
+
+sbox_update_run() {
+  local tag=$1 target=$2 root
+  root=$(sbox_root)
+  sbox_update_lock
   if [[ "${target}" == "${tag}" ]]; then
     log "sbox-pack ${tag} is the newest release. Updating packages and containers."
     sbox_dry_run || sbox_notes_begin "sbox update (packages and containers)"
@@ -2887,6 +2891,10 @@ sbox_update_run() {
 
 # Docker app updates, one app at a time (maintainer's wish, 2026-11-30: no
 # big backup, nothing stopped without a reason). All images follow :latest.
+#   0. The image check (sbox_docker_image_states): only images whose digest
+#      on the image server differs from the local one are pulled
+#      (maintainer's wish, 2026-12-04: a pull of 11 unchanged images took
+#      75 s each on a server whose disk was busy).
 #   1. docker compose pull: new images are downloaded; containers keep running.
 #   2. For each enabled app, the image its container runs is compared with
 #      the image the compose file names now (pulled, or changed by a pin in
@@ -2908,6 +2916,93 @@ _sbox_compose_images() {
 for name, svc in sorted(json.load(sys.stdin).get("services", {}).items()):
     if svc.get("image"):
         print(name, svc["image"])'
+}
+
+# Is there a newer image on the image server? Prints one word:
+#   same     the server's digest for the tag is one this host already has
+#   new      the server has another image under that tag
+#   missing  no local image of that name (a first pull)
+#   unknown  the server did not answer (refused, rate limit, no buildx)
+# The digest of a tag (the manifest list's, for multi-platform images) is
+# what `docker pull` records in the image's RepoDigests, so comparing the
+# two needs one small request and writes nothing on this host. A pull of an
+# unchanged image asks the same server the same question, but goes through
+# containerd, which writes to its database on every pull: slow on a server
+# whose disk is busy. Asked as the master user, with the master's Docker
+# login (if any), like the pull itself.
+sbox_docker_image_state() {
+  local image=$1 digests remote user home
+  if ! digests=$(docker image inspect -f '{{join .RepoDigests " "}}' "${image}" 2>/dev/null); then
+    printf 'missing\n'
+    return 0
+  fi
+  user=$(master_user)
+  home=$(sbox_master_home)
+  remote=$(cd / && timeout 60 runuser -u "${user}" -- env HOME="${home}" \
+    docker buildx imagetools inspect --format '{{json .Manifest}}' "${image}" 2>/dev/null |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])' 2>/dev/null) || remote=""
+  if [[ ! "${remote}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    printf 'unknown\n'
+  elif [[ " ${digests} " == *"@${remote} "* ]]; then
+    printf 'same\n'
+  else
+    printf 'new\n'
+  fi
+}
+
+# "app image state" per enabled app (all, or only the apps named), the
+# image servers asked at the same time.
+sbox_docker_image_states() {
+  local tmp app image f
+  tmp=$(mktemp -d)
+  while read -r app image; do
+    [[ -n "${app}" ]] || continue
+    if (($#)) && [[ " $* " != *" ${app} "* ]]; then
+      continue
+    fi
+    (printf '%s %s %s\n' "${app}" "${image}" "$(sbox_docker_image_state "${image}")" >"${tmp}/${app}") &
+  done < <(_sbox_compose_images)
+  wait
+  for f in "${tmp}"/*; do
+    [[ -f "${f}" ]] && cat -- "${f}"
+  done
+  rm -rf -- "${tmp}"
+}
+
+# sbox update --check: which Docker apps have a new image, nothing changed.
+sbox_docker_check_report() {
+  local app image state note cur id n=0 news=()
+  printf 'Docker images (compared with the image servers; nothing is downloaded):\n'
+  while read -r app image state; do
+    n=$((n + 1))
+    case "${state}" in
+      same)
+        note="up to date"
+        # Pulled before, but the container still runs the older image (an
+        # update that stopped half-way): the next update switches it.
+        cur=$(docker inspect -f '{{.Image}}' "${app}" 2>/dev/null) || cur=""
+        id=$(docker image inspect -f '{{.Id}}' "${image}" 2>/dev/null) || id=""
+        if [[ -n "${cur}" && -n "${id}" && "${cur}" != "${id}" ]]; then
+          note="new image downloaded, not running yet"
+          news+=("${app}")
+        fi
+        ;;
+      new)
+        note="UPDATE available"
+        news+=("${app}")
+        ;;
+      missing) note="not downloaded yet" ;;
+      *) note="no answer from the image server (try again later)" ;;
+    esac
+    printf '  %-14s %-46s %s\n' "${app}" "${image}" "${note}"
+  done < <(sbox_docker_image_states "$@")
+  if ((n == 0)); then
+    printf '  no Docker app is enabled\n'
+  elif ((${#news[@]})); then
+    printf 'Update them all: sudo sbox update    only one: sudo sbox update %s\n' "${news[0]}"
+  else
+    printf 'Every Docker app runs the newest image.\n'
+  fi
 }
 
 # Save ~/docker/<app> as ~/backup/docker/<app>-before-update.7z (the app is
@@ -2942,9 +3037,19 @@ sbox_docker_update_apps() {
   local -a same_apps=() new_apps=() held_apps=()
   while read -r app image; do
     [[ -n "${app}" ]] || continue
+    # sbox update <app>: only the apps named ($@).
+    if (($#)) && [[ " $* " != *" ${app} "* ]]; then
+      continue
+    fi
     cur=$(docker inspect -f '{{.Image}}' "${app}" 2>/dev/null) || cur=""
     new=$(docker image inspect -f '{{.Id}}' "${image}" 2>/dev/null) || new=""
     if [[ -z "${cur}" || -z "${new}" || "${cur}" == "${new}" ]]; then
+      # sbox update <app> leaves an app the user stopped stopped (up -d
+      # would start it); the whole update starts every enabled app.
+      if (($#)) && [[ "$(docker inspect -f '{{.State.Running}}' "${app}" 2>/dev/null)" == false ]]; then
+        log "${app} is stopped and has no new image: left stopped."
+        continue
+      fi
       same_apps+=("${app}")
       continue
     fi
