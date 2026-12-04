@@ -149,7 +149,16 @@ follows later releases.
 
 ## Dashboard
 
-`https://<your host>/panel/` (your web login) has four pages:
+`https://<your host>/panel/` opens a login form (like Swizzin's panel) until
+you have logged in. It takes your web login, and the browser then keeps that
+login for the whole site, so `/rutorrent/`, `/sonarr/` and the other apps open
+without asking until the browser is closed. Opening an app directly still
+shows the browser's login window, as before. **Log out** (top right) ends it:
+Chrome forgets the login everywhere, Firefox for the dashboard (apps already
+open there stay logged in until Firefox is closed). The form is checked by
+nginx like the login window, so fail2ban counts wrong passwords the same way.
+
+The dashboard has four pages:
 
 - **Overview**, laid out like Swizzin's panel: load, RAM, IOWait and uptime; the services, Docker apps included, with their buttons; system (with fastfetch's summary when the cli-tools app is installed, plus the server's public IPv6 address when it has one), disks and RAM; network traffic (live in KiB/s and MiB/s as in Swizzin, so a gigabit line tops out near 112 MiB/s, plus vnStat's hours, days and top days). Open alerts show on top while there are any.
 - **Containers**: every container with its state, status and image, and buttons to start, stop or restart an installed app (`docker compose start|stop|restart <app>`; a newly pulled image is only put in place by `sudo sbox update`, which saves the app first).

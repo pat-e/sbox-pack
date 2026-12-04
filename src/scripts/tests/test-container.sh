@@ -333,10 +333,18 @@ for f in /src/src/nginx/apps/*.conf; do
   # A regex location names the request to try in a "# Test request:" line.
   t=$(awk '/^# Test request: / { print $4; exit }' "$f")
   [ -z "$t" ] || req=$t
-  code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1${req}")
-  if grep -Eqi '^#.*authenticated: yes' "$f"; then
-    [ "$code" = 401 ] || fail "$(basename "$f"): $req answers $code without a login, want 401"
+  code=$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' "https://127.0.0.1${req}")
+  # A location that always answers one code says so ("# Test answer: 401",
+  # panel-logout.conf).
+  want=$(awk '/^# Test answer: / { print $4; exit }' "$f")
+  if [ -n "$want" ]; then
+    [ "${code%% *}" = "$want" ] || fail "$(basename "$f"): $req answers $code, want $want"
+  elif grep -Eqi '^#.*authenticated: yes' "$f"; then
+    # /panel sends a browser without a login to its login form instead.
+    [ "${code%% *}" = 401 ] || [ "$code" = "302 https://127.0.0.1/panel/login/" ] ||
+      fail "$(basename "$f"): $req answers $code without a login, want 401"
   else
+    code=${code%% *}
     [ "$code" != 401 ] || fail "$(basename "$f"): $req asks for basic auth, but its comment says it has none"
   fi
 done
@@ -818,6 +826,16 @@ ok "openspeedtest: pinned tree, public page (no-store, HSTS, relative assets), 3
 # of a faster download when the link speed was unreadable at start).
 grep -q 'installed by sbox-pack' /etc/vnstat.conf && vnstat --showconfig | grep -qx 'MaxBandwidth 50000' || fail "vnstat.conf: $(vnstat --showconfig | grep -i bandwidth)"
 bash /src/src/scripts/migrations/0022-vnstat-max-bandwidth.sh >/tmp/m22.out 2>&1 && grep -q 'Unchanged: /etc/vnstat.conf' /tmp/m22.out || { cat /tmp/m22.out; fail "migration 0022 re-run"; }
+# Migration 0023 on a server from before the login form: the old panel.conf
+# (no redirect) and none of the form's nginx files.
+rm -f /etc/nginx/apps/panel-login.conf /etc/nginx/apps/panel-logout.conf /etc/nginx/apps/panel-redirect.conf /etc/nginx/conf.d/sbox-panel.conf
+sed -i '/sbox_panel_login_redirect) {/,/^    }/d' /etc/nginx/apps/panel.conf
+! grep -q 'return 302' /etc/nginx/apps/panel.conf && nginx -t 2>/dev/null || fail "test setup: old panel.conf"
+bash /src/src/scripts/migrations/0023-panel-login-form.sh >/tmp/m23.out 2>&1 || { cat /tmp/m23.out; fail "migration 0023"; }
+for f in apps/panel.conf apps/panel-login.conf apps/panel-logout.conf apps/panel-redirect.conf conf.d/sbox-panel.conf; do
+  cmp -s /opt/sbox-pack/nginx/$f /etc/nginx/$f || fail "migration 0023 did not install $f"
+done
+nginx -t 2>/dev/null && grep -q 'panel/login/' /tmp/m23.out || { cat /tmp/m23.out; fail "migration 0023: nginx -t or its notice"; }
 [ "$(getent passwd sboxdash | cut -d: -f6,7)" = "/nonexistent:/usr/sbin/nologin" ] || fail "sboxdash account: $(getent passwd sboxdash)"
 sd=/etc/sudoers.d/sbox-dash
 [ "$(stat -c '%a %U' $sd)" = "440 root" ] && visudo -cf $sd >/dev/null || fail "sudoers rule"
@@ -845,7 +863,24 @@ for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8333/panel/ && brea
 D="https://127.0.0.1/panel"
 ( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/dash.netrc )
 dw() { curl -sk --netrc-file /root/dash.netrc -H "Host: $host" "$@"; }
-[ "$(curl -sk -o /dev/null -w '%{http_code}' -H "Host: $host" $D/)" = 401 ] || fail "/panel/ without a login"
+an() { curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' -H "Host: $host" "$@"; }
+# The login form: a browser without a login goes there, the form's own check
+# (X-Sbox-Login) and a wrong login get the 401, the form's files are public.
+[ "$(an $D/)" = "302 https://$host/panel/login/" ] || fail "/panel/ without a login: $(an $D/)"
+[ "$(an $D/api/overview)" = "302 https://$host/panel/login/" ] || fail "/panel/api without a login: $(an $D/api/overview)"
+[ "$(an -H 'X-Sbox-Login: 1' $D/)" = "401 " ] || fail "/panel/ for the form's check: $(an -H 'X-Sbox-Login: 1' $D/)"
+[ "$(an -u seed:wrong-password $D/)" = "401 " ] || fail "/panel/ with a wrong login"
+[ "$(an $D)" = "301 https://$host/panel/" ] || fail "/panel: $(an $D)"
+hdr=$(curl -sk -D - -o /tmp/login.html -H "Host: $host" $D/login/)
+printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q '<form id="login"' /tmp/login.html || fail "/panel/login/: $(printf '%s' "$hdr" | head -n 1)"
+printf '%s' "$hdr" | grep -qi "^content-security-policy: default-src 'none'; script-src 'self'" || fail "no CSP on /panel/login/"
+for f in login.js login.css; do
+  cmp -s <(curl -sk -H "Host: $host" $D/login/$f) /opt/sbox-pack/dashboard/login/$f || fail "/panel/login/$f is not the installed file"
+done
+: >/var/log/nginx/error.log
+hdr=$(curl -sk -D - -o /dev/null -u logout:logout -H "Host: $host" $D/logout)
+printf '%s' "$hdr" | head -n 1 | grep -q ' 401' && printf '%s' "$hdr" | grep -qi '^www-authenticate: Basic realm="sbox"' || fail "/panel/logout: $hdr"
+! grep -q logout /var/log/nginx/error.log || fail "the logout counts as a failed login: $(cat /var/log/nginx/error.log)"
 hdr=$(dw -D - -o /tmp/panel.html $D/)
 printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q '<title>sbox dashboard</title>' /tmp/panel.html || fail "/panel/ with the login: $(printf '%s' "$hdr" | head -n 1)"
 printf '%s' "$hdr" | grep -qi "^content-security-policy: default-src 'none'; script-src 'sha256-" || fail "no CSP on /panel/"
@@ -857,7 +892,7 @@ post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"vsftpd.service"
 # No systemd in the container: systemctl fails, but sudo let it run.
 if grep -qi 'password is required' /tmp/post.out || ! grep -q "seed restart vsftpd.service" /tmp/dash.log; then cat /tmp/post.out /tmp/dash.log; fail "the whitelisted action did not reach systemctl via sudo"; fi
 pkill -u sboxdash -f sbox_dash.py; rm -f /root/dash.netrc
-ok "dashboard: sboxdash (nologin), sudoers 0440 validated and wildcard-free (whitelisted lines only), /panel behind basic auth with CSP, API, CSRF/whitelist refusals, action via sudo logged with the user"
+ok "dashboard: sboxdash (nologin), sudoers 0440 validated and wildcard-free (whitelisted lines only), /panel behind basic auth with CSP, login form and logout, API, CSRF/whitelist refusals, action via sudo logged with the user"
 
 # rtorrent app (a container): no Docker daemon here, so `docker` is a stub that
 # logs; everything else is the real install script.
@@ -963,6 +998,9 @@ if sbox list 2>&1 | grep -q 'done in'; then fail "sbox list printed a runtime li
 ok "sbox remove wireguard: port, fragment and sysctl gone, keys kept; reinstall brings back the same server"
 SBOX_NONINTERACTIVE=1 SBOX_PURGE_CONFIRM=yes sbox remove dashboard --purge </dev/null >/tmp/out6 2>&1 || { cat /tmp/out6; fail "sbox remove dashboard --purge"; }
 [ ! -e /etc/sudoers.d/sbox-dash ] && [ ! -e /etc/nginx/apps/panel.conf ] || fail "remove left the sudo rule or /panel"
+for f in apps/panel-login.conf apps/panel-logout.conf apps/panel-redirect.conf conf.d/sbox-panel.conf; do
+  [ ! -e /etc/nginx/$f ] || fail "remove left /etc/nginx/$f"
+done
 if grep -q 'installed by sbox-pack' /etc/vnstat.conf; then fail "--purge kept sbox-pack's vnstat.conf"; fi
 vnstat --showconfig | grep -qx ';MaxBandwidth 1000' || fail "Debian's vnstat.conf is not back: $(vnstat --showconfig | grep -i bandwidth)"
 ok "sbox remove dashboard --purge: sudo rule and /panel gone, Debian's vnstat.conf back"

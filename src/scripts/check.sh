@@ -182,13 +182,17 @@ fi
 
 # nginx app locations (nginx/apps/*.conf): each states whether it is
 # authenticated, and one behind auth.conf must not use `return`, which runs
-# before auth_basic and would bypass the login (docs/apps/nginx.md). The one
-# exception is `return 403;`: it only refuses (rtorrent.conf's CSRF check).
+# before auth_basic and would bypass the login (docs/apps/nginx.md). The two
+# exceptions: `return 403;` only refuses (rtorrent.conf's CSRF check), and
+# panel.conf's redirect to the login form only answers a request that sent
+# no login at all (conf.d/sbox-panel.conf).
 printf 'nginx location rules\n'
 for f in "${PUBLIC[@]}"; do
   [[ "${f}" == src/nginx/apps/*.conf ]] || continue
   grep -Eqi '^[[:space:]]*#.*authenticated:' "${f}" || die "${f}: say in a comment whether it is authenticated (\"# Authenticated: yes|no, because ...\")."
-  if grep -q 'snippets/auth.conf' "${f}" && grep -E '^[[:space:]]*return[[:space:]]' "${f}" | grep -Evq '^[[:space:]]*return[[:space:]]+403;[[:space:]]*$'; then
+  # shellcheck disable=SC2016 # $host is nginx's variable, matched literally
+  if grep -q 'snippets/auth.conf' "${f}" && grep -E '^[[:space:]]*return[[:space:]]' "${f}" | grep -Ev '^[[:space:]]*return[[:space:]]+403;[[:space:]]*$' |
+    grep -Fvxq '        return 302 https://$host/panel/login/;'; then
     die "${f}: 'return' in a location behind auth.conf bypasses the login. Proxy or serve files instead."
   fi
 done

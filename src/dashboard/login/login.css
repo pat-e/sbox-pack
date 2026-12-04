@@ -1,0 +1,29 @@
+/* The login form's look: the dashboard's colours (static/index.html), light
+   or dark as the system is set. A file of its own because nginx's CSP for
+   this page allows only styles and scripts from this site, no inline ones. */
+:root {
+  --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
+  --accent: #2f6fdb; --bad: #d64545;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #11151c; --card: #1a2029; --text: #e6e9ef; --muted: #98a2b3; --line: #2a313c;
+          --accent: #6ea0ff; --bad: #ff6b6b; }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; display: flex; align-items: center; justify-content: center; padding: 16px;
+       background: var(--bg); color: var(--text);
+       font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { width: 100%; max-width: 330px; text-align: center; }
+main img { display: block; margin: 0 auto 8px; }
+h1 { font-size: 20px; margin: 0 0 20px; }
+form { display: grid; gap: 6px; text-align: left; background: var(--card); border: 1px solid var(--line);
+       border-radius: 8px; padding: 16px; }
+label { font-size: 13px; color: var(--muted); }
+input { width: 100%; padding: 10px; font: inherit; color: var(--text); background: var(--bg);
+        border: 1px solid var(--line); border-radius: 6px; margin-bottom: 6px; }
+input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
+button { margin-top: 6px; padding: 10px; font: inherit; font-weight: 600; color: #fff; background: var(--accent);
+         border: 0; border-radius: 6px; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+#msg { margin: 6px 0 0; min-height: 1.45em; font-size: 13px; color: var(--bad); text-align: center; }
