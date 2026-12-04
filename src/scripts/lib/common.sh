@@ -3431,17 +3431,6 @@ Save. Sonarr then rejects releases whose name ends in one of these
 extensions: a TV episode never does, malware often pretends to.
 EOF
   fi
-  if [[ -n "${has[rtorrent]:-}" && -n "${has[sonarr]:-}${has[prowlarr]:-}" ]]; then
-    _step "ruTorrent: ratio rules by label (optional)"
-    cat <<EOF
-Sonarr and Prowlarr label their torrents tv-sonarr and prowlarr. In
-ruTorrent's Ratio Rules Manager, one rule per label:
-  If:               Torrent Label contains tv-sonarr (or: prowlarr)
-  Then:             Set ratio to one of your ratio groups, Set throttle to
-                    one of your throttle channels (both defined in
-                    ruTorrent's settings)
-EOF
-  fi
   if [[ -n "${has[qui]:-}" && -n "${has[qbittorrent]:-}" ]]; then
     _step "qui: connect qBittorrent"
     cat <<EOF

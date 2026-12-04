@@ -515,8 +515,8 @@ out=$(guide)
 [[ "${out}" != *qBittorrent* && "${out}" != *Prowlarr:* && "${out}" != *"Nothing to connect"* ]] || fail "guide lists apps that are not installed"
 for a in prowlarr flaresolverr qbittorrent rtorrent qui; do touch "${SBOX_MARKERS}/${a}"; done
 out=$(guide)
-for want in "Step 9. qui: connect qBittorrent" "Step 5. Prowlarr: download clients (optional)" \
-  "Step 8. ruTorrent: ratio rules by label" "Host:             http://flaresolverr:8191/" \
+for want in "Step 8. qui: connect qBittorrent" "Step 5. Prowlarr: download clients (optional)" \
+  "Host:             http://flaresolverr:8191/" \
   "Category:         tv-sonarr" "Default Category: prowlarr" \
   "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:    http://sonarr:8989/sonarr" \
   "Port:             10767" "Url Path:         RPC2" "Username:         alice" "/home/alice/tv" \
@@ -524,7 +524,8 @@ for want in "Step 9. qui: connect qBittorrent" "Step 5. Prowlarr: download clien
   [[ "${out}" == *"${want}"* ]] || fail "guide misses: ${want}"
 done
 underlines=$(grep -c '^Step ' <<<"${out}")
-[[ "${underlines}" -eq 9 ]] || fail "guide has ${underlines} steps, not 9"
+[[ "${underlines}" -eq 8 ]] || fail "guide has ${underlines} steps, not 8"
+[[ "${out}" != *"Ratio Rules"* ]] || fail "guide: the ratio rules step is back (the maintainer's own taste, dropped 2026-12-04)"
 # Every heading is underlined to its own length.
 awk '/^Step [0-9]+\. / { h = length($0); getline; if (length($0) != h || $0 !~ /^-+$/) bad = 1 } END { exit bad }' <<<"${out}" || fail "guide headings not underlined"
 ! grep -Eq '[0-9a-f]{32}' <<<"${out}" || fail "the guide contains something like a key"
