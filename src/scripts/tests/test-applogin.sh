@@ -390,6 +390,9 @@ qid=$(docker inspect -f '{{.Id}}' qbittorrent)
 bash "${sc}" --instance stop-sonarr >/tmp/sc.out 2>&1 || { cat /tmp/sc.out; fail "sbox-container stop-sonarr"; }
 [ "$(st sonarr)" = exited ] && [ "$(st qbittorrent)" = running ] || fail "stop: sonarr $(st sonarr), qbittorrent $(st qbittorrent)"
 grep -q 'docker compose stop sonarr (as seed' /tmp/sc.out || { cat /tmp/sc.out; fail "stop did not run docker compose as seed"; }
+# The dashboard's status file follows right away, not with the next timer run.
+python3 -c 'import json; c = {x["name"]: x["state"] for x in json.load(open("/run/sbox-pack/docker-status.json"))["containers"]}; assert c.get("sonarr") == "exited", c' \
+  || fail "docker-status.json does not show sonarr stopped right after the button"
 bash "${sc}" --instance start-sonarr >/tmp/sc.out 2>&1 && [ "$(st sonarr)" = running ] || { cat /tmp/sc.out; fail "start-sonarr"; }
 bash "${sc}" --instance restart-qbittorrent >/tmp/sc.out 2>&1 && [ "$(st qbittorrent)" = running ] || { cat /tmp/sc.out; fail "restart-qbittorrent"; }
 [ "$(docker inspect -f '{{.Id}}' qbittorrent)" = "${qid}" ] || fail "restart recreated the qbittorrent container"
@@ -415,7 +418,7 @@ done
 if grep -q 'sbox-container@[a-z]*-docker\|\*' /tmp/sd; then fail "sudoers names the docker app or a wildcard"; fi
 if command -v visudo >/dev/null; then visudo -cf /tmp/sd >/dev/null || fail "the sudoers rule does not validate"; fi
 grep -q '^name = "sonarr"' /tmp/dc.toml || fail "dashboard config lacks the sonarr container"
-ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
+ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed, the status file follows at once; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
 # sudo sbox passwd <master> with the apps running: qBittorrent, FileBrowser
 # and qui take the new password, and the qBittorrent clients saved in
 # Sonarr and Prowlarr (as the guide says) get it through their API, so their
