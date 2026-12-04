@@ -236,12 +236,20 @@ def ncpu_from_stat(text: str) -> int:
 
 
 def default_interface(route_text: str) -> str | None:
-    """The interface of the IPv4 default route (destination 00000000)."""
+    """The interface of the IPv4 default route (destination 00000000) with the
+    lowest metric, the one Linux uses. A second card without DHCP can carry a
+    default route too (dhcpcd's 169.254.x.x fallback, metric near 1000000)."""
+    best: tuple[int, str] | None = None
     for line in route_text.splitlines()[1:]:
         fields = line.split()
-        if len(fields) > 2 and fields[1] == "00000000":
-            return fields[0]
-    return None
+        if len(fields) > 6 and fields[1] == "00000000":
+            try:
+                metric = int(fields[6])
+            except ValueError:
+                continue
+            if best is None or metric < best[0]:
+                best = (metric, fields[0])
+    return best[1] if best else None
 
 
 def _vn_label(entry: Mapping[str, Any], kind: str) -> str:

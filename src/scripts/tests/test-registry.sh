@@ -167,6 +167,36 @@ if ( sbox_conf_set SBOX_MASTER_PASSWORD nope "${work}/round.conf" >/dev/null 2>&
 fi
 ok "config"
 
+# Two cards, the second without DHCP: dhcpcd gives it a 169.254.x.x address
+# and a default route with a huge metric. The address shown for the SSH login
+# and the dashboard's interface must be those of the route in use.
+printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n%s\n%s\n' \
+  $'eth1\t00000000\t00000000\t0001\t0\t0\t1001005\t00000000\t0\t0\t0' \
+  $'eth0\t00000000\t010200C0\t0003\t0\t0\t0\t00000000\t0\t0\t0' >"${work}/route"
+[[ "$(sbox_default_iface "${work}/route")" == eth0 ]] || fail "default iface: not the lowest metric"
+[[ -z "$(sbox_default_iface "${work}/nothing")" ]] || fail "default iface without a route table"
+(
+  ip() {
+    case "$*" in
+      "-4 route get 1.1.1.1") echo "1.1.1.1 via 192.0.2.254 dev eth0 src 192.0.2.10 uid 0" ;;
+      *) return 1 ;;
+    esac
+  }
+  [[ "$(sbox_primary_ipv4)" == 192.0.2.10 ]] || fail "primary ipv4 from the route"
+) || exit 1
+(
+  ip() {
+    case "$*" in
+      "-4 -o addr show scope global")
+        echo "5: eth1    inet 169.254.232.10/16 brd 169.254.255.255 scope global noprefixroute eth1"
+        echo "4: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0" ;;
+      *) return 1 ;;
+    esac
+  }
+  [[ "$(sbox_primary_ipv4)" == 192.0.2.10 ]] || fail "primary ipv4 fallback skips 169.254"
+) || exit 1
+ok "default route"
+
 printf '%s\n' 'PUID=1000' >"${work}/compose.env"
 export SBOX_COMPOSE_ENV="${work}/compose.env"
 sbox_compose_profiles_add sonarr

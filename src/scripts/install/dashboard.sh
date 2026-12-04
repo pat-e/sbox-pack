@@ -49,7 +49,7 @@ if ! getent passwd sboxdash >/dev/null; then
     --shell /usr/sbin/nologin --comment "sbox-pack dashboard" sboxdash
 fi
 sbox_systemctl enable --now vnstat.service
-iface=$(awk 'NR > 1 && $2 == "00000000" { print $1; exit }' /proc/net/route)
+iface=$(sbox_default_iface)
 if [[ -n "${iface}" ]] && ! sbox_dry_run && command -v vnstat >/dev/null; then
   # vnstatd adds the interfaces it finds when its database is new; adding the
   # default route's interface here does not depend on that.
