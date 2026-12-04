@@ -277,6 +277,8 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(o["sysinfo"][0], ["OS", "Debian GNU/Linux 13 (trixie) x86_64"])
         self.assertEqual(o["sysinfo"][-1], ["Local IPv6 (eth0)", "2001:db8:5301:125::10/64"])
         self.assertEqual(o["memory"]["used_pct"], 37.5)
+        self.assertEqual(o["disk_alerts"], {"warning": "10%", "critical": "5%"})
+        self.assertEqual(o["disks"][0]["level"], "ok")
         self.assertEqual(len(o["services"]), 5)
         self.assertFalse(o["docker"]["stale"])
         self.assertEqual([link["path"] for link in o["links"]],

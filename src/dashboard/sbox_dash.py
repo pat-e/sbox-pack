@@ -788,6 +788,9 @@ class Dashboard:
             "wireguard": health.get("wireguard"),
             "fail2ban": health.get("fail2ban"),
             "failed_units": health.get("failed_units") or [],
+            # The levels from /etc/sbox-pack/alerts.conf, as written there.
+            "disk_alerts": {k: ((health.get("disk_alerts") or {}).get(k) or {}).get("value")
+                            for k in ("warning", "critical")},
             "health_generated": health.get("generated"),
             "alerts": visible_alerts(store, acks),
             "services": [{"unit": u, "label": self.labels[u], "actions": self.whitelist[u], **units.get(u, {})}

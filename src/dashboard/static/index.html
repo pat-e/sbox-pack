@@ -308,14 +308,22 @@ function renderRam(o) {
     bar(m.used_pct, m.used_pct > 90 ? "red" : m.used_pct > 75 ? "yellow" : ""), el("div", { class: "muted", text: `RAM utilization at ${m.used_pct} %` }));
 }
 function renderHealth(o) {
+  const levels = o.disk_alerts || {};
   fill($("health"), [["Failed units", o.failed_units.length ? o.failed_units.join(", ") : "none"],
+    ...(levels.warning || levels.critical ? [["Disk alerts", `warning below ${levels.warning || "off"} free, critical below ${levels.critical || "off"} (/etc/sbox-pack/alerts.conf)`]] : []),
     ["Health data", o.health_generated || "missing (sbox-health.timer)"]]
     .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
+}
+// The disk bar follows sbox-health's level (DISK_WARN_FREE / DISK_CRITICAL_FREE
+// in /etc/sbox-pack/alerts.conf); health data from before that has none.
+function diskColor(d) {
+  if (d.level) return d.level === "critical" ? "red" : d.level === "warning" ? "yellow" : "";
+  return d.used_pct > 90 ? "red" : "";
 }
 function renderDisks(o) {
   fill($("disks"), o.disks.length ? el("table", {}, el("tr", {}, el("th", { text: "Mount" }), el("th", { class: "num", text: "Used" }),
     el("th", { class: "num", text: "Free" }), el("th", { class: "num", text: "Total" })),
-    o.disks.map((d) => el("tr", {}, el("td", {}, d.mount, bar(d.used_pct, d.used_pct > 90 ? "red" : "")), el("td", { class: "num", text: d.used_h }),
+    o.disks.map((d) => el("tr", {}, el("td", {}, d.mount, bar(d.used_pct, diskColor(d))), el("td", { class: "num", text: d.used_h }),
       el("td", { class: "num", text: d.free_h }), el("td", { class: "num", text: d.total_h })))) : el("span", { class: "muted", text: "no data" }));
 }
 function renderRaid(o) {

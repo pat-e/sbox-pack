@@ -157,6 +157,15 @@ follows later releases.
   - **Purge** hides history older than 30, 60 or 90 days, or all of it, on this page and in the export. Current alerts are never purged.
   - The server itself keeps the newest 1000 history entries. To delete them for real: `sudo sbox-alert purge 30` (or `all`); `sudo sbox-alert history` lists them in the terminal.
 
+Disk space alerts start when a filesystem's free space drops below **10 %** (a warning) and **5 %** (critical); the disk bar turns yellow and red at the same points. On big disks a percentage warns far too early (10 % of 29 TiB is almost 3 TiB), so the levels are yours to set in `/etc/sbox-pack/alerts.conf`, as a percentage or an amount:
+
+```
+DISK_WARN_FREE=1TiB
+DISK_CRITICAL_FREE=300GiB
+```
+
+`GB`/`TB` are decimal units as on disk labels, `GiB`/`TiB` (or `G`/`T`) binary units as the dashboard and `df -h` show them, and `off` turns a level off. The file explains itself; the dashboard follows within a minute, and its Health page shows the levels in use. sbox-pack installs the file once and never changes it afterwards. A value it cannot read raises an alert of its own, and the default applies until it is fixed.
+
 Certificate alerts follow the certificate's lifetime: a warning when less than a quarter of it is left (certbot renews with a third left, so it has been failing for days), and a separate critical alert under 7 days.
 
 The service buttons start, stop, restart, enable or disable the bare services of installed apps (nginx only reload/restart).

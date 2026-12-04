@@ -2081,6 +2081,25 @@ sbox_docker_gateway() {
 # `sudo sbox update` (update-docker.sh: sbox_docker_network_sync).
 # ---------------------------------------------------------------------------
 
+# /etc/sbox-pack/alerts.conf: the disk space levels for the dashboard's
+# alerts (DISK_WARN_FREE, DISK_CRITICAL_FREE; read by sbox-health every
+# minute). Installed once from the template by the base app and migration
+# 0019, then it is the user's: never overwritten, so not tracked by
+# sbox_install_file either.
+sbox_alerts_conf() {
+  local dst="${SBOX_ALERTS_CONF:-/etc/sbox-pack/alerts.conf}"
+  if [[ -e "${dst}" ]]; then
+    log "Disk space alerts: ${dst} is yours, left as it is."
+    return 0
+  fi
+  if sbox_dry_run; then
+    log "[dry-run] would install ${dst} (disk space alerts: warning below 10 % free, critical below 5 %)."
+    return 0
+  fi
+  install -D -m 0644 "${SBOX_ROOT}/health/alerts.conf" "${dst}"
+  sbox_note "Disk space alerts: a warning below 10 % free and a critical alert below 5 %. On big disks an amount fits better, for example DISK_WARN_FREE=1TiB and DISK_CRITICAL_FREE=300GiB in ${dst} (sudo nano ${dst}); the dashboard follows within a minute."
+}
+
 # The IPv4 address and the interface this server reaches the internet with:
 # those of the default route Linux actually uses (lowest metric). With several
 # network cards the first "scope global" address, or the first default route,

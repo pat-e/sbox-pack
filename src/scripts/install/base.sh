@@ -13,6 +13,8 @@
 #     only fail there.
 #   - sbox-health.timer: every minute sbox-health writes
 #     /run/sbox-pack/health.json and keeps the health alerts in step.
+#   - /etc/sbox-pack/alerts.conf: when disk space alerts start (installed
+#     once, then the user's; sbox_alerts_conf).
 #   - TCP congestion control BBR instead of cubic:
 #     /etc/sysctl.d/60-sbox-tcp-bbr.conf (sysctl/ says why), set right away.
 #   - SSH: asks for the port and renders /etc/ssh/sshd_config.d/10-sbox.conf
@@ -112,6 +114,7 @@ sbox_tcp_bbr
 sbox_install_file "${SBOX_ROOT}/systemd/sbox-health.service" /etc/systemd/system/sbox-health.service 0644
 sbox_install_file "${SBOX_ROOT}/systemd/sbox-health.timer" /etc/systemd/system/sbox-health.timer 0644
 sbox_systemctl daemon-reload
+sbox_alerts_conf
 sbox_systemctl enable --now sbox-health.timer
 
 # --- SSH (applied last, by sbox_finish) -----------------------------------

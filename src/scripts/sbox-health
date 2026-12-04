@@ -19,8 +19,16 @@ What it reads:
                 (read directly, so the data survives a reboot of /run)
 
 Alerts it keeps in step: a degraded or inactive array (critical), a disk
-whose SMART health check fails (critical), a filesystem over 90 % (warning),
-each failed systemd unit (warning), and per certificate in /etc/nginx/ssl:
+whose SMART health check fails (critical), each failed systemd unit
+(warning), and:
+  disk space               free space below DISK_WARN_FREE (warning) or
+                           DISK_CRITICAL_FREE (critical) from
+                           /etc/sbox-pack/alerts.conf (default 10 % and 5 %;
+                           percent or an amount such as 1TiB). One alert id
+                           per level, so acknowledging the warning does not
+                           hide the critical one. A value it cannot read is a
+                           warning of its own, and the default is used.
+and per certificate in /etc/nginx/ssl:
   renewal late (warning)   less than a quarter of its lifetime left. Debian
                            13's certbot renews at two thirds of the lifetime
                            (a third left), so this means certbot has failed
@@ -53,7 +61,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-DISK_FULL_PCT = 90.0
+ALERTS_CONF_DEFAULT = "/etc/sbox-pack/alerts.conf"
+# Free space below these raises a warning / a critical alert; alerts.conf
+# overrides them.
+DISK_DEFAULTS = {"DISK_WARN_FREE": "10%", "DISK_CRITICAL_FREE": "5%"}
+DISK_LEVEL_KEYS = (("critical", "DISK_CRITICAL_FREE"), ("warning", "DISK_WARN_FREE"))
+# Decimal units as on disk labels; binary ones as df -h and the dashboard show.
+# A bare G or T means GiB or TiB, as in df -h.
+SIZE_UNITS = {
+    "B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12, "PB": 10**15,
+    "K": 2**10, "KIB": 2**10, "M": 2**20, "MIB": 2**20, "G": 2**30, "GIB": 2**30,
+    "T": 2**40, "TIB": 2**40, "P": 2**50, "PIB": 2**50,
+}
+FREE_VALUE = re.compile(r"^(\d+(?:\.\d+)?)\s*(%|[A-Za-z]+)$")
 # Warn when less than this share of a certificate's lifetime is left (certbot
 # renews with a third left), and give the separate critical alert below this
 # many days.
@@ -71,6 +91,85 @@ MD_SYNC = re.compile(r"\b(recovery|resync|reshape|check)\s*=\s*([\d.]+)%")
 
 def now() -> str:
     return datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat()
+
+
+def iec(n: float) -> str:
+    value = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(value) < 1024 or unit == "TiB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TiB"
+
+
+def parse_free(text: str) -> tuple[str, float] | None:
+    """An alerts.conf level: "10%" -> ("pct", 10.0), "2TiB" -> ("bytes", 2**41),
+    "off" -> None. Raises ValueError with a reason a user can act on."""
+    value = text.strip().strip("\"'").strip()
+    if value.lower() == "off":
+        return None
+    match = FREE_VALUE.match(value)
+    if not match:
+        raise ValueError(f"{value!r} is not a number with a unit (10%, 500GiB, 2TB) or off")
+    number, unit = float(match.group(1)), match.group(2)
+    if unit == "%":
+        if number > 100:
+            raise ValueError(f"{value!r} is more than 100%")
+        return ("pct", number)
+    factor = SIZE_UNITS.get(unit.upper())
+    if factor is None:
+        raise ValueError(f"{value!r} has an unknown unit {unit!r} (use %, MB, GB, TB, MiB, GiB or TiB)")
+    return ("bytes", number * factor)
+
+
+def disk_levels(path: Path) -> dict[str, Any]:
+    """The disk space levels from alerts.conf, falling back to DISK_DEFAULTS.
+
+    {"critical": {"key", "value", "limit"}, "warning": {...}, "errors": [...]};
+    limit is parse_free()'s result as a list (JSON), or None for off.
+    """
+    raw = dict(DISK_DEFAULTS)
+    errors: list[str] = []
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        text = ""
+    except OSError as exc:
+        text = ""
+        errors.append(f"cannot read it ({exc.strerror})")
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep or key not in DISK_DEFAULTS:
+            errors.append(f"line {number}: unknown setting {key!r}")
+            continue
+        raw[key] = value.strip()
+    levels: dict[str, Any] = {"errors": errors}
+    for name, key in DISK_LEVEL_KEYS:
+        try:
+            limit = parse_free(raw[key])
+        except ValueError as exc:
+            errors.append(f"{key}: {exc}; using {DISK_DEFAULTS[key]}")
+            raw[key] = DISK_DEFAULTS[key]
+            limit = parse_free(raw[key])
+        levels[name] = {"key": key, "value": raw[key], "limit": list(limit) if limit else None}
+    return levels
+
+
+def disk_level(fs: Mapping[str, Any], levels: Mapping[str, Any]) -> str:
+    """ "critical", "warning" or "ok" for one filesystem of disk_usage()."""
+    free_pct = 100.0 - float(fs.get("used_pct", 0.0))
+    for name, _key in DISK_LEVEL_KEYS:
+        limit = levels[name]["limit"]
+        if limit is None:
+            continue
+        kind, amount = limit
+        if (free_pct < amount) if kind == "pct" else (float(fs.get("free", 0)) < amount):
+            return name
+    return "ok"
 
 
 def parse_mdstat(text: str) -> list[dict[str, Any]]:
@@ -338,10 +437,22 @@ def conditions(snapshot: Mapping[str, Any]) -> list[dict[str, str]]:
         if disk.get("passed") is False:
             found.append({"id": f"health:smart-failed:{disk['device']}", "severity": "critical",
                           "message": f"{disk['device']} fails its SMART health check"})
+    levels = snapshot.get("disk_alerts") or disk_levels(Path("/nonexistent"))
+    conf = snapshot.get("alerts_conf", ALERTS_CONF_DEFAULT)
     for fs in snapshot["disks"]:
-        if fs["used_pct"] > DISK_FULL_PCT:
-            found.append({"id": f"health:disk-full:{fs['mount']}", "severity": "warning",
-                          "message": f"{fs['mount']} is {fs['used_pct']}% full"})
+        level = fs.get("level") or disk_level(fs, levels)
+        if level == "ok":
+            continue
+        # Separate ids, like the certificate alerts: acknowledging the
+        # warning must not hide the critical alert that may follow.
+        alert = "disk-full" if level == "warning" else "disk-critical"
+        free = f"{iec(fs['free'])} free" if "free" in fs else "free"
+        message = (f"{fs['mount']} has {free} ({100.0 - float(fs['used_pct']):.1f} %), "
+                   f"below {levels[level]['key']}={levels[level]['value']} in {conf}")
+        found.append({"id": f"health:{alert}:{fs['mount']}", "severity": level, "message": message})
+    if levels.get("errors"):
+        found.append({"id": "health:alerts-conf", "severity": "warning",
+                      "message": f"{conf}: " + "; ".join(levels["errors"])})
     web_host = snapshot.get("web_host")
     for cert in snapshot.get("certs", []):
         host, left = cert["host"], cert["days_left"]
@@ -391,6 +502,11 @@ def main(env: Mapping[str, str]) -> int:
     except OSError:
         mdstat = ""
     web = web_host(Path(env.get("SBOX_CONF", "/etc/sbox-pack/sbox.conf")))
+    alerts_conf = env.get("SBOX_ALERTS_CONF", ALERTS_CONF_DEFAULT)
+    levels = disk_levels(Path(alerts_conf))
+    disks = disk_usage(parse_mounts((proc / "mounts").read_text()))
+    for fs in disks:
+        fs["level"] = disk_level(fs, levels)
     snapshot: dict[str, Any] = {
         "version": 1,
         "generated": now(),
@@ -400,7 +516,9 @@ def main(env: Mapping[str, str]) -> int:
         "host": web,
         "raid": parse_mdstat(mdstat),
         "smart": smart_cached(run_dir / "smart-cache.json"),
-        "disks": disk_usage(parse_mounts((proc / "mounts").read_text())),
+        "disks": disks,
+        "disk_alerts": levels,
+        "alerts_conf": alerts_conf,
         "failed_units": failed_units(),
         "web_host": web,
         "certs": certificates(Path(env.get("SBOX_NGINX_SSL", "/etc/nginx/ssl"))),

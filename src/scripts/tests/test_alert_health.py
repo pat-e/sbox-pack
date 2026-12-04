@@ -88,15 +88,57 @@ class MdstatTest(unittest.TestCase):
 
 class HealthConditionsTest(unittest.TestCase):
     def test_disk_smart_and_units(self) -> None:
+        # Without alerts.conf: warning below 10 % free, critical below 5 %
+        # (the old fixed rule was "over 90 % used").
         snapshot = {
             "raid": [],
             "smart": [{"device": "/dev/sda", "passed": False}, {"device": "/dev/sdb", "passed": None}],
-            "disks": [{"mount": "/", "used_pct": 91.5}, {"mount": "/home", "used_pct": 90.0}],
+            "disks": [{"mount": "/", "used_pct": 91.5}, {"mount": "/home", "used_pct": 90.0},
+                      {"mount": "/srv", "used_pct": 96.0, "free": 4 * 2**30}],
             "failed_units": ["mdmonitor.service"],
         }
-        ids = [c["id"] for c in health.conditions(snapshot)]
-        self.assertEqual(ids, ["health:smart-failed:/dev/sda", "health:disk-full:/",
-                               "health:unit-failed:mdmonitor.service"])
+        found = health.conditions(snapshot)
+        self.assertEqual([c["id"] for c in found],
+                         ["health:smart-failed:/dev/sda", "health:disk-full:/", "health:disk-critical:/srv",
+                          "health:unit-failed:mdmonitor.service"])
+        self.assertEqual(found[2]["severity"], "critical")
+        self.assertIn("/srv has 4.0 GiB free (4.0 %), below DISK_CRITICAL_FREE=5%", found[2]["message"])
+
+    def test_parse_free(self) -> None:
+        self.assertEqual(health.parse_free("10%"), ("pct", 10.0))
+        self.assertEqual(health.parse_free(" 2.5 % "), ("pct", 2.5))
+        self.assertEqual(health.parse_free("2TB"), ("bytes", 2e12))
+        self.assertEqual(health.parse_free("1TiB"), ("bytes", float(2**40)))
+        self.assertEqual(health.parse_free("300gib"), ("bytes", 300.0 * 2**30))
+        self.assertEqual(health.parse_free("500 G"), ("bytes", 500.0 * 2**30))
+        self.assertEqual(health.parse_free('"750MB"'), ("bytes", 750e6))
+        self.assertIsNone(health.parse_free("off"))
+        for bad in ("", "10", "ten%", "5 apples", "150%", "-1%"):
+            with self.assertRaises(ValueError, msg=bad):
+                health.parse_free(bad)
+
+    def test_disk_levels_from_alerts_conf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "alerts.conf"
+            self.assertEqual(health.disk_levels(conf)["warning"]["value"], "10%")  # no file: defaults
+            conf.write_text("# big disks\nDISK_WARN_FREE = 1TiB   # about 3 %\nDISK_CRITICAL_FREE=off\n")
+            levels = health.disk_levels(conf)
+            self.assertEqual(levels["errors"], [])
+            self.assertEqual((levels["warning"]["value"], levels["warning"]["limit"]), ("1TiB", ["bytes", 2.0**40]))
+            self.assertIsNone(levels["critical"]["limit"])
+            big = {"mount": "/", "used_pct": 97.0, "free": 900 * 2**30}
+            self.assertEqual(health.disk_level(big, levels), "warning")  # critical is off
+            self.assertEqual(health.disk_level({**big, "free": 2**41}, levels), "ok")
+            conf.write_text("DISK_WARN_FREE=lots\nDISK_WARNING=5%\n")
+            levels = health.disk_levels(conf)
+            self.assertEqual(levels["warning"]["value"], "10%")
+            self.assertEqual(len(levels["errors"]), 2)
+            snapshot = {"raid": [], "smart": [], "failed_units": [], "disk_alerts": levels,
+                        "alerts_conf": str(conf), "disks": [{"mount": "/", "used_pct": 50.0, "free": 2**40}]}
+            (cond,) = health.conditions(snapshot)
+            self.assertEqual((cond["id"], cond["severity"]), ("health:alerts-conf", "warning"))
+            self.assertIn("unknown setting 'DISK_WARNING'", cond["message"])
+            self.assertIn("'lots' is not a number", cond["message"])
 
     def test_certificates(self) -> None:
         today = health.datetime.datetime(2026, 11, 29, tzinfo=health.datetime.UTC)
