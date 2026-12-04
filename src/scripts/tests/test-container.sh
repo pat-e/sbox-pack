@@ -709,6 +709,13 @@ done
 grep -q 'private key' /etc/sbox-pack/wireguard/seed.vpn-client.env || fail "VPN client env has no warning comment"
 sbox wg peer add phone --dns 9.9.9.9 >/tmp/wg1 2>&1 || { cat /tmp/wg1; fail "sbox wg peer add"; }
 grep -qx 'AllowedIPs = 10.100.0.3/32' "$wgc" || fail "the second peer is not 10.100.0.3"
+# The client file in Swizzin's commented style: DNS as asked, keepalive
+# commented out with its note, no BlockDNS line (wg-quick and the official
+# apps refuse it), and wg-quick still parses it.
+pc=/etc/sbox-pack/wireguard/phone.conf
+grep -qx 'DNS = 9.9.9.9' $pc && grep -qx '#PersistentKeepalive = 25' $pc && grep -q '^# This is for when you are behind a NAT' $pc || { cat $pc | grep -v Key; fail "client config comments"; }
+if grep -q '^PersistentKeepalive\|^BlockDNS' $pc; then fail "client config has an active PersistentKeepalive or a BlockDNS line"; fi
+wg-quick strip $pc >/tmp/pstrip && grep -q '^PrivateKey' /tmp/pstrip || fail "wg-quick cannot parse the client config"
 if grep -qF -- "$(grep '^PrivateKey' /etc/sbox-pack/wireguard/phone.conf | cut -d' ' -f3)" /tmp/wg1; then fail "peer add printed the private key"; fi
 sbox wg peer list >/tmp/wg2 2>&1 && grep -q '^phone  *10.100.0.3' /tmp/wg2 || { cat /tmp/wg2; fail "sbox wg peer list"; }
 sbox wg peer show phone | grep -q 'phone.conf' || fail "sbox wg peer show"
@@ -723,6 +730,9 @@ cmp -s $uw/seed.conf /etc/sbox-pack/wireguard/seed.conf || fail "~/.wireguard/se
 if grep -rqF -- "$(cat /etc/wireguard/wg1000.key)" $uw; then fail "the server key is in ~/.wireguard"; fi
 su seed -s /bin/sh -c "qrencode -t ansiutf8 < $uw/seed.conf" >/dev/null || fail "seed cannot make a QR code from its copy"
 su seed -s /bin/sh -c "$uw/qr.sh" >/tmp/qr.out 2>&1 && grep -q 'as a QR code' /tmp/qr.out || { cat /tmp/qr.out; fail "~/.wireguard/qr.sh"; }
+# Without the comment lines: with them the code is ~136 columns wide.
+w=$(sed -n 2p /tmp/qr.out | LC_ALL=C.UTF-8 wc -m)
+[ "$w" -le 95 ] || fail "qr.sh's QR code is $w columns wide (comment lines left in?)"
 [ "$(stat -c '%a %U' $uw/qr.sh $uw/README.txt | paste -sd,)" = "700 seed,600 seed" ] && grep -q '^  seed: seed.conf' $uw/README.txt && grep -q 'qr.sh <peer>' $uw/README.txt || fail "~/.wireguard/README.txt or qr.sh: $(cat $uw/README.txt 2>&1)"
 sbox wg peer add tablet >/dev/null 2>&1 && [ -f $uw/tablet.conf ] || fail "peer add made no copy in ~/.wireguard"
 grep -q '^  tablet: tablet.conf' $uw/README.txt || fail "README.txt does not list the new peer"
