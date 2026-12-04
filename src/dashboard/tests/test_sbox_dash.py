@@ -93,6 +93,24 @@ class FormulaTest(unittest.TestCase):
         self.assertEqual(dash.ncpu_from_stat((SAMPLE / "proc" / "stat").read_text()), 4)
 
 
+class FaviconTest(unittest.TestCase):
+    def test_favicon_is_docs_icon(self) -> None:
+        """The page's favicon is docs/icon.svg as a data: URI (the CSP allows
+        img-src data:; no extra request). The repo's docs/ sits next to src/."""
+        icon = DASH.parent.parent / "docs" / "icon.svg"
+        if not icon.exists():
+            self.skipTest("no docs/icon.svg (not a repository checkout)")
+        page = (DASH / "static" / "index.html").read_text()
+        match = re.search(r'<link rel="icon" type="image/svg\+xml" href="data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)">', page)
+        self.assertIsNotNone(match, "no favicon link in index.html")
+        assert match is not None
+        self.assertEqual(base64.b64decode(match.group(1)).decode(), icon.read_text(),
+                         "index.html's favicon differs from docs/icon.svg: embed it again")
+        # Browsers drop an SVG that is not well-formed XML ("--" in a comment).
+        import xml.dom.minidom
+        xml.dom.minidom.parseString(icon.read_text())
+
+
 class VnstatTest(unittest.TestCase):
     def test_real_vnstat_json(self) -> None:
         docs = {m: (SAMPLE / "vnstat" / f"{m}.json").read_text() for m in ("h", "d", "m", "t")}
