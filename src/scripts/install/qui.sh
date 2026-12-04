@@ -33,4 +33,4 @@ log "qui app: qui in ~/docker."
 sbox_docker_app_install qui
 sbox_app_login qui fresh
 sbox_note "qui app done: https://$(sbox_web_host)/qui/"
-sbox_note "In qui, add qBittorrent as http://qbittorrent:10767 with the same login."
+sbox_note "In qui, add qBittorrent as http://qbittorrent:10767 with qBittorrent's API key (Authentication: API key): ~/step_by_step_guide.txt says how to make it and print it."

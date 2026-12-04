@@ -2409,7 +2409,7 @@ sbox_app_login() {
       fi
       sbox_compose start qbittorrent
       pw=""
-      sbox_note "qBittorrent login for other apps (qui, Sonarr): ${user} with the master password."
+      sbox_note "qBittorrent login for other apps (Sonarr, Prowlarr): ${user} with the master password. qui uses qBittorrent's API key instead (~/step_by_step_guide.txt)."
       sbox_app_sso qbittorrent
       return 0
       ;;
