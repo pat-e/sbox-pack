@@ -435,13 +435,16 @@ python3 -c 'import json; d = json.load(open("/run/sbox-pack/cert.json")); assert
 /opt/sbox-pack/scripts/sbox-health || fail "sbox-health with certificates"
 python3 - "$host" <<'PYEOF' || fail "health.json certs"
 import json, sys
-certs = {c["host"]: c for c in json.load(open("/run/sbox-pack/health.json"))["certs"]}
+health = json.load(open("/run/sbox-pack/health.json"))
+# The dashboard's header shows "host": the site's name, not a reverse-DNS name.
+assert health["host"] == health["web_host"] == sys.argv[1], (health["host"], health["web_host"])
+certs = {c["host"]: c for c in health["certs"]}
 assert certs[sys.argv[1]]["self_signed"], certs
 assert 75 <= certs["host.example.com"]["days_left"] <= 80, certs
 assert not certs["host.example.com"]["self_signed"] and certs["host.example.com"]["lifetime_days"] == 80, certs
 PYEOF
 /opt/sbox-pack/letsencrypt/sbox-le-install.sh --status >/dev/null || fail "sbox-le-install.sh --status"
-ok "deploy hook: copies, 0600 key, cert.json; health sees both certificates; le --status"
+ok "deploy hook: copies, 0600 key, cert.json; health sees both certificates and names the web host; le --status"
 
 # Placeholders left behind by a host name switch (migration 0011, and the LE
 # installer after its switch): an unused self-signed folder goes; the web
