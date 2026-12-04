@@ -67,15 +67,32 @@ log() {
   fi
 }
 
+# Errors and warnings stand out in a terminal: an empty line before and
+# after, errors bold red, warnings yellow. Only when stderr is a terminal,
+# so logs, pipes and tests get the plain line; NO_COLOR (no-color.org) or
+# TERM=dumb drops the colour, the empty lines stay.
+_sbox_shout() {
+  local colour=$1 text=$2
+  if [[ -t 2 ]]; then
+    if [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != dumb ]]; then
+      printf '\n\033[%sm%s\033[0m\n\n' "${colour}" "${text}" >&2
+    else
+      printf '\n%s\n\n' "${text}" >&2
+    fi
+  else
+    printf '%s\n' "${text}" >&2
+  fi
+}
+
 warn() {
-  printf 'sbox-pack: warning: %s\n' "$*" >&2
+  _sbox_shout '33' "sbox-pack: warning: $*"
   if [[ -n "${SBOX_LOG:-}" && -w "${SBOX_LOG}" ]]; then
     printf '%s warning: %s\n' "$(date -Is)" "$*" >>"${SBOX_LOG}" || true
   fi
 }
 
 die() {
-  printf 'sbox-pack: %s\n' "$*" >&2
+  _sbox_shout '1;31' "sbox-pack: $*"
   if [[ -n "${SBOX_LOG:-}" && -w "${SBOX_LOG}" ]]; then
     printf '%s error: %s\n' "$(date -Is)" "$*" >>"${SBOX_LOG}" || true
   fi

@@ -126,8 +126,18 @@ log() {
   printf '%s\n' "$*" >&2
 }
 
+# In a terminal an error stands out: empty lines around it, bold red (not
+# with NO_COLOR or TERM=dumb). Piped or logged, the plain line.
 die() {
-  printf 'sbox-pack: %s\n' "$*" >&2
+  if [[ -t 2 ]]; then
+    if [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != dumb ]]; then
+      printf '\n\033[1;31msbox-pack: %s\033[0m\n\n' "$*" >&2
+    else
+      printf '\nsbox-pack: %s\n\n' "$*" >&2
+    fi
+  else
+    printf 'sbox-pack: %s\n' "$*" >&2
+  fi
   exit 1
 }
 
