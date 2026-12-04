@@ -103,7 +103,8 @@ Categories keep each app's downloads apart: Sonarr uses `tv-sonarr` (torrents) a
 | `sudo sbox install <app...>` | Install apps |
 | `sudo sbox remove <app> [--purge]` | Remove an app. Its config is kept unless `--purge` |
 | `sbox list` | Installed and available apps |
-| `sudo sbox update [--check]` | Update sbox-pack, then packages and containers (see below) |
+| `sudo sbox update [--check]` | Update sbox-pack, then packages and containers (see below). `--check` also lists the Docker apps with a new image |
+| `sudo sbox update <docker-app>... [--check]` | Update only these Docker apps, e.g. `sudo sbox update sonarr` |
 | `sudo sbox update rclone [--check]` | Install rclone's newest release from GitHub |
 | `sudo sbox rollback` | Go back to the previous sbox-pack version |
 | `sudo sbox logins [app...]` | Set the apps' own logins to the master user and password |
@@ -138,14 +139,16 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
    - `--to <tag>` picks a newer release.
 2. **Migrations:** applies changes to sbox-pack's own config files, each one exactly once.
 3. **Packages:** `apt-get full-upgrade`. Config files you or sbox-pack changed are kept.
-4. **App hooks:** apps with an update step of their own (rclone).
-5. **Containers:** pulls the new images (every image follows `latest`; pin one in `~/docker/docker-compose.override.yml`). Only an app that got a new image is stopped, its settings saved as `~/backup/docker/<app>-before-update.7z` (7-Zip, one per app; `--no-backup` skips it) and started on the new image; every other app keeps running. Old images are removed. An image server can refuse downloads for a moment when many come at once (lscr.io: "error from registry: retry-after …"). The pull is then tried twice more (after 20 and 60 seconds); if images are still missing, the apps whose image arrived are updated, the others keep running the version they have, and `sbox update` finishes everything else and ends with an error: run it again later.
+4. **App hooks:** apps with an update step of their own (rclone, Syncthing's settings).
+5. **Containers:** asks each image server whether the image has changed (a small request that compares the image's digest and downloads nothing), then pulls only the images that changed. Every image follows `latest`; pin one in `~/docker/docker-compose.override.yml`. An image whose server does not answer the check is pulled to find out. Only an app that got a new image is stopped, its settings saved as `~/backup/docker/<app>-before-update.7z` (7-Zip, one per app; `--no-backup` skips it) and started on the new image; every other app keeps running. Old images are removed. An image server can refuse downloads for a moment when many come at once (lscr.io: "error from registry: retry-after …"). The pull is then tried twice more (after 20 and 60 seconds); if images are still missing, the apps whose image arrived are updated, the others keep running the version they have, and `sbox update` finishes everything else and ends with an error: run it again later.
 6. **Refresh:** firewall, fail2ban and the dashboard, as after every `sbox install`.
 
 sbox-pack has no version logic of its own for apps. Debian and the container images handle that.
 The exception is rclone: Debian 13's package is from 2022, so the `rclone` app installs the official
 `.deb` of rclone's newest GitHub release (checked against GitHub's SHA-256), and `sudo sbox update rclone`
 follows later releases.
+
+`sudo sbox update sonarr` (any installed Docker app, several at once too) does step 5 for those apps only: the image check, a pull if there is a new image, the backup and the switch, with the app's own hook first (Syncthing). Nothing else is updated, and an app you stopped stays stopped when it has no new image. `sudo sbox update --check` shows the installed and newest sbox-pack and, per Docker app, `up to date`, `UPDATE available` or `no answer from the image server`, without changing anything.
 
 ## Dashboard
 

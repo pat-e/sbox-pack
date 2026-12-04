@@ -28,6 +28,7 @@ Usage: sbox <command> [options]
   sbox install <app>...        install apps (and anything they need)
   sbox remove <app> [--purge]  remove an app; keep its config unless --purge
   sbox update [--check]        update sbox-pack, packages and containers (--check: only show)
+  sbox update <docker-app>...  only these Docker apps: new image if there is one (--check)
   sbox update rclone           newest rclone release (--check)
   sbox rollback                switch back to /opt/sbox-pack.prev
   sbox logins [app...]         single sign-on / master logins for the apps
@@ -77,7 +78,8 @@ EOF
 usage_update() {
   cat <<'EOF'
 Usage: sudo sbox update [--check] [--to TAG] [--no-backup] [--dry-run]
-       sudo sbox update <app> [--check] [...]
+       sudo sbox update <docker-app>... [--check] [--no-backup] [--dry-run]
+       sudo sbox update rclone [--check] [...]
 
 sbox update brings this server up to date, in this order:
   1. sbox-pack itself: the newest release, downloaded and checked against
@@ -86,19 +88,26 @@ sbox update brings this server up to date, in this order:
   2. the release's migrations (changes to sbox-pack's own config), once
   3. Debian packages (apt-get full-upgrade; changed config files are kept)
   4. apps with an update hook of their own (rclone)
-  5. the Docker apps: images pulled (all :latest); only an app with a new
-     image is stopped, saved as ~/backup/docker/<app>-before-update.7z (one
-     per app; --no-backup skips it) and started on the new image; the others
-     keep running; old images pruned
+  5. the Docker apps (all :latest): the image servers are asked which apps
+     have a new image, and only those images are downloaded; only an app
+     with a new image is stopped, saved as
+     ~/backup/docker/<app>-before-update.7z (one per app; --no-backup skips
+     it) and started on the new image; the others keep running; old images
+     pruned
   6. the usual refresh (firewall, fail2ban, dashboard)
 
 Which release: the newest final version (vX.Y.Z). A server that runs a test
 version (vX.Y.Z-rc.N) also takes newer test versions.
 
---check     show the installed and the newest release; change nothing
+--check     show the installed and the newest release and, with sudo, the
+            Docker apps that have a new image; change nothing
 --to TAG    update to this release (must be newer than the installed one)
 --dry-run   show what would happen
 --no-backup do not save an app's ~/docker/<app> before its new image
+
+sbox update <docker-app>... (e.g. sudo sbox update sonarr) updates only those
+Docker apps, as step 5 does: nothing else is updated or started. --check
+only shows whether they have a new image.
 
 sbox update rclone [--check] installs rclone's newest GitHub release when the
 installed one is older (sbox update rclone --help: --version for a pin).
@@ -345,15 +354,19 @@ cmd_wg() {
 
 cmd_update() {
   local check=0 to="" cont=0
-  # sbox update <app> [options]: that app's own update script, for apps that
-  # follow their creators' releases (rclone). It works on a local copy
-  # too, and its options (--check, ...) are its own.
+  # sbox update <docker-app>...: step 5 for these apps (cmd_update_docker_apps).
+  # sbox update <app> [options] for another app: that app's own update
+  # script, for apps that follow their creators' releases (rclone). It
+  # works on a local copy too, and its options (--check, ...) are its own.
   if [[ $# -gt 0 && "$1" != -* ]]; then
     local app=$1
-    shift
     sbox_app_known "${app}" || usage_error "unknown app: ${app}"
+    if [[ "${app}" != docker && "$(sbox_app_field "${app}" type)" == docker ]]; then
+      cmd_update_docker_apps "$@"
+    fi
+    shift
     local script="${SBOX_ROOT}/scripts/update/${app}.sh"
-    [[ -f "${script}" ]] || die "${app} has no update script of its own; it is updated with packages or containers."
+    [[ -f "${script}" ]] || die "${app} has no update of its own: sudo sbox update updates it with the Debian packages."
     sbox_marker_installed "${app}" || die "${app} is not installed."
     exec bash "${script}" "$@"
   fi
@@ -402,7 +415,10 @@ cmd_update() {
     printf 'installed: local\n'
     printf 'This copy came from a checkout. sbox update follows release tags.\n'
     printf 'Refresh the scripts with: sudo ./install.sh --local\n'
-    [[ "${check}" == 1 ]] && exit 0
+    if [[ "${check}" == 1 ]]; then
+      check_docker_images
+      exit 0
+    fi
     exit 1
   fi
   if [[ -n "${to}" ]]; then
@@ -419,12 +435,64 @@ cmd_update() {
     else
       printf 'sbox-pack is up to date (sudo sbox update still upgrades packages and containers).\n'
     fi
+    check_docker_images
     exit 0
   fi
   sbox_require_root "sbox update"
   sbox_assert_supported_os
   master_user >/dev/null
   sbox_update_run "${tag}" "${target}"
+}
+
+# sbox update --check, second part: the Docker images (the check runs
+# docker as root, so only with sudo).
+check_docker_images() {
+  sbox_marker_installed docker || return 0
+  printf '\n'
+  if [[ "$(id -u)" -ne 0 ]]; then
+    printf 'Docker images: sudo sbox update --check shows which apps have a new image.\n'
+    return 0
+  fi
+  bash "${SBOX_ROOT}/scripts/update-docker.sh" --check || true
+}
+
+# sbox update <docker-app>... [--check] [--no-backup] [--dry-run]: steps 4
+# and 5 of sbox update for these apps only: the app's update hook if it has
+# one (Syncthing), then update-docker.sh with the app names.
+cmd_update_docker_apps() {
+  local arg app hook
+  local -a apps=() opts=()
+  for arg in "$@"; do
+    case "${arg}" in
+      -h | --help)
+        usage_update
+        exit 0
+        ;;
+      --check | --dry-run) opts+=("${arg}") ;;
+      --no-backup) export SBOX_UPDATE_NO_BACKUP=1 ;;
+      -*) usage_error "unknown argument: ${arg}" ;;
+      *) apps+=("${arg}") ;;
+    esac
+  done
+  for app in "${apps[@]}"; do
+    sbox_app_known "${app}" || usage_error "unknown app: ${app}"
+    if [[ "${app}" == docker || "$(sbox_app_field "${app}" type)" != docker ]]; then
+      die "${app} is not a Docker app: sudo sbox update ${app} works only for Docker apps and rclone."
+    fi
+    sbox_marker_installed "${app}" || die "${app} is not installed."
+  done
+  sbox_require_root "sbox update ${apps[*]}"
+  if [[ " ${opts[*]} " != *" --check "* ]]; then
+    # Not at the same time as sbox update or a dashboard container button.
+    sbox_update_lock
+    for app in "${apps[@]}"; do
+      hook="${SBOX_ROOT}/scripts/update/${app}.sh"
+      [[ -f "${hook}" ]] || continue
+      log "Update hook of ${app}."
+      bash "${hook}" "${opts[@]}" || die "the update hook of ${app} failed (see above)."
+    done
+  fi
+  exec bash "${SBOX_ROOT}/scripts/update-docker.sh" "${opts[@]}" "${apps[@]}"
 }
 
 cmd_rollback() {
