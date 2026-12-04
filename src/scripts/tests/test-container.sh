@@ -863,6 +863,13 @@ for f in rutorrent rpc webdav; do
   cmp -s /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/$f.htpasswd && [ "$(stat -c '%a %U' /home/seed/docker/rtorrent/passwd/$f.htpasswd)" = "600 seed" ] || fail "$f.htpasswd is not a 0600 copy of the login"
 done
 [ -f /etc/nginx/conf.d/sbox-rutorrent.conf ] && [ -f /etc/nginx/apps/rtorrent.conf ] && nginx -t 2>/dev/null || fail "rtorrent nginx files"
+# Migration 0020: an existing server gets the current cross-site map (add-ons
+# allowed). The copy from before is simulated by dropping those lines.
+grep -v 'extension://' /etc/nginx/conf.d/sbox-rutorrent.conf >/tmp/rut-old.conf && cp /tmp/rut-old.conf /etc/nginx/conf.d/sbox-rutorrent.conf
+! grep -q 'extension://' /etc/nginx/conf.d/sbox-rutorrent.conf || fail "test setup: the old map still allows add-ons"
+bash /src/src/scripts/migrations/0020-rutorrent-addons.sh >/tmp/m20.out 2>&1 || { cat /tmp/m20.out; fail "migration 0020 failed"; }
+cmp -s /opt/sbox-pack/nginx/conf.d/sbox-rutorrent.conf /etc/nginx/conf.d/sbox-rutorrent.conf && nginx -t 2>/dev/null || fail "migration 0020 did not install the current sbox-rutorrent.conf"
+bash /src/src/scripts/migrations/0020-rutorrent-addons.sh >/dev/null 2>&1 || fail "migration 0020 is not idempotent"
 [ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/)" = 401 ] || fail "/rutorrent/ without a login"
 # A changed login reaches the copies with the next install run.
 cp -p /etc/htpasswd.d/htpasswd.seed /tmp/ht.bak && printf 'seed:$2y$05$changedchangedchangedchangedchangedchangedchangedcha\n' >/etc/htpasswd.d/htpasswd.seed
