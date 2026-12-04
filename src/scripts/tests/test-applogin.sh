@@ -277,8 +277,37 @@ for want in "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:   
   grep -qF "${want}" "${g}" || { cat "${g}"; fail "guide misses: ${want}"; }
 done
 if grep -qF -e "${key}" -e "${skey}" -e "${pkey}" "${g}" || grep -qF -f /root/pw "${g}"; then fail "a key or the password is in the guide"; fi
+# qui connects to qBittorrent with qBittorrent's API key, as the guide says:
+# make the key (the WebUI's Generate icon calls app/rotateAPIKey), print it
+# with the guide's own command as seed, and let qui add and test the instance.
+qkey=$(curl -s -X POST http://127.0.0.1:10767/api/v2/app/rotateAPIKey | python3 -c 'import json, sys; print(json.load(sys.stdin)["apiKey"])') &&
+  [[ "${qkey}" == qbt_* ]] || fail "qBittorrent made no API key"
+qcmd=$(grep -m1 "^  sed -n 's/^APIKey=" "${g}" | sed 's/^  //')
+[ -n "${qcmd}" ] || { cat "${g}"; fail "guide: no command that prints qBittorrent's API key"; }
+for i in $(seq 30); do
+  got=$(runuser -u seed -- bash -c "cd && ${qcmd}" 2>/dev/null) || true
+  [ "${got}" = "${qkey}" ] && break
+  sleep 1
+done
+[ "${got}" = "${qkey}" ] || fail "the guide's command prints '${got}', not qBittorrent's API key"
+[ "$(docker exec prowlarr curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${qkey}" http://qbittorrent:10767/api/v2/app/version)" = 200 ] ||
+  fail "qBittorrent refuses its API key from another container"
+jar=$(mktemp)
+curl -s -c "${jar}" -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:10334/qui/api/auth/login < <(python3 -c 'import json, sys; print(json.dumps({"username": "seed", "password": open("/root/pw").read().strip()}))')
+qid=$(python3 -c 'import json, sys; print(json.dumps({"name": "qBittorrent", "host": "http://qbittorrent:10767", "apiKey": sys.argv[1]}))' "${qkey}" |
+  curl -s -b "${jar}" -X POST -H 'Content-Type: application/json' -H 'X-Requested-With: XMLHttpRequest' --data-binary @- http://127.0.0.1:10334/qui/api/instances |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])') || fail "qui did not add the qBittorrent instance with the API key"
+for i in $(seq 20); do
+  qt=$(curl -s -b "${jar}" -X POST -H 'X-Requested-With: XMLHttpRequest' "http://127.0.0.1:10334/qui/api/instances/${qid}/test") || true
+  python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("connected") else 1)' "${qt}" 2>/dev/null && break
+  sleep 2
+done
+python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("connected") else 1)' "${qt}" 2>/dev/null ||
+  fail "qui cannot reach qBittorrent with the guide's values (API key): ${qt}"
+rm -f "${jar}"
+grep -qF "Authentication:   API key" "${g}" && ! grep -qF -e "${qkey}" "${g}" || fail "guide: qui step without the API key, or with the key itself"
 [ "$(grep -c 'step_by_step_guide.txt (kept up to date' /home/seed/install_log.txt)" = 1 ] || fail "the guide note should be written once"
-ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories; migration 0021 saves a category SABnzbd held in memory only, and both survive a restart) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; SABnzbd's folders under ~/Downloads (migration 0018 moves only defaults, notes old downloads); guide 0600, no keys, noted once"
+ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories; migration 0021 saves a category SABnzbd held in memory only, and both survive a restart) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; qui reaches qBittorrent with its API key (printed by the guide's command); SABnzbd's folders under ~/Downloads (migration 0018 moves only defaults, notes old downloads); guide 0600, no keys, noted once"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }
@@ -476,7 +505,7 @@ python3 /tmp/arrsaved.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" >/tmp/save
   { cat /tmp/saved.out; fail "a saved download client in Sonarr or Prowlarr fails with the new password"; }
 [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:19754/filebrowser/api/login)" = 403 ] || fail "filebrowser still takes the old password"
 [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:10334/qui/api/auth/login)" = 401 ] || fail "qui still takes the old password"
-grep -q 'Change by hand: qui: the password of its qBittorrent instance' /home/seed/install_log.txt || fail "no qui note after sbox passwd"
+grep -q 'Change by hand: qui: its qBittorrent instance, only if it logs in with user and password' /home/seed/install_log.txt || fail "no qui note after sbox passwd"
 ok "sbox passwd <master> with the apps running: qBittorrent, FileBrowser and qui take the new password (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
 
 # BBR (base app, migration 0016). This privileged test container has its

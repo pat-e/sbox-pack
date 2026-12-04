@@ -2540,7 +2540,7 @@ sbox_master_password_change() {
   sbox_shred_password_file || true
   sbox_note "New master password for ${user}: Linux login (SSH, sudo, FTP), web login, and every app that uses the master login. Browsers ask for the new web login on their next page."
   if sbox_marker_installed qui; then
-    manual+=("qui: the password of its qBittorrent instance (Settings > Instances)")
+    manual+=("qui: its qBittorrent instance, only if it logs in with user and password instead of the API key (Settings > Instances)")
   fi
   if sbox_marker_installed jellyfin; then
     manual+=("Jellyfin, if its first-start wizard was done before sbox-pack set the login: Dashboard > Users")
@@ -3434,10 +3434,16 @@ EOF
   if [[ -n "${has[qui]:-}" && -n "${has[qbittorrent]:-}" ]]; then
     _step "qui: connect qBittorrent"
     cat <<EOF
+qui logs in to qBittorrent with qBittorrent's API key (a new password then
+does not affect it). Make the key once: https://${host}/qbittorrent/ >
+Tools > Options > WebUI > API Key > the Generate icon. Print it with
+  sed -n 's/^APIKey=//p' ~/docker/qbittorrent/qBittorrent/qBittorrent.conf
+(Generating it again replaces the key: then put the new one into qui.)
 Open https://${host}/qui/ > add an instance
+  Name:             qBittorrent
   URL:              http://qbittorrent:10767
-  Username:         ${user}
-  Password:         your password
+  Authentication:   API key
+  API key:          the key (starts with qbt_)
 EOF
   fi
   if ((n == 0)); then
