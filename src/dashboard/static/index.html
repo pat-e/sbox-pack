@@ -70,6 +70,9 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Disks: the numbers row, then a full-width bar row as in the RAM box. */
+tr.disknums td { border-bottom: 0; padding-bottom: 2px; }
+tr.diskbar td { padding-top: 0; }
 .scroll { overflow-x: auto; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
 /* System: load on the left, fastfetch's facts on the right (below when narrow). */
@@ -327,8 +330,11 @@ function diskColor(d) {
 function renderDisks(o) {
   fill($("disks"), o.disks.length ? el("table", {}, el("tr", {}, el("th", { text: "Mount" }), el("th", { class: "num", text: "Used" }),
     el("th", { class: "num", text: "Free" }), el("th", { class: "num", text: "Total" })),
-    o.disks.map((d) => el("tr", {}, el("td", {}, d.mount, bar(d.used_pct, diskColor(d))), el("td", { class: "num", text: d.used_h }),
-      el("td", { class: "num", text: d.free_h }), el("td", { class: "num", text: d.total_h })))) : el("span", { class: "muted", text: "no data" }));
+    o.disks.flatMap((d) => [
+      el("tr", { class: "disknums" }, el("td", { text: d.mount }), el("td", { class: "num", text: d.used_h }),
+        el("td", { class: "num", text: d.free_h }), el("td", { class: "num", text: d.total_h })),
+      el("tr", { class: "diskbar" }, el("td", { colspan: "4" }, bar(d.used_pct, diskColor(d)),
+        el("div", { class: "muted", text: `Disk utilization at ${d.used_pct} %` })))])) : el("span", { class: "muted", text: "no data" }));
 }
 function renderRaid(o) {
   const out = [];
