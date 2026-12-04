@@ -2323,8 +2323,9 @@ sbox_sonarr_rootfolder() {
 # other containers only under a known name; an address is always fine, and
 # nginx sends 127.0.0.1:65080), its default categories saved (a fresh SABnzbd
 # keeps them in memory only, and Sonarr's Test then says "Category does not
-# exist"), and the categories sonarr and prowlarr created when missing. Run
-# by the sabnzbd app and migrations 0015, 0017 and 0018.
+# exist"), and the categories sonarr and prowlarr created when missing (with
+# an order number, or SABnzbd never writes them to sabnzbd.ini). Run by the
+# sabnzbd app and migrations 0015, 0017, 0018 and 0021.
 sbox_sabnzbd_arr() {
   local dir home sub rc=0 wait=180 soft=0
   [[ "${1:-}" == --if-running ]] && soft=1 wait=30
@@ -3335,7 +3336,9 @@ SABnzbd (first finish SABnzbd's own wizard: your Usenet server)
                     (or in SABnzbd: Config > General > Security > API Key)
   Username:         (empty: SABnzbd has no login of its own, the web login
   Password:          protects it)
-  ${label}${3} (sbox-pack created this category in SABnzbd)
+  ${label}${3} (sbox-pack created this category in SABnzbd;
+                    if it is missing there: SABnzbd > Config > Categories,
+                    type ${3} in the empty first field, Add)
 EOF
     fi
   }

@@ -227,6 +227,23 @@ grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig15.out || { 
 curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=prowlarr&output=json&apikey=${skey}" >/dev/null
 bash /opt/sbox-pack/scripts/migrations/0017-sabnzbd-categories.sh </dev/null >/tmp/mig17.out 2>&1 || { tail -n 20 /tmp/mig17.out; fail "migration 0017"; }
 sab_cats | grep -q '"prowlarr"' && sab_cats | grep -q '"sonarr"' || { sab_cats; fail "migration 0017 did not bring back the category prowlarr"; }
+# Saved, not only in memory: SABnzbd writes sabnzbd.ini only when an option
+# changed, and a category created with just a name changes none, so it was
+# lost on the next restart (a fresh server's reboot). The old way again for
+# sonarr, then migration 0021 must save it, and both must survive a restart.
+sab_ini_cats() { awk '/^\[[^[]/ { c = ($0 == "[categories]") } c && /^ *\[\[/ { gsub(/[][ ]/, ""); print }' /home/seed/docker/sabnzbd/sabnzbd.ini | paste -sd' ' -; }
+for c in sonarr prowlarr; do sab_ini_cats | tr ' ' '\n' | grep -qx "$c" || fail "category $c is not in sabnzbd.ini: $(sab_ini_cats)"; done
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=sonarr&output=json&apikey=${skey}" >/dev/null
+curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=set_config&section=categories&keyword=sonarr&name=sonarr&output=json&apikey=${skey}" >/dev/null
+sab_cats | grep -q '"sonarr"' || fail "SABnzbd did not take the category sonarr by name"
+if sab_ini_cats | tr ' ' '\n' | grep -qx sonarr; then fail "SABnzbd saved a category created by name: the migration 0021 check no longer tests anything"; fi
+bash /opt/sbox-pack/scripts/migrations/0021-sabnzbd-categories-saved.sh </dev/null >/tmp/mig21.out 2>&1 || { tail -n 20 /tmp/mig21.out; fail "migration 0021"; }
+grep -q 'SABnzbd is ready for Sonarr and Prowlarr' /tmp/mig21.out || { cat /tmp/mig21.out; fail "migration 0021 did not save the category sonarr"; }
+docker restart sabnzbd >/dev/null
+for i in $(seq 60); do [ "$(code "http://127.0.0.1:65080/sabnzbd/api?mode=version")" = 200 ] && break; sleep 2; done
+sab_cats | grep -q '"prowlarr"' && sab_cats | grep -q '"sonarr"' || { sab_cats; fail "the categories sonarr and prowlarr did not survive SABnzbd's restart"; }
+bash /opt/sbox-pack/scripts/migrations/0021-sabnzbd-categories-saved.sh </dev/null >/tmp/mig21.out 2>&1 || { tail -n 20 /tmp/mig21.out; fail "migration 0021 (again)"; }
+grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig21.out || { cat /tmp/mig21.out; fail "migration 0021 re-run"; }
 # Folders under ~/Downloads, which Sonarr sees at the same path (the
 # image's defaults are under /config, SABnzbd's alone). A server from
 # before gets them from migration 0018; a folder the user changed stays;
@@ -261,7 +278,7 @@ for want in "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:   
 done
 if grep -qF -e "${key}" -e "${skey}" -e "${pkey}" "${g}" || grep -qF -f /root/pw "${g}"; then fail "a key or the password is in the guide"; fi
 [ "$(grep -c 'step_by_step_guide.txt (kept up to date' /home/seed/install_log.txt)" = 1 ] || fail "the guide note should be written once"
-ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; SABnzbd's folders under ~/Downloads (migration 0018 moves only defaults, notes old downloads); guide 0600, no keys, noted once"
+ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories; migration 0021 saves a category SABnzbd held in memory only, and both survive a restart) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; SABnzbd's folders under ~/Downloads (migration 0018 moves only defaults, notes old downloads); guide 0600, no keys, noted once"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }
