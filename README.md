@@ -1,4 +1,4 @@
-# sbox-pack
+# <img src="docs/icon.svg" width="30" height="30" alt="" align="top"> sbox-pack
 
 **A Swizzin-style installer helper for fresh Debian 13 seedbox / media servers.**
 A whiptail installer and the `sbox` command set up Docker web apps (one Compose file with profiles) behind native **nginx + Let's Encrypt**, with **nftables**, **fail2ban**, **vsftpd**, **WireGuard** and a server **dashboard**.

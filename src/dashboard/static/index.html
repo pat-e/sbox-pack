@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>sbox dashboard</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+CiAgPCEtLSBzYm94LXBhY2sncyBpY29uOiBkb3dubG9hZCAoZ3JlZW4pIGFuZCB1cGxvYWQgKGJsdWUpLCB0aGUgZGFzaGJvYXJkJ3MKICAgICAgIG9rIGFuZCBhY2NlbnQgY29sb3VycyBvbiBpdHMgZGFyayBjYXJkIGNvbG91ci4gVGhlIGRhc2hib2FyZCBlbWJlZHMKICAgICAgIHRoaXMgZmlsZSBhcyBhIGRhdGE6IFVSSSBpbiBzdGF0aWMvaW5kZXguaHRtbCAodGVzdF9zYm94X2Rhc2ggY2hlY2tzCiAgICAgICB0aGF0IHRoZXkgbWF0Y2gpLiAtLT4KICA8cmVjdCB3aWR0aD0iMzIiIGhlaWdodD0iMzIiIHJ4PSI3IiBmaWxsPSIjMWEyMDI5Ii8+CiAgPHBhdGggZD0iTTExLjUgNnYxOG0tNS01IDUgNSA1LTUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzNjY2Y3ZSIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICA8cGF0aCBkPSJNMjAuNSAyNlY4bS01IDUgNS01IDUgNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNmVhMGZmIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L3N2Zz4K">
 <style>
 :root {
   --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
@@ -20,7 +21,8 @@ body { margin: 0; background: var(--bg); color: var(--text);
        font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; padding: 14px 16px;
          border-bottom: 1px solid var(--line); background: var(--card); }
-header h1 { font-size: 17px; margin: 0; }
+header h1 { font-size: 17px; margin: 0; display: flex; align-items: center; gap: 8px; }
+header h1 img { width: 22px; height: 22px; }
 header .meta { color: var(--muted); font-size: 13px; }
 header .status { margin-left: auto; font-size: 12px; color: var(--muted); }
 .layout { display: flex; align-items: flex-start; }
@@ -122,7 +124,7 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
 </head>
 <body>
 <header>
-  <h1>sbox</h1>
+  <h1><img id="logo" alt="">sbox</h1>
   <span class="meta" id="host"></span>
   <span class="status" id="status">loading…</span>
 </header>
@@ -190,6 +192,8 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
 // Everything below builds DOM nodes with textContent; nothing from the
 // server is ever parsed as HTML.
 const $ = (id) => document.getElementById(id);
+// The header logo is the favicon (docs/icon.svg as a data: URI), kept in one place.
+$("logo").src = document.querySelector('link[rel="icon"]').href;
 function el(tag, props, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {

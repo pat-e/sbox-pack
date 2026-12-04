@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- sbox-pack's icon: download (green) and upload (blue), the dashboard's
+       ok and accent colours on its dark card colour. The dashboard embeds
+       this file as a data: URI in static/index.html (test_sbox_dash checks
+       that they match). -->
+  <rect width="32" height="32" rx="7" fill="#1a2029"/>
+  <path d="M11.5 6v18m-5-5 5 5 5-5" fill="none" stroke="#3ccf7e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M20.5 26V8m-5 5 5-5 5 5" fill="none" stroke="#6ea0ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
