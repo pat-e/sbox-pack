@@ -58,7 +58,7 @@ What the installer does:
    - **An existing login user can be used**, such as the first user the Debian installer makes you create (it is offered as the default). After a yes/no notice, that user keeps its home, files and SSH keys, joins group `sudo` and gets the master password as its login password (type its current password to keep it).
    - It is the only user allowed over SSH and the only FTP user not chrooted.
    - Its password is also used for the web apps' basic auth.
-   - **One login for everything (single sign-on):** after the browser's web login, Sonarr, Prowlarr, Syncthing and qBittorrent open without a second login. qui and Jellyfin cannot trust the web login, and FileBrowser stays outside it so its share links work for anyone, so these three use the master user and password as their own login; so do apps that talk to qBittorrent (qui, Sonarr). Only password hashes are stored. `sudo sbox logins` sets it all again.
+   - **One login for everything (single sign-on):** after the browser's web login, Sonarr, Prowlarr, Syncthing and qBittorrent open without a second login. qui and Jellyfin cannot trust the web login, and FileBrowser stays outside it so its share links work for anyone, so these three use the master user and password as their own login; so do apps that talk to qBittorrent with a login (Sonarr, Prowlarr). qui connects with qBittorrent's API key instead (the guide below says how), so a password change does not affect it. Only password hashes are stored. `sudo sbox logins` sets it all again.
 2. **App checklist**: only the apps you tick are downloaded and installed. Some apps ask their own questions while they install (hostname for Let's Encrypt, fail2ban ignore list, WireGuard keys, …). The answers stay on your server.
 3. **SSH port** (always, from the `base` app). At the very end of the run, sshd switches to that port, allows only the master user and refuses root. You then log in again **in a new terminal** and confirm in the dialog. If you choose Undo, or don't answer within 3 minutes, the previous SSH settings come back by themselves, so a mistake can't lock you out.
 
@@ -122,7 +122,7 @@ Example: `sudo sbox adduser ftpfriend`
 - the logins of FileBrowser, qui, Jellyfin (until its first-start wizard is done) and qBittorrent;
 - the download clients in Sonarr and Prowlarr that log in to this server's qBittorrent or rTorrent as the master.
 
-At the end it lists what is left to change by hand: qui's qBittorrent instance, and programs elsewhere that log in as the master (FTP programs, phone apps, passwords saved in browsers). Logins that are open now (SSH sessions, see `who`) may stay open until they end. If an app could not take the new password, fix the app and run the command again with the same password: the logins stay as they are and the apps get it again.
+At the end it lists what is left to change by hand: qui's qBittorrent instance if it logs in with user and password instead of the API key, and programs elsewhere that log in as the master (FTP programs, phone apps, passwords saved in browsers). Logins that are open now (SSH sessions, see `who`) may stay open until they end. If an app could not take the new password, fix the app and run the command again with the same password: the logins stay as they are and the apps get it again.
 
 Every command that does work ends with how long it took, e.g. `sbox update: done in 1 min 05 s.` (or `stopped after …` when it failed), so a step that suddenly takes longer stands out. A fresh install ends with `sbox-pack install: done in …`.
 
