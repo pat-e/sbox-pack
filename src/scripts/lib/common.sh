@@ -3731,6 +3731,21 @@ sbox_dash_render_sudoers() {
   } >"${dest}"
 }
 
+# The dashboard's nginx files (install/dashboard.sh, migration 0023): /panel
+# behind the web login, its login form /panel/login/, /panel/logout (the Log
+# out link), /panel -> /panel/, and the map that sends a browser without a
+# login to the form. The map first:
+# panel.conf uses its variable, so nginx -t fails without it.
+sbox_dash_nginx_install() {
+  local root f
+  root=$(sbox_root)
+  sbox_install_file "${root}/nginx/conf.d/sbox-panel.conf" /etc/nginx/conf.d/sbox-panel.conf 0644
+  for f in panel.conf panel-login.conf panel-logout.conf panel-redirect.conf; do
+    sbox_install_file "${root}/nginx/apps/${f}" "/etc/nginx/apps/${f}" 0644
+  done
+  sbox_nginx_reload
+}
+
 sbox_dash_refresh() {
   sbox_marker_installed dashboard || [[ "${SBOX_DASH_INSTALLING:-0}" == 1 ]] || return 0
   if sbox_dry_run; then

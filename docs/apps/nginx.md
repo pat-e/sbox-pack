@@ -33,6 +33,7 @@ maintainer's explicit OK.
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | API key / calendar clients; Sonarr answers 401 without the key |
 | `/prowlarr/api/` | API key; Prowlarr answers 401 without it |
 | `= /qui` | only a redirect to `/qui/`, which is authenticated |
+| `^~ /panel/login/`, `= /panel/logout`, `= /panel` | the dashboard's login form (three static files from `/opt/sbox-pack/dashboard/login/`, nothing about the server in them), its Log out target (always answers 401, serves nothing) and a redirect to `/panel/`; the maintainer asked for the form on 2026-12-04, like Swizzin's panel login. The password check is nginx's basic auth on `/panel/` |
 | `/speedtest/`, `= /speedtest/downloading`, `= /speedtest/upload`, `= /speedtest` | public speed test, rate-limited (the last one only redirects) |
 | `/` (everything no app claims) | your own web page: static files from `/srv/www`, public on purpose ([website.md](../website.md)); the maintainer asked for it on 2026-12-02. Empty (as installed) it answers 404 everywhere; hidden files (`.git/`, `.env`) are always 404, and a folder without an index page is a 404, not a listing |
 
@@ -53,7 +54,7 @@ behind basic auth sees the master's password.
 | `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
 | `/jellyfin` | jellyfin (optional) | `http://127.0.0.1:8096` (`BaseUrl /jellyfin` in network.xml); `/jellyfin/startup…` with basic auth | Jellyfin |
-| `/panel` | dashboard | `http://127.0.0.1:8333` (sbox-dash as user `sboxdash`; answers under /panel itself; gets `X-Remote-User`) | basic auth |
+| `/panel` | dashboard | `http://127.0.0.1:8333` (sbox-dash as user `sboxdash`; answers under /panel itself; gets `X-Remote-User`). A request with no login at all goes to the login form `/panel/login/` instead of the browser's login popup (`conf.d/sbox-panel.conf`) | basic auth (via the login form) |
 | `/speedtest/` | openspeedtest | files in `/srv/openspeedtest`; `downloading` and `upload` have their own locations ([speedtest/README.md](../../src/speedtest/README.md)) | none (public, rate-limited) |
 | `/rutorrent/` | rtorrent | `http://127.0.0.1:8080/` (the container's own nginx; prefix stripped; the `Authorization` header is passed on, because the container checks the same login again). Cross-site POSTs are refused here (`conf.d/sbox-rutorrent.conf`), since the image switches ruTorrent's CSRF check off | basic auth, twice |
 
