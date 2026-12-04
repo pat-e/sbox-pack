@@ -4,7 +4,8 @@
 # Stops sbox-dash and sbox-docker-status.timer, removes /panel from nginx and
 # deletes the sudo rule /etc/sudoers.d/sbox-dash right away (the dashboard's
 # privileges go with it). vnstat keeps collecting. --purge also removes the
-# units, /etc/sbox-dash, /var/lib/sbox-dash and the user sboxdash.
+# units, /etc/sbox-dash, /var/lib/sbox-dash and the user sboxdash, and gives
+# /etc/vnstat.conf back to Debian's vnstat package.
 #
 # Usage: dashboard.sh [--purge] [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -41,6 +42,10 @@ if ((purge)); then
     /etc/systemd/system/sbox-docker-status.timer /etc/systemd/system/sbox-container@.service \
     /run/sbox-pack/docker-status.json
   sbox_run rm -rf -- /etc/sbox-dash /var/lib/sbox-dash
+  if [[ -f /etc/vnstat.conf ]] && grep -q "installed by sbox-pack" /etc/vnstat.conf; then
+    sbox_restore_debian_file /etc/vnstat.conf vnstat
+    sbox_systemctl restart vnstat.service
+  fi
   sbox_systemctl daemon-reload
   if getent passwd sboxdash >/dev/null; then
     sbox_run userdel sboxdash

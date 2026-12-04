@@ -3,7 +3,8 @@
 #
 # What it sets up:
 #   - the system user sboxdash (no shell, no home, no login)
-#   - vnstat (traffic statistics; vnstat.service collects them)
+#   - vnstat (traffic statistics; vnstat.service collects them), with
+#     /etc/vnstat.conf from sbox-pack (MaxBandwidth for links over 1 Gbit/s)
 #   - sbox-docker-status.timer: a root job that writes the container list to
 #     /run/sbox-pack/docker-status.json every 30 s (the dashboard never gets
 #     the Docker socket)
@@ -48,7 +49,11 @@ if ! getent passwd sboxdash >/dev/null; then
   sbox_run useradd --system --user-group --no-create-home --home-dir /nonexistent \
     --shell /usr/sbin/nologin --comment "sbox-pack dashboard" sboxdash
 fi
-sbox_systemctl enable --now vnstat.service
+# vnstat.conf: MaxBandwidth above Debian's 1000 Mbit (why: in the file). The
+# package started vnstatd already, so restart it to read the file.
+sbox_install_file "${SBOX_ROOT}/vnstat/vnstat.conf" /etc/vnstat.conf 0644
+sbox_systemctl enable vnstat.service
+sbox_systemctl restart vnstat.service
 iface=$(sbox_default_iface)
 if [[ -n "${iface}" ]] && ! sbox_dry_run && command -v vnstat >/dev/null; then
   # vnstatd adds the interfaces it finds when its database is new; adding the
