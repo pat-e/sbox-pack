@@ -374,7 +374,7 @@ wg_endpoint_ip() {
 # The master user's own copies of the client files (maintainer's wish,
 # 2026-11-30, as Swizzin keeps them): ~/.wireguard/<peer>.conf and
 # <peer>.vpn-client.env, 0600 in a 0700 directory, owned by the master, so
-# `qrencode -t ansiutf8 < ~/.wireguard/<peer>.conf` or copying a config off
+# `~/.wireguard/qr.sh <peer>` or copying a config off
 # the server needs no sudo. Unlike Swizzin, the server's private key never
 # goes there: it stays in /etc/wireguard (root). The root copies in
 # /etc/sbox-pack/wireguard stay the source. Written as the master user, so a
@@ -421,7 +421,7 @@ wg_user_extras() {
       "" \
       "QR code for the WireGuard app on a phone (\"Scan from QR code\"):" \
       "  ~/.wireguard/qr.sh <peer>" \
-      "  (the same as: qrencode -t ansiutf8 < ~/.wireguard/<peer>.conf)" \
+      "  (the same as: grep -v '^#' ~/.wireguard/<peer>.conf | qrencode -t ansiutf8)" \
       "" \
       "Use on a computer: copy <peer>.conf off the server (scp, SFTP) and import it" \
       "into the WireGuard app. <peer>.vpn-client.env holds the same as settings for a" \
@@ -500,19 +500,38 @@ peer_add() {
   conf="${WG_STATE}/${name}.conf"
   env="${WG_STATE}/${name}.vpn-client.env"
   {
+    # Commented like Swizzin's client files (maintainer's wish 2026-12-04):
+    # the lines a user may change say what they do. No BlockDNS line: only
+    # the old TunSafe client knew it; wg-quick and the official apps refuse
+    # a file with it, even though it looks harmless.
     printf '%s\n' \
-      "# WireGuard client config for ${name}, from sbox-pack. Holds the peer's private key." \
+      "# WireGuard client config for ${name}, from sbox-pack." \
+      "# It holds this device's private key: keep the file private." \
       "[Interface]" \
-      "PrivateKey = $(<"${ckey}")" \
+      "# This device's address inside the VPN." \
       "Address = ${addr}/32" \
+      "PrivateKey = $(<"${ckey}")" \
+      "# The DNS server used while the tunnel is up. It may be changed if you" \
+      "# have a personal preference (for example 9.9.9.9)." \
       "DNS = ${dns//,/, }" \
+      "# DNS leaks: with all traffic in the tunnel (AllowedIPs below), the" \
+      "# official WireGuard apps send DNS through it too; on Windows that is" \
+      "# \"Block untunneled traffic (kill-switch)\" in the tunnel's settings." \
+      "# Other guides' \"BlockDNS = true\" was for the old TunSafe client only:" \
+      "# the official apps refuse a file with that line." \
       "" \
       "[Peer]" \
+      "# The server." \
       "PublicKey = $(wg_server_pub)" \
       "PresharedKey = $(<"${psk}")" \
       "Endpoint = ${ENDPOINT}:${PORT}" \
+      "# All IPv4 traffic goes through the server." \
       "AllowedIPs = 0.0.0.0/0" \
-      "PersistentKeepalive = 25"
+      "" \
+      "# This is for when you are behind a NAT (a home router, mobile data) and" \
+      "# want the connection kept alive while idle: uncomment it to send a" \
+      "# small packet every 25 seconds." \
+      "#PersistentKeepalive = 25"
   } | wg_write_secret "${conf}"
   ep_ip=$(wg_endpoint_ip) || ep_ip=""
   [[ -n "${ep_ip}" ]] || ep_ip="SERVER-IPV4-ADDRESS"
@@ -597,7 +616,9 @@ peer_show() {
     printf 'client config:  %s\nVPN client env: %s\nyour copies:    %s/%s.conf, .vpn-client.env\n' "${conf}" "${WG_STATE}/${name}.vpn-client.env" "$(wg_user_dir)" "${name}"
     if ((qr)); then
       warn "The QR code holds the peer's private key. Do not show it to anyone else."
-      qrencode -t ansiutf8 <"${conf}"
+      # Without the comment lines, as qr.sh: they would make the code too
+      # big for a terminal.
+      grep -v '^#' "${conf}" | qrencode -t ansiutf8
     fi
   else
     printf 'imported peer: its client config was made elsewhere and is not on this server.\n'

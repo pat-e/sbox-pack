@@ -31,8 +31,8 @@ can keep its config. The exit is IPv4-only.
 
 No key is ever printed or passed as a command argument. Your own copies in
 `~/.wireguard/` need no sudo: copy a client config off the server (scp, SFTP),
-or show it as a QR code with `qrencode -t ansiutf8 < ~/.wireguard/<name>.conf`
-(or `sudo sbox wg peer show <name> --qr`). The copies are written as the master
+or show it as a QR code with `~/.wireguard/qr.sh <name>`
+(or `sudo sbox wg peer show <name> --qr`; both leave the comment lines out). The copies are written as the master
 user; `peer add`/`remove` keep them in step, `sudo sbox wg peer sync` re-creates
 them. The server's private key stays in `/etc/wireguard` (root only).
 
