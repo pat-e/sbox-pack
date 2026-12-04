@@ -409,9 +409,15 @@ def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
     - a fresh SABnzbd holds its default categories (movies, tv, ...) only in
       memory until something lists them (mode=get_cats), and its get_config,
       which Sonarr's "Test" reads, shows none before: Sonarr then says
-      "Category does not exist". get_cats saves them, and
-      user deleted it; then "sonarr" and "prowlarr" are created when missing
-      (folders and settings: SABnzbd's defaults)."""
+      "Category does not exist". get_cats saves them; then "sonarr" and
+      "prowlarr" are created when missing (folders and settings: SABnzbd's
+      defaults), each with the next free order number. That number is not
+      only for the list: SABnzbd writes sabnzbd.ini only when an option
+      changed, and a category given just a name changes none (ConfigCat
+      leaves CFG_MODIFIED alone), so it lived in memory only and was gone
+      after the next restart (seen on a fresh server: install, reboot,
+      no sonarr/prowlarr). A category the API lists but sabnzbd.ini lacks
+      (from that) gets a new order number too, which saves it."""
     found = re.search(r"^api_key\s*=\s*([0-9A-Za-z]{16,64})\s*$", ini.read_text(encoding="utf-8"), re.M)
     if not found:
         raise SystemExit(f"applogin: no API key in {ini}")
@@ -433,9 +439,26 @@ def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
             raise SystemExit(f"applogin: SABnzbd {mode} host_whitelist: no list")
         return [str(n).strip().lower() for n in names if str(n).strip()]
 
-    def saved_categories() -> list[str]:
+    def categories() -> list[dict[str, Any]]:
         cats = call("get_config", section="categories").get("config", {}).get("categories")
-        return [str(c.get("name")) for c in cats if isinstance(c, dict)] if isinstance(cats, list) else []
+        return [c for c in cats if isinstance(c, dict)] if isinstance(cats, list) else []
+
+    def saved_categories() -> list[str]:
+        return [str(c.get("name")) for c in categories()]
+
+    def written_categories() -> set[str]:
+        # The [[name]] subsections of [categories] in sabnzbd.ini (ConfigObj
+        # format), lowercase as SABnzbd writes them.
+        names: set[str] = set()
+        inside = False
+        for line in ini.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("[[") and line.endswith("]]"):
+                if inside:
+                    names.add(line[2:-2].strip().lower())
+            elif line.startswith("[") and line.endswith("]"):
+                inside = line == "[categories]"
+        return names
 
     ready = True
     if home:
@@ -463,13 +486,17 @@ def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
         ready = False
         call("get_cats")
         saved = saved_categories()
+    written = written_categories()
     for cat in SABNZBD_CATEGORIES:
-        if cat not in saved:
+        if cat not in saved or cat not in written:
             ready = False
-            call("set_config", section="categories", keyword=cat, name=cat)
-    missing = [c for c in SABNZBD_CATEGORIES if c not in saved_categories()]
+            # Max over all categories, this one included: always a change.
+            order = max((int(c.get("order") or 0) for c in categories()), default=0) + 1
+            call("set_config", section="categories", keyword=cat, name=cat, order=str(order))
+    written = written_categories()
+    missing = [c for c in SABNZBD_CATEGORIES if c not in saved_categories() or c not in written]
     if missing:
-        raise SystemExit(f"applogin: SABnzbd did not keep the categories {missing}")
+        raise SystemExit(f"applogin: SABnzbd did not keep (or did not save to {ini.name}) the categories {missing}")
     return 3 if ready else 0
 
 
