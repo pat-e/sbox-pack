@@ -356,6 +356,10 @@ function renderRaid(o) {
 // After a button: read the state again a few times, because a service or
 // container may need some seconds to get where the button sent it (a
 // container stops within 10 s, a restart takes longer, health checks follow).
+// A button action the server is still running (o.busy), shown instead of the
+// buttons; overview() reads again every 2 s while there is one.
+const BUSY_WORDS = { start: "starting", stop: "stopping", restart: "restarting", reload: "reloading", enable: "enabling", disable: "disabling" };
+function busyLabel(action) { return el("span", { class: "muted", text: (BUSY_WORDS[action] || action) + "…" }); }
 function refreshSoon() { for (const ms of [2000, 5000, 10000, 20000, 40000]) setTimeout(overview, ms); }
 async function act(unit, action, btn) {
   if ((action === "stop" || action === "disable") && !confirm(`${action} ${unit}?`)) return;
@@ -379,7 +383,9 @@ function renderServices(o) {
     const state = s.ActiveState || "unknown", enabled = s.UnitFileState === "enabled", running = state === "active";
     const can = (a) => s.actions.includes(a);
     const button = (a, label) => { const b = el("button", { text: label || a }); b.addEventListener("click", () => act(s.unit, a, b)); return b; };
-    const btns = running ? [can("reload") && !can("stop") ? button("reload") : null, can("restart") ? button("restart") : null, can("stop") ? button("stop") : null]
+    const busy = ((o.busy || {}).units || {})[s.unit];
+    const btns = busy ? [busyLabel(busy)]
+      : running ? [can("reload") && !can("stop") ? button("reload") : null, can("restart") ? button("restart") : null, can("stop") ? button("stop") : null]
       : [can("start") ? button("start") : can("restart") ? button("restart") : null];
     const boot = enabled ? (can("disable") ? button("disable", "enabled") : el("span", { class: "muted", text: "enabled" }))
       : (can("enable") ? button("enable", "disabled") : el("span", { class: "muted", text: s.UnitFileState || "?" }));
@@ -457,6 +463,8 @@ async function containerAct(name, action, btn) {
 // The buttons that make sense now (running: restart, stop; else start), of
 // those the server allows for this container. Also on the Overview's Services.
 function containerButtons(o, c) {
+  const busy = ((o.busy || {}).containers || {})[c.name];
+  if (busy) return [busyLabel(busy)];
   if (o.docker.stale) return [];
   const may = (o.container_actions || {})[c.name] || [], running = c.state === "running" || c.state === "restarting";
   return (running ? ["restart", "stop"] : ["start"]).filter((a) => may.includes(a)).map((a) => {
@@ -539,6 +547,10 @@ async function overview() {
     }
     if (page === "alerts") await loadAlerts();
     $("status").textContent = "updated " + new Date().toLocaleTimeString();
+    const busy = o.busy || {};
+    if (Object.keys(busy.containers || {}).length || Object.keys(busy.units || {}).length) {
+      clearTimeout(overview.again); overview.again = setTimeout(overview, 2000);
+    }
   } catch (e) { $("status").textContent = e.message; }
 }
 

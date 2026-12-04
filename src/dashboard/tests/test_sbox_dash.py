@@ -330,6 +330,32 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(o["container_actions"]["sonarr"], ["start", "stop", "restart"])
         self.req("POST", "/panel/api/container", {"container": "sonarr", "action": "start"}, h)
 
+    def test_busy_while_a_button_runs(self) -> None:
+        # A page loaded while a stop is still running (F5 during the 15 s of
+        # a JDownloader stop) learns about it from the overview.
+        release, started = threading.Event(), threading.Event()
+        orig = self.adapter.run_container
+
+        def slow(name: str, action: str) -> tuple[bool, str]:
+            started.set()
+            release.wait(10)
+            return orig(name, action)
+
+        self.adapter.run_container = slow  # type: ignore[method-assign]
+        try:
+            worker = threading.Thread(target=self.dash.container_action, args=("sonarr", "stop", "t"))
+            worker.start()
+            self.assertTrue(started.wait(5))
+            o = json.loads(self.req("GET", "/panel/api/overview")[2])
+            self.assertEqual(o["busy"], {"containers": {"sonarr": "stop"}, "units": {}})
+            release.set()
+            worker.join(5)
+        finally:
+            self.adapter.run_container = orig  # type: ignore[method-assign]
+        o = json.loads(self.req("GET", "/panel/api/overview")[2])
+        self.assertEqual(o["busy"], {"containers": {}, "units": {}})
+        self.dash.container_action("sonarr", "start", "t")
+
     def test_container_command(self) -> None:
         seen: list[list[str]] = []
 
