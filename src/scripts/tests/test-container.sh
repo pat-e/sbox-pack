@@ -472,6 +472,43 @@ PYEOF
 rm -f /etc/nginx/apps/my-kept.conf; rm -rf /etc/nginx/ssl/kept.example.com
 ok "old placeholders: an unused self-signed one removed; the web host's, one a config names, and a CA-signed copy kept; self-signed alert only for the web host"
 
+# Disk space alert levels: /etc/sbox-pack/alerts.conf from the base app, read
+# by sbox-health every run; levels per filesystem in health.json for the
+# dashboard's bars; a value it cannot read is an alert of its own.
+grep -qx 'DISK_WARN_FREE=10%' /etc/sbox-pack/alerts.conf || fail "alerts.conf was not installed with the defaults"
+cp /etc/sbox-pack/alerts.conf /tmp/alerts.conf.orig
+# The container's / is an overlay, which sbox-health skips: a /proc with a
+# block device mounted on / makes it count / (statvfs reads the real one).
+mkdir -p /tmp/fakeproc && echo '/dev/sdz1 / ext4 rw,relatime 0 0' >/tmp/fakeproc/mounts && : >/tmp/fakeproc/mdstat
+printf 'DISK_WARN_FREE=999TiB\nDISK_CRITICAL_FREE=off\n' >/etc/sbox-pack/alerts.conf
+SBOX_PROC=/tmp/fakeproc /opt/sbox-pack/scripts/sbox-health || fail "sbox-health with an amount in alerts.conf"
+python3 - <<'PYEOF' || fail "disk alert from alerts.conf"
+import json
+h = json.load(open("/run/sbox-pack/health.json"))
+root = [d for d in h["disks"] if d["mount"] == "/"][0]
+assert root["level"] == "warning" and h["disk_alerts"]["warning"]["value"] == "999TiB", (root, h["disk_alerts"])
+alerts = {a["id"]: a for a in json.load(open("/var/lib/sbox-pack/alerts.json"))["alerts"]}
+a = alerts["health:disk-full:/"]
+assert not a["resolved"] and "below DISK_WARN_FREE=999TiB in /etc/sbox-pack/alerts.conf" in a["message"], a
+PYEOF
+printf 'DISK_WARN_FREE=a lot\n' >/etc/sbox-pack/alerts.conf
+SBOX_PROC=/tmp/fakeproc /opt/sbox-pack/scripts/sbox-health || fail "sbox-health with a bad value in alerts.conf"
+python3 - <<'PYEOF' || fail "alerts.conf error alert"
+import json
+alerts = {a["id"]: a for a in json.load(open("/var/lib/sbox-pack/alerts.json"))["alerts"]}
+assert alerts["health:disk-full:/"]["resolved"], alerts["health:disk-full:/"]
+assert not alerts["health:alerts-conf"]["resolved"] and "using 10%" in alerts["health:alerts-conf"]["message"], alerts
+PYEOF
+echo 'DISK_WARN_FREE=1MiB' >/etc/sbox-pack/alerts.conf
+bash /src/src/scripts/migrations/0019-alerts-conf.sh >/dev/null || fail "migration 0019 failed"
+grep -qx 'DISK_WARN_FREE=1MiB' /etc/sbox-pack/alerts.conf || fail "migration 0019 overwrote the user's alerts.conf"
+rm /etc/sbox-pack/alerts.conf
+bash /src/src/scripts/migrations/0019-alerts-conf.sh >/dev/null || fail "migration 0019 failed without a file"
+cmp -s /tmp/alerts.conf.orig /etc/sbox-pack/alerts.conf || fail "migration 0019 did not install the template"
+/opt/sbox-pack/scripts/sbox-health || fail "sbox-health after restoring alerts.conf"
+rm -rf /tmp/fakeproc /tmp/alerts.conf.orig
+ok "disk alerts: alerts.conf installed, an amount raises the warning, a bad value its own alert, migration 0019 keeps the user's file"
+
 # nftables app: no systemd, so the rules stay staged; load them by hand with
 # the real nft next to a table that stands in for Docker's.
 [ -f /var/lib/sbox-pack/installed/nftables ] || fail "nftables is not marked installed"

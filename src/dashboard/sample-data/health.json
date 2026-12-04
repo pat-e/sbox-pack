@@ -77,9 +77,16 @@
    "total": 23900000000000,
    "used": 15200000000000,
    "free": 8700000000000,
-   "used_pct": 63.6
+   "used_pct": 63.6,
+   "level": "ok"
   }
  ],
+ "disk_alerts": {
+  "warning": {"key": "DISK_WARN_FREE", "value": "10%", "limit": ["pct", 10.0]},
+  "critical": {"key": "DISK_CRITICAL_FREE", "value": "5%", "limit": ["pct", 5.0]},
+  "errors": []
+ },
+ "alerts_conf": "/etc/sbox-pack/alerts.conf",
  "failed_units": [],
  "certs": [
   {
