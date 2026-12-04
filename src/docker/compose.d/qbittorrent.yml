@@ -1,12 +1,16 @@
-# qBittorrent (linuxserver.io). Image: latest (maintainer's decision, 2026-11-30): `sudo sbox update`
-# saves ~/docker first; pin a version in docker-compose.override.yml.
+# qBittorrent (linuxserver.io). Image: the libtorrentv1 tag, linuxserver.io's
+# stable qBittorrent releases built with libtorrent 1.2 (maintainer's
+# decision 2026-12-04, as Saltbox's image does: qBittorrent's 5.3.0 notes say
+# libtorrent 2.x reads worse than 1.2 for heavy seeding). It follows new
+# releases like :latest (2026-11-30): `sudo sbox update` saves ~/docker
+# first; pin a version in docker-compose.override.yml.
 # The web UI listens on 10767 inside and outside the container, so the
 # port in its config and the published port agree. The peer port is the
 # one public port of this app (docs/apps/ports.md); Docker publishes it,
 # not the firewall's input chain.
 services:
   qbittorrent:
-    image: lscr.io/linuxserver/qbittorrent:latest
+    image: lscr.io/linuxserver/qbittorrent:libtorrentv1
     container_name: qbittorrent
     hostname: ${SBOX_HOSTNAME}
     profiles: ["qbittorrent"]

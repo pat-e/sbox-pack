@@ -15,6 +15,9 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       PATH/incomplete) unless the user set
                                       other paths; --check: exit 0 when a
                                       change is due, 3 when not
+  qbittorrent-seeding CONF            seeding settings for a new qBittorrent
+                                      (QBT_SEEDING: queueing off, no limits on
+                                      connections and upload slots, ...)
   syncthing-conf CONFIG_XML USER      <gui><user>/<password> (stdin: bcrypt)
   filebrowser-users IN OUT USER       the master's entry for `filebrowser users
                                       import --overwrite` (stdin: bcrypt)
@@ -206,6 +209,66 @@ def qbittorrent_save_path(text: str, path: str) -> tuple[str, bool]:
     if not placed:
         out.extend(["", section, *(f"{k}={v}" for k, v in todo.items())])
     return "\n".join(out) + "\n", True
+
+
+# Seeding settings for a new qBittorrent (maintainer's wish 2026-12-04), as
+# Saltbox's qBittorrent image writes them at its first start: Torrent Queueing
+# off (the image has it on, 5 active torrents at most, the rest wait "Queued"
+# and do not seed), no limit on connections and upload slots, a large file
+# pool and send buffers, more connection attempts per second, files
+# preallocated, no UPnP/NAT-PMP. Not taken from Saltbox: BTProtocol=TCP (it
+# switches uTP off; sbox-pack opens the UDP peer port for it) and automatic
+# torrent management (it moves downloads into category folders).
+QBT_SEEDING = {
+    "[BitTorrent]": {
+        "Session\\QueueingSystemEnabled": "false",
+        "Session\\MaxConnections": "-1",
+        "Session\\MaxConnectionsPerTorrent": "-1",
+        "Session\\MaxUploads": "-1",
+        "Session\\MaxUploadsPerTorrent": "-1",
+        "Session\\FilePoolSize": "5000",
+        "Session\\ConnectionSpeed": "100",
+        "Session\\AsyncIOThreadsCount": "4",
+        "Session\\CoalesceReadWrite": "false",
+        "Session\\SendBufferLowWatermark": "1024",
+        "Session\\SendBufferWatermark": "10240",
+        "Session\\SendBufferWatermarkFactor": "250",
+        "Session\\SocketBacklogSize": "1000",
+        "Session\\MultiConnectionsPerIp": "true",
+        "Session\\PieceExtentAffinity": "true",
+        "Session\\SuggestMode": "true",
+        "Session\\Preallocation": "true",
+    },
+    "[Network]": {"PortForwardingEnabled": "false"},
+}
+
+
+def qbittorrent_seeding(text: str) -> str:
+    """QBT_SEEDING into qBittorrent.conf; every other line stays.
+
+    Only for a new qBittorrent (install/qbittorrent.sh decides): qBittorrent
+    writes these keys with its defaults at its first stop, so a key that is
+    there says nothing about the user's choice. Run while it is stopped."""
+    lines = text.splitlines()
+    out: list[str] = []
+    sec = None
+    done: set[str] = set()
+    for line in lines:
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            sec = st
+            out.append(line)
+            if sec in QBT_SEEDING and sec not in done:
+                out.extend(f"{k}={v}" for k, v in QBT_SEEDING[sec].items())
+                done.add(sec)
+            continue
+        if sec in QBT_SEEDING and "=" in st and st.split("=", 1)[0] in QBT_SEEDING[sec]:
+            continue
+        out.append(line)
+    for sec, keys in QBT_SEEDING.items():
+        if sec not in done:
+            out.extend(["", sec, *(f"{k}={v}" for k, v in keys.items())])
+    return "\n".join(out) + "\n"
 
 
 def syncthing_conf(text: str, user: str, bcrypt: str) -> str:
@@ -540,6 +603,9 @@ def main(argv: list[str]) -> int:
             return 0 if changed else 3
         if changed:
             write_atomic(conf, new_text)
+    elif cmd == "qbittorrent-seeding" and len(args) == 1:
+        conf = Path(args[0])
+        write_atomic(conf, qbittorrent_seeding(conf.read_text(encoding="utf-8")))
     elif cmd == "syncthing-conf" and len(args) == 2:
         conf = Path(args[0])
         write_atomic(conf, syncthing_conf(conf.read_text(encoding="utf-8"), args[1], secret_from_stdin()))

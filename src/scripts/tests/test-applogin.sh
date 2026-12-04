@@ -118,11 +118,30 @@ grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /hom
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
 grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
 curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath | grep -qx '/home/seed/torrents/qbittorrent' || fail "qBittorrent reports another default save path: $(curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath)"
+# qBittorrent: linuxserver.io's libtorrent 1.2 build, and a new install gets
+# the seeding settings (applogin.py QBT_SEEDING): queueing off, no limits on
+# connections and upload slots, ... A reinstall over the config keeps the
+# user's own values.
+qconf=/home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf
+qp() { curl -s http://127.0.0.1:10767/api/v2/app/preferences | python3 -c 'import json, sys; p = json.load(sys.stdin); print(" ".join(f"{k}={p[k]}" for k in sys.argv[1:]))' "$@"; }
+want="queueing_enabled=False max_connec=-1 max_connec_per_torrent=-1 max_uploads=-1 max_uploads_per_torrent=-1 file_pool_size=5000 async_io_threads=4 send_buffer_watermark=10240 preallocate_all=True upnp=False"
+# shellcheck disable=SC2086 # the preference names, one word each
+got=$(qp $(sed 's/=[^ ]*//g' <<<"${want}"))
+[ "${got}" = "${want}" ] || fail "qBittorrent's seeding settings after the install: ${got}"
+curl -s http://127.0.0.1:10767/api/v2/app/buildInfo | python3 -c 'import json, sys; b = json.load(sys.stdin); sys.exit(0 if b["libtorrent"].startswith("1.2.") else 1)' ||
+  fail "qBittorrent does not run libtorrent 1.2: $(curl -s http://127.0.0.1:10767/api/v2/app/buildInfo)"
+grep -q 'qBittorrent: seeding settings set' /home/seed/install_log.txt || fail "no note about qBittorrent's seeding settings"
+curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":true,"max_connec":300}' http://127.0.0.1:10767/api/v2/app/setPreferences
+docker restart qbittorrent >/dev/null
+sbox install qbittorrent --reinstall </dev/null >/tmp/qreinst.out 2>&1 || { tail -n 20 /tmp/qreinst.out; fail "sbox install qbittorrent --reinstall"; }
+for i in $(seq 30); do got=$(qp queueing_enabled max_connec 2>/dev/null) && [ -n "${got}" ] && break; sleep 1; done
+[ "${got}" = "queueing_enabled=True max_connec=300" ] && ! grep -q 'seeding settings set' /tmp/qreinst.out || fail "a reinstall changed the user's qBittorrent settings: ${got}"
+curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_connec":-1}' http://127.0.0.1:10767/api/v2/app/setPreferences
 # Syncthing's first setup: no "no password" warning, new folders under ~/sync.
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser (admin gone), qui and qBittorrent (for other apps) take the master login and refuse a wrong one"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser (admin gone), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
 # Sonarr's root folder: ~/tv from the install; migration 0012 adds it when
 # missing, keeps the user's own, says "already" on a re-run and leaves a
