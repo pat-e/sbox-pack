@@ -42,7 +42,7 @@ sbox_install_file "${SBOX_ROOT}/fail2ban/jail.d/00-sbox-defaults.local" /etc/fai
 for filter in nginx-sbox-probe nginx-sbox-applogin; do
   sbox_install_file "${SBOX_ROOT}/fail2ban/filter.d/${filter}.conf" "/etc/fail2ban/filter.d/${filter}.conf" 0644
 done
-sbox_install_file "${SBOX_ROOT}/scripts/sbox-f2b-ignore" /usr/local/sbin/sbox-f2b-ignore 0755
+sbox_link_tool sbox-f2b-ignore
 
 # Addresses never banned: your home, a second server, ...
 if sbox_noninteractive; then
