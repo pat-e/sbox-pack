@@ -234,7 +234,8 @@ ok "bootstrap: base tools, eza and PowerShell sources trusted, unattended-upgrad
 # base app: no systemd here, so the SSH change must stay staged; Debian 13's
 # own sshd then checks the rendered drop-in as it would be used.
 [ -f /var/lib/sbox-pack/installed/base ] || fail "base is not marked installed"
-[ -x /usr/local/sbin/sbox-alert ] || fail "sbox-alert is not installed"
+[ "$(readlink /usr/local/sbin/sbox-alert)" = /opt/sbox-pack/scripts/sbox-alert ] && [ -x /usr/local/sbin/sbox-alert ] || fail "sbox-alert is not a link into /opt/sbox-pack: $(ls -l /usr/local/sbin/sbox-alert)"
+if grep -q ' /usr/local/sbin/sbox-alert$' /var/lib/sbox-pack/files.sha256; then fail "the sbox-alert link is recorded as an installed file"; fi
 [ -f /etc/systemd/system/sbox-health.timer ] && [ -f /etc/systemd/system/sbox-health.service ] || fail "health units missing"
 grep -q -- '-M exec /usr/local/sbin/sbox-alert' /etc/smartd.conf || fail "smartd.conf not installed"
 grep -q '^#DEVICESCAN -d removable -n standby -m root' /etc/smartd.conf || fail "smartd.conf lacks Debian's line, commented"
@@ -557,6 +558,23 @@ ok "nftables: rules staged, load twice with the real nft, drop policy, 80/443/SS
 
 # fail2ban app: config test, our jails on, filters against their sample logs.
 [ -f /var/lib/sbox-pack/installed/fail2ban ] || fail "fail2ban is not marked installed"
+[ "$(readlink /usr/local/sbin/sbox-f2b-ignore)" = /opt/sbox-pack/scripts/sbox-f2b-ignore ] || fail "sbox-f2b-ignore is not a link into /opt/sbox-pack: $(ls -l /usr/local/sbin/sbox-f2b-ignore)"
+# Migration 0024 on a server from before v0.1.24: both were copies (recorded
+# in files.sha256); an edited copy is saved to ~/backup before the link.
+for t in sbox-alert sbox-f2b-ignore; do
+  rm /usr/local/sbin/$t
+  install -m 0755 /opt/sbox-pack/scripts/$t /usr/local/sbin/$t
+  bash -c "source /opt/sbox-pack/scripts/lib/common.sh; sbox_file_record /usr/local/sbin/$t"
+done
+printf '# my edit\n' >>/usr/local/sbin/sbox-alert
+bash /src/src/scripts/migrations/0024-tools-as-links.sh >/tmp/m24.out 2>&1 || { cat /tmp/m24.out; fail "migration 0024"; }
+for t in sbox-alert sbox-f2b-ignore; do
+  [ "$(readlink /usr/local/sbin/$t)" = /opt/sbox-pack/scripts/$t ] || { cat /tmp/m24.out; fail "migration 0024: $t is not a link"; }
+  if grep -q " /usr/local/sbin/$t\$" /var/lib/sbox-pack/files.sha256; then fail "migration 0024: $t still recorded"; fi
+done
+ls /home/seed/backup/*/usr/local/sbin/sbox-alert >/dev/null 2>&1 || { cat /tmp/m24.out; fail "migration 0024: the edited sbox-alert copy was not saved"; }
+/usr/local/sbin/sbox-alert list >/dev/null && /usr/local/sbin/sbox-f2b-ignore list >/dev/null || fail "the linked tools do not run"
+bash /src/src/scripts/migrations/0024-tools-as-links.sh >/tmp/m24.out 2>&1 && [ "$(grep -c '^Unchanged: /usr/local/sbin/' /tmp/m24.out)" = 2 ] || { cat /tmp/m24.out; fail "migration 0024 re-run"; }
 fail2ban-client -t >/dev/null 2>&1 || fail "fail2ban-client -t rejects the config"
 grep -qx 'port = 22,2222' /etc/fail2ban/jail.d/sbox.local || fail "sshd jail ports: $(grep '^port' /etc/fail2ban/jail.d/sbox.local | head -1)"
 [ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 9 ] || fail "expected 9 jails on (sshd, 6 nginx, vsftpd, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"

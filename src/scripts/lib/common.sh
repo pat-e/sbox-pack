@@ -572,6 +572,32 @@ sbox_restore_debian_file() {
   log "Debian's ${f} is back (package ${pkg})."
 }
 
+# A command in /usr/local/sbin that runs a script of the installed tree: a
+# link into /opt/sbox-pack, like sbox and sbox-compose, so sbox update and
+# sbox rollback switch it with the tree. (sbox-alert and sbox-f2b-ignore
+# were copies until v0.1.24 and stayed at the version of the first install:
+# v0.1.12's fix for mdadm's DeviceDisappeared at boot never reached a server
+# installed with v0.1.11. Migration 0024 turns the copies into links.)
+sbox_link_tool() {
+  local name=$1 dest="/usr/local/sbin/$1" target
+  target="$(sbox_root)/scripts/${name}"
+  [[ -f "${target}" ]] || die "not in this tree: ${target}"
+  if [[ -L "${dest}" && "$(readlink -- "${dest}")" == "${target}" ]]; then
+    log "Unchanged: ${dest} -> ${target}"
+    return 0
+  fi
+  # A copy someone edited goes to ~/backup first, as for any installed file.
+  [[ -L "${dest}" ]] || sbox_keep_edits "${dest}"
+  if sbox_dry_run; then
+    log "Would link ${dest} to ${target}."
+    return 0
+  fi
+  install -d -m 0755 /usr/local/sbin
+  ln -sfn -- "${target}" "${dest}"
+  sbox_file_forget "${dest}"
+  log "Linked ${dest} -> ${target}."
+}
+
 # Install a whole file from the repo. Callers pass a template path. This
 # replaces the destination; it does not edit the old file in place.
 sbox_install_file() {

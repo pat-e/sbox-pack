@@ -77,7 +77,7 @@ log "Base app: alerts, RAID and SMART monitoring, health timer, SSH settings."
 pkg_install python3 openssh-server iproute2 smartmontools
 
 # --- alerts ---------------------------------------------------------------
-sbox_install_file "${SBOX_ROOT}/scripts/sbox-alert" /usr/local/sbin/sbox-alert 0755
+sbox_link_tool sbox-alert
 if [[ ! -d "${SBOX_STATE}" ]]; then
   sbox_run install -d -m 0755 "${SBOX_STATE}"
 fi
