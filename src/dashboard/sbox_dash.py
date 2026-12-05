@@ -24,7 +24,10 @@ How it runs (installed by the dashboard app):
     whitelist (config.toml) before it calls sudo.
   - Acknowledging an alert only hides it here: the acks are kept in the
     dashboard's own file (/var/lib/sbox-dash/acks.json), so no root write is
-    needed. The same goes for purging the alert history: the Alerts page
+    needed. An mdadm or smartd event alert (they never resolve by themselves)
+    is then closed by the root health timer (sbox-alert close-acked, within a
+    minute) and moves to the history; an ack older than the event's last
+    occurrence does not count. The same goes for purging the alert history: the Alerts page
     stores a cut-off in /var/lib/sbox-dash/history.json and hides (and leaves
     out of the export) every episode resolved before it. sbox-alert keeps at
     most 1000 episodes; `sudo sbox-alert purge DAYS|all` deletes them.
@@ -425,6 +428,10 @@ def alerts_text(host: str, open_alerts: list[dict[str, Any]], history: list[dict
     return "\n".join(lines) + "\n"
 
 
+# sbox-alert's EVENT_SOURCES: one-shot events, closed by an ack.
+EVENT_SOURCES = ("mdadm", "smartd")
+
+
 def visible_alerts(store: Mapping[str, Any] | None, acks: Mapping[str, str]) -> list[dict[str, Any]]:
     """Open alerts first (critical, warning, info), then acknowledged ones; resolved ones are left out."""
     order = {"critical": 0, "warning": 1, "info": 2}
@@ -432,7 +439,13 @@ def visible_alerts(store: Mapping[str, Any] | None, acks: Mapping[str, str]) -> 
     for a in (store or {}).get("alerts", []):
         if a.get("resolved"):
             continue
-        acked = bool(a.get("acked")) or a.get("id") in acks
+        stamp = acks.get(a.get("id"))
+        if a.get("source") in EVENT_SOURCES:
+            # The event came again after the ack: open again (the health
+            # timer closes an event acked after its last occurrence).
+            acked = isinstance(stamp, str) and stamp >= str(a.get("last_seen") or "")
+        else:
+            acked = bool(a.get("acked")) or stamp is not None
         out.append({k: a.get(k) for k in ("id", "severity", "message", "source", "first_seen", "last_seen", "count")}
                    | {"acked": acked})
     out.sort(key=lambda a: (a["acked"], order.get(str(a["severity"]), 3), str(a["last_seen"])))
