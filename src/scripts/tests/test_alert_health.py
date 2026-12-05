@@ -238,7 +238,8 @@ class AlertStoreTest(unittest.TestCase):
         return json.loads(self.store.read_text())["alerts"]
 
     def run_main(self, *args: str, env: dict[str, str] | None = None, stdin: str = "") -> int:
-        with mock.patch("sys.stdin", io.StringIO(stdin)), mock.patch("sys.stderr", io.StringIO()):
+        with mock.patch("sys.stdin", io.StringIO(stdin)), mock.patch("sys.stderr", io.StringIO()), \
+                mock.patch("sys.stdout", io.StringIO()):
             return alert.main(["sbox-alert", *args], {**self.env, **(env or {})})
 
     def test_mdadm_event_dedupes(self) -> None:
@@ -272,6 +273,52 @@ class AlertStoreTest(unittest.TestCase):
         self.assertIn("still active", alerts["mdadm:DeviceDisappeared:/dev/md/md3"]["message"])
         self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md2"]["severity"], "critical")
         self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md12"]["severity"], "critical")
+
+    def test_ack_closes_event_alerts(self) -> None:
+        # mdadm/smartd events never resolve by themselves: an ack closes them
+        # (to the history), and a repeat opens a new, unacknowledged alert.
+        self.assertEqual(self.run_main("Fail", "/dev/md0", "/dev/sdb1"), 0)
+        self.assertEqual(self.run_main("ack", "mdadm:Fail:/dev/md0"), 0)
+        (entry,) = self.alerts()
+        self.assertTrue(entry["resolved"])
+        history = json.loads(self.store.read_text())["history"]
+        self.assertEqual([e["id"] for e in history], ["mdadm:Fail:/dev/md0"])
+        self.assertEqual(self.run_main("Fail", "/dev/md0", "/dev/sdb1"), 0)
+        (entry,) = self.alerts()
+        self.assertEqual((entry["resolved"], entry["acked"]), (False, False))
+        # A health condition is only hidden by an ack, not closed.
+        cond = [{"id": "health:disk-full:/", "severity": "warning", "message": "/ is 95% full"}]
+        self.assertEqual(self.run_main("sync", "health", stdin=json.dumps(cond)), 0)
+        self.assertEqual(self.run_main("ack", "health:disk-full:/"), 0)
+        disk = next(a for a in self.alerts() if a["id"] == "health:disk-full:/")
+        self.assertEqual((disk["acked"], disk["resolved"]), (True, False))
+
+    def test_close_acked_from_dashboard_file(self) -> None:
+        for dev in ("/dev/md/md1", "/dev/md/md2"):
+            self.assertEqual(self.run_main("DeviceDisappeared", dev), 0)
+        cond = [{"id": "health:disk-full:/", "severity": "warning", "message": "/ is 95% full"}]
+        self.assertEqual(self.run_main("sync", "health", stdin=json.dumps(cond)), 0)
+        last = {a["id"]: a["last_seen"] for a in self.alerts()}
+        acks = Path(self.tmp.name) / "acks.json"
+        acks.write_text(json.dumps({
+            "mdadm:DeviceDisappeared:/dev/md/md1": last["mdadm:DeviceDisappeared:/dev/md/md1"],  # acked after it
+            "mdadm:DeviceDisappeared:/dev/md/md2": "2000-01-01T00:00:00+00:00",  # before its last occurrence
+            "health:disk-full:/": "2099-01-01T00:00:00+00:00",  # not an event: stays
+            "mdadm:Fail:/dev/nonexistent": "2099-01-01T00:00:00+00:00",
+        }))
+        self.assertEqual(self.run_main("close-acked", env={"SBOX_DASH_ACKS": str(acks)}), 0)
+        state = {a["id"]: a["resolved"] for a in self.alerts()}
+        self.assertEqual(state, {"mdadm:DeviceDisappeared:/dev/md/md1": True,
+                                 "mdadm:DeviceDisappeared:/dev/md/md2": False, "health:disk-full:/": False})
+        self.assertEqual(len(json.loads(self.store.read_text())["history"]), 1)
+        # Missing, broken or odd acks files close nothing.
+        for text in (None, "not json", "[1, 2]", "x" * 1_000_001):
+            if text is None:
+                acks.unlink(missing_ok=True)
+            else:
+                acks.write_text(text)
+            self.assertEqual(self.run_main("close-acked", str(acks)), 0)
+        self.assertEqual(sum(a["resolved"] for a in self.alerts()), 1)
 
     def test_smartd_environment(self) -> None:
         env = {"SMARTD_DEVICE": "/dev/sda", "SMARTD_FAILTYPE": "CurrentPendingSector",

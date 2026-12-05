@@ -253,8 +253,11 @@ class SecurityTest(unittest.TestCase):
         store = json.loads((SAMPLE / "alerts.json").read_text())
         view = dash.visible_alerts(store, {})
         self.assertEqual([a["severity"] for a in view], ["critical", "warning"])  # resolved one left out
-        acked = dash.visible_alerts(store, {"smartd:/dev/sdc:CurrentPendingSector": "x"})
+        acked = dash.visible_alerts(store, {"smartd:/dev/sdc:CurrentPendingSector": "2099-01-01T00:00:00+00:00"})
         self.assertEqual([a["acked"] for a in acked], [False, True])  # acked ones sink to the end
+        # An event (smartd, mdadm) seen again after its ack is open again.
+        again = dash.visible_alerts(store, {"smartd:/dev/sdc:CurrentPendingSector": "2000-01-01T00:00:00+00:00"})
+        self.assertEqual([a["acked"] for a in again], [False, False])
 
 
 class HttpTest(unittest.TestCase):

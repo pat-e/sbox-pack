@@ -7,6 +7,7 @@ Who calls it (installed as /usr/local/sbin/sbox-alert by the base app):
   smartd           -M exec in /etc/smartd.conf: no arguments, the details
                    arrive in SMARTD_* environment variables
   sbox-health      sbox-alert sync health  (current conditions as JSON on stdin)
+                   sbox-alert close-acked  (the dashboard's acks, see below)
   an admin         sbox-alert list | history | ack ID | purge DAYS|all
 
 The store is /var/lib/sbox-pack/alerts.json (root, 0644), a JSON object
@@ -23,6 +24,15 @@ episode). The newest MAX_HISTORY episodes are kept; the dashboard's Alerts
 page shows them and can hide older ones (its own cut-off, no write here).
 `sbox-alert purge DAYS|all` deletes episodes resolved more than DAYS days ago
 (and resolved entries in "alerts") for real.
+
+Alerts of mdadm and smartd are events: nothing ever reports that one is
+over, so they never resolve by themselves. Acknowledging one closes it: it
+moves to the history, and the same event later opens a new alert. `ack ID`
+does that at once; the dashboard (no root, it cannot write this store) keeps
+its acks as {id: time} in /var/lib/sbox-dash/acks.json, and `close-acked`,
+run by sbox-health every minute, closes each event alert acknowledged there
+after its last occurrence. (Until 2026-12-05 an acked event alert stayed
+listed for good, and a repeat of the event arrived already acknowledged.)
 Nothing is mailed or pushed; the dashboard shows the store.
 
 Exit codes: 0 ok, 1 error, 2 usage.
@@ -82,7 +92,8 @@ Usage:
   sbox-alert sync SOURCE < conditions.json     (sbox-health)
   sbox-alert list
   sbox-alert history
-  sbox-alert ack ID
+  sbox-alert ack ID                            (an mdadm/smartd event: closed)
+  sbox-alert close-acked [ACKS_FILE]           (sbox-health: the dashboard's acks)
   sbox-alert purge DAYS|all                    (delete history resolved > DAYS ago)
 """
 
@@ -166,6 +177,9 @@ def raise_alert(data: dict[str, Any], alert_id: str, source: str, severity: str,
             alert["count"] = int(alert.get("count", 1)) + 1
             alert["severity"] = severity
             alert["message"] = message
+            if source in EVENT_SOURCES:
+                # The event happened again: an earlier ack does not cover it.
+                alert["acked"] = False
             if alert.get("resolved"):
                 # The condition came back: show it again, even if it was acked.
                 # A new episode for the history starts here.
@@ -204,6 +218,39 @@ def resolve(data: dict[str, Any], alert_id: str) -> bool:
             del history[:-MAX_HISTORY]
             return True
     return False
+
+
+# Sources whose alerts are one-shot events, never resolved by a later check.
+EVENT_SOURCES = ("mdadm", "smartd")
+ACKS_DEFAULT = "/var/lib/sbox-dash/acks.json"
+
+
+def close_acked(data: dict[str, Any], acks: Mapping[str, Any]) -> int:
+    """Close the event alerts acknowledged after their last occurrence: with
+    `ack ID` (acked) or in the dashboard's acks ({id: ISO time, UTC})."""
+    closed = 0
+    for alert in list(data["alerts"]):
+        if alert.get("resolved") or alert.get("source") not in EVENT_SOURCES:
+            continue
+        stamp = acks.get(str(alert.get("id")))
+        if alert.get("acked") or (isinstance(stamp, str) and stamp >= str(alert.get("last_seen") or "")):
+            closed += resolve(data, str(alert["id"]))
+    return closed
+
+
+def read_acks(path: Path) -> dict[str, Any]:
+    """The dashboard's acks file; anything unreadable or odd counts as none.
+    It is written by the dashboard's own user, so it is only parsed, capped
+    in size, and used to close alerts that exist."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(1_000_001)
+        if len(raw) > 1_000_000:
+            return {}
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def prune(data: dict[str, Any]) -> None:
@@ -324,9 +371,18 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
             for alert in data["alerts"]:
                 if alert.get("id") == args[1]:
                     alert["acked"] = True
+                    if close_acked(data, {}):
+                        print(f"sbox-alert: {args[1]} closed (moved to the history).")
                     return 0
         print(f"sbox-alert: no alert with id {args[1]}", file=sys.stderr)
         return 1
+    if args and args[0] == "close-acked" and len(args) <= 2:
+        acks = read_acks(Path(args[1] if len(args) == 2 else env.get("SBOX_DASH_ACKS", ACKS_DEFAULT)))
+        with locked_store(store) as data:
+            closed = close_acked(data, acks)
+        if closed:
+            print(f"sbox-alert: {closed} acknowledged event alert(s) moved to the history.")
+        return 0
     if len(args) == 2 and args[0] == "sync":
         try:
             conditions = json.load(sys.stdin)
@@ -339,7 +395,7 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         with locked_store(store) as data:
             sync(data, args[1], conditions)
         return 0
-    if len(args) in (2, 3) and args[0] not in ("list", "history", "ack", "sync", "purge"):
+    if len(args) in (2, 3) and args[0] not in ("list", "history", "ack", "sync", "purge", "close-acked"):
         try:
             mdstat = (Path(env.get("SBOX_PROC", "/proc")) / "mdstat").read_text()
         except OSError:
