@@ -33,6 +33,8 @@ its acks as {id: time} in /var/lib/sbox-dash/acks.json, and `close-acked`,
 run by sbox-health every minute, closes each event alert acknowledged there
 after its last occurrence. (Until 2026-12-05 an acked event alert stayed
 listed for good, and a repeat of the event arrived already acknowledged.)
+mdadm's start-up pair for an array that stays active (DeviceDisappeared and
+NewArray, a naming quirk) goes to the history at once: mdadm_boot_noise.
 Nothing is mailed or pushed; the dashboard shows the store.
 
 Exit codes: 0 ok, 1 error, 2 usage.
@@ -307,6 +309,15 @@ def md_active(md_device: str, mdstat: str) -> bool:
     return any(re.match(rf"{re.escape(n)} : active\b", line) for n in names for line in mdstat.splitlines())
 
 
+def mdadm_boot_noise(event: str, md_device: str, mdstat: str) -> bool:
+    """The pair mdadm's monitor reports at every start on servers whose arrays
+    have no /dev/md/mdN name (see mdadm_alert): DeviceDisappeared, then
+    NewArray, for an array /proc/mdstat lists as active the whole time.
+    Recorded straight into the history, so a reboot leaves nothing to ack
+    (maintainer's wish, 2026-12-05). Anything else stays an open alert."""
+    return event in ("DeviceDisappeared", "NewArray") and md_active(md_device, mdstat)
+
+
 def mdadm_alert(event: str, md_device: str, member: str | None, mdstat: str = "") -> tuple[str, str, str]:
     severity = MDADM_SEVERITY.get(event, "info" if event.startswith("Rebuild") else "warning")
     message = f"mdadm: {event} on {md_device}" + (f" (member {member})" if member else "")
@@ -403,6 +414,8 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         alert_id, severity, message = mdadm_alert(args[0], args[1], args[2] if len(args) == 3 else None, mdstat)
         with locked_store(store) as data:
             raise_alert(data, alert_id, "mdadm", severity, message)
+            if mdadm_boot_noise(args[0], args[1], mdstat):
+                resolve(data, alert_id)
         print(f"sbox-alert: {severity}: {message}", file=sys.stderr)
         return 0
     print(USAGE, end="", file=sys.stderr)

@@ -268,11 +268,25 @@ class AlertStoreTest(unittest.TestCase):
         self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md/md3", env=env), 0)
         self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md2", env=env), 0)
         self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md12", env=env), 0)
+        self.assertEqual(self.run_main("NewArray", "/dev/md3", env=env), 0)
+        self.assertEqual(self.run_main("NewArray", "/dev/md5", env=env), 0)
         alerts = {a["id"]: a for a in self.alerts()}
         self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md/md3"]["severity"], "info")
         self.assertIn("still active", alerts["mdadm:DeviceDisappeared:/dev/md/md3"]["message"])
         self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md2"]["severity"], "critical")
         self.assertEqual(alerts["mdadm:DeviceDisappeared:/dev/md12"]["severity"], "critical")
+        # The boot-time pair for an active array goes straight to the history;
+        # a vanished array, or a new one not (yet) active, stays open.
+        resolved = {k: a["resolved"] for k, a in alerts.items()}
+        self.assertEqual(resolved, {"mdadm:DeviceDisappeared:/dev/md/md3": True, "mdadm:DeviceDisappeared:/dev/md2": False,
+                                    "mdadm:DeviceDisappeared:/dev/md12": False, "mdadm:NewArray:/dev/md3": True,
+                                    "mdadm:NewArray:/dev/md5": False})
+        history = json.loads(self.store.read_text())["history"]
+        self.assertEqual(sorted(e["id"] for e in history), ["mdadm:DeviceDisappeared:/dev/md/md3", "mdadm:NewArray:/dev/md3"])
+        # The next boot: one more episode each, still nothing open.
+        self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md/md3", env=env), 0)
+        self.assertEqual(len(json.loads(self.store.read_text())["history"]), 3)
+        self.assertTrue(next(a for a in self.alerts() if a["id"] == "mdadm:DeviceDisappeared:/dev/md/md3")["resolved"])
 
     def test_ack_closes_event_alerts(self) -> None:
         # mdadm/smartd events never resolve by themselves: an ack closes them
