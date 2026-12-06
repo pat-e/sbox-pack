@@ -1,57 +1,128 @@
 # ~/docker/rtorrent/data/rtorrent/.rtorrent.rc, written by sbox-pack's rtorrent
 # app before the first start (only when there is none); yours from then on.
-# rTorrent reads it at start: docker restart rtorrent
+# rTorrent reads it at start: cd ~/docker && docker compose restart rtorrent
 #
 # The image loads /etc/rtorrent/.rtlocal.rc first: daemon mode, the SCGI
 # socket for its nginx, session and log paths, the peer port (RT_INC_PORT) and
-# session saving. This file adds sbox-pack's settings (replacing the image's
-# default .rtorrent.rc, which turns on DHT and peer exchange and moves
-# finished downloads to /downloads/complete). Written for rTorrent 0.16.
+# session saving. This file replaces the image's default .rtorrent.rc
+# (/tpls/.rtorrent.rc in crazymax/rtorrent-rutorrent, copied here from
+# 5.3.25-0.16.28), which the image would otherwise write here at first start.
+#
+# How to read it: every section starts with the image's own comment and
+# setting, commented out ("#setting = value"), so the image maker's defaults
+# stay readable. Below them, after "sbox-pack:", the setting in use and why.
+# Where the image's value is kept, the setting stays as the image has it.
 
-# Downloads go to ~/torrents/rtorrent (the same path on the host, for Sonarr
-# and FTP). Torrent files dropped into ~/rwatch (a Syncthing folder) start.
-directory.default.set = @HOME@/torrents/rtorrent/
-schedule = watch_start, 10, 10, ((load.start, (cat, "@HOME@/rwatch/", "*.torrent")))
-# New files 664, directories 775.
-system.umask.set = 0002
-
-# DHT only while a public torrent is loaded ("auto"): rTorrent never uses DHT
-# for a private torrent (its private flag), so private trackers are not
-# affected. Its UDP port is not published (docs/apps/ports.md): DHT works
-# outbound only, which is enough for the odd public torrent. No peer exchange.
-# No address reported to trackers (network.local_address): they take the
-# address the announce comes from, the server's current public one. The
-# hostname would not do: inside the container it names the container.
-dht.mode.set = auto
-protocol.pex.set = no
-trackers.use_udp.set = yes
-protocol.encryption.set = allow_incoming,try_outgoing,enable_retry
-
-# A seedbox provider's values (maintainer's choice, 2026-12-06). Per torrent:
-# up to 300 peers, seeding too (-1 = the downloading values), 50 upload
-# slots. Minimum 1 peer: below the minimum rTorrent asks the tracker for more
-# between its regular announces, which private trackers dislike. All torrents
-# together: 300 upload slots, download slots unlimited (0). The total number
-# of peers is capped by rTorrent's open-socket limit (from the container's
-# open-files limit), not by torrents x 300.
+# Maximum and minimum number of peers to connect to per torrent
+#throttle.min_peers.normal.set = 1
+#throttle.max_peers.normal.set = 100
+# sbox-pack: a seedbox provider's values (maintainer's choice, 2026-12-06).
+# Minimum 1 (as the image): below the minimum rTorrent asks the tracker for
+# more peers between its regular announces, which private trackers dislike.
+# Up to 300 peers per torrent. The total is capped by rTorrent's open-socket
+# limit (from the container's open-files limit), not by torrents x 300.
 throttle.min_peers.normal.set = 1
 throttle.max_peers.normal.set = 300
+
+# Same as above but for seeding completed torrents (-1 = same as downloading)
+#throttle.min_peers.seed.set = 1
+#throttle.max_peers.seed.set = 50
+# sbox-pack: seeding torrents get the downloading values (1 and 300).
 throttle.min_peers.seed.set = -1
 throttle.max_peers.seed.set = -1
+
+# Maximum number of simultaneous uploads per torrent
+#throttle.max_uploads.set = 15
+# sbox-pack: 50 upload slots per torrent, 300 for all torrents together, and
+# no limit on downloads running at the same time (0). The image sets no
+# global values (rTorrent's built-in ones apply there).
 throttle.max_uploads.set = 50
 throttle.max_uploads.global.set = 300
 throttle.max_downloads.global.set = 0
+
+# Global upload and download rate in KiB. "0" for unlimited
 throttle.global_down.max_rate.set_kb = 0
 throttle.global_up.max_rate.set_kb = 0
 
-# Piece cache: an eighth of this server's RAM when the file was written.
-pieces.memory.max.set = @PIECES_MEM@M
+# Enable DHT support for trackerless torrents or when all trackers are down
+# May be set to "disable" (completely disable DHT), "off" (do not start DHT),
+# "auto" (start and stop DHT as needed), or "on" (start DHT immediately)
+# sbox-pack: "auto" as the image. rTorrent never uses DHT for a private
+# torrent (its private flag), so DHT runs only while a public torrent is
+# loaded. Its UDP port is not published (docs/apps/ports.md): DHT works
+# outbound only, which is enough for the odd public torrent.
+dht.mode.set = auto
+
+# Enable peer exchange (for torrents not marked private)
+#protocol.pex.set = yes
+# sbox-pack: off. Private trackers forbid it; trackers only.
+protocol.pex.set = no
+# rTorrent 0.16 ignores this one (it logs "no longer supported"; UDP trackers
+# are always used). Kept so files from older rTorrent versions still match.
+trackers.use_udp.set = yes
+
+# Check hash for finished torrents. Might be useful until the bug is
+# fixed that causes lack of diskspace not to be properly reported
 pieces.hash.on_completion.set = yes
-# Reserve a torrent's full size on the disk when it starts (fallocate: instant
-# on ext4/XFS, no zeros written): less fragmentation on hard disks, and a full
-# disk shows at the start, not halfway. qBittorrent does the same
-# (preallocate_all). ~/torrents is a host folder, so it works in the container.
+
+# Set the max amount of memory address space used for mapping file chunks. This refers to memory mapping, not
+# physical memory allocation. Default: 1GB
+# This may also be set using ulimit -m where 3/4 will be allocated to file chunks
+#pieces.memory.max.set = 1GB
+# sbox-pack: an eighth of this server's RAM when the file was written
+# (256 MiB to 4 GiB).
+pieces.memory.max.set = @PIECES_MEM@M
+
+# sbox-pack (not in the image's file): reserve a torrent's full size on the
+# disk when it starts (fallocate: instant on ext4/XFS, no zeros written). Less
+# fragmentation on hard disks, and a full disk shows at the start, not
+# halfway. qBittorrent does the same (preallocate_all). ~/torrents is a host
+# folder, so it works in the container.
 system.file.allocate.set = 1
 
-# Stop downloading when less than 2 GB are free.
+# Alternative calls to bind and ip that should handle dynamic ip's
+#schedule = ip_tick,0,1800,network.local_address.set=rakshasa
+#schedule = bind_tick,0,1800,network.bind_address.set=rakshasa
+# sbox-pack: no address reported to trackers (network.local_address). They
+# take the address the announce comes from: the server's current public one.
+# The server's hostname would not do: inside the container it names the
+# container's own address.
+
+# Encryption options, set to none (default) or any combination of the following:
+# allow_incoming, try_outgoing, require, require_RC4, enable_retry, prefer_plaintext
+#protocol.encryption.set = allow_incoming,try_outgoing,enable_retry
+# sbox-pack: the same intent in rTorrent 0.16's form. 0.16 turns the old words
+# above into allow/allow (outgoing connections start unencrypted) and logs
+# "Obsolete encryption options used". handshake_prefer: outgoing connections
+# try encryption first and retry without it if the peer refuses.
+# stream_allow: encrypted and plain peers are both accepted.
+protocol.encryption.set = handshake_prefer,stream_allow
+
+# Set the umask for this process, which is applied to all files created by the program
+#system.umask.set = 0022
+# sbox-pack: new files 664, directories 775, like every other container
+# (UMASK=002): the master's group may write too.
+system.umask.set = 0002
+
+# Watch a directory for new torrents, and stop those that have been deleted
+#directory.watch.added = (cat,(cfg.watch)), load.start
+#schedule = untied_directory, 5, 5, (cat,"stop_untied=",(cfg.watch),"*.torrent")
+# sbox-pack: the image's watch folder is /data/rtorrent/watch, inside
+# ~/docker. Torrent files dropped into ~/rwatch (a Syncthing folder) start
+# instead, checked every 10 s. Deleting one there does not stop its torrent.
+schedule = watch_start, 10, 10, ((load.start, (cat, "@HOME@/rwatch/", "*.torrent")))
+
+# Close torrents when diskspace is low
+#schedule = monitor_diskspace, 15, 60, ((close_low_diskspace,1000M))
+# sbox-pack: stop downloading when less than 2 GB are free.
 schedule = low_diskspace, 5, 60, ((close_low_diskspace, 2000M))
+
+# Move finished (without Autotools/Automove plugin on ruTorrent)
+#method.insert = d.get_finished_dir, simple, "cat=$cfg.download_complete=,$d.custom1="
+#method.insert = d.move_to_complete, simple, "d.directory.set=$argument.1=; execute=mkdir,-p,$argument.1=; execute=mv,-u,$argument.0=,$argument.1=; d.save_full_session="
+#method.set_key = event.download.finished,move_complete,"d.move_to_complete=$d.data_path=,$d.get_finished_dir="
+# sbox-pack: finished downloads stay where they are. Sonarr imports them from
+# there and they keep seeding; /downloads (the image's folder) is not used.
+# Downloads go to ~/torrents/rtorrent: the same path on the host, for Sonarr
+# and FTP (the image's .rtlocal.rc sets /downloads/temp/).
+directory.default.set = @HOME@/torrents/rtorrent/
