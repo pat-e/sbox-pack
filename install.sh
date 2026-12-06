@@ -621,7 +621,8 @@ ensure_git() {
   fi
   log "Installing ${want[*]} (apt-get)."
   export DEBIAN_FRONTEND=noninteractive
-  apt-get -o DPkg::Lock::Timeout=300 update -qq ||
+  # --error-on=any: offline, apt-get update only warns and exits 0.
+  apt-get -o DPkg::Lock::Timeout=300 update -qq --error-on=any ||
     die "apt-get update failed, so ${want[*]} could not be installed. Check the Debian mirror in /etc/apt/sources.list.d/. Nothing else was changed."
   apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends "${want[@]}" >/dev/null ||
     die "apt-get could not install ${want[*]}. Nothing else was changed."

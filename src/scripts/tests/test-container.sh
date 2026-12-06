@@ -134,7 +134,7 @@ run bash /src/install.sh --local --password-stdin </dev/null
 # before anything is written (installing git, or asking the git server,
 # fails); a branch name is refused before any download.
 run bash /src/install.sh </dev/null
-[ "$st" -eq 1 ] && grep -qE 'apt-get update failed|git could not list the release tags' /tmp/err || { cat /tmp/err; fail "unpinned install offline: status $st"; }
+[ "$st" -eq 1 ] && grep -qE 'apt-get update failed|apt-get could not install git|git could not list the release tags' /tmp/err || { cat /tmp/err; fail "unpinned install offline: status $st"; }
 [ ! -e /opt/sbox-pack ] && [ ! -e /var/cache/sbox-pack ] && [ ! -e /etc/sbox-pack ] || fail "unpinned install offline left files behind"
 SBOX_REF=main run bash /src/install.sh </dev/null
 [ "$st" -eq 1 ] && grep -q 'not a release tag' /tmp/err || { cat /tmp/err; fail "SBOX_REF=main: status $st"; }
