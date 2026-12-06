@@ -2293,7 +2293,7 @@ sbox_docker_network_sync() {
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
 # (migration 0005 runs it). No-op for apps without single sign-on.
 sbox_app_sso() {
-  local app=$1 dir user hash label gw
+  local app=$1 dir user label gw
   case " ${SBOX_SSO_APPS} " in *" ${app} "*) ;; *) return 0 ;; esac
   label=$(sbox_app_field "${app}" label)
   if sbox_dry_run; then
