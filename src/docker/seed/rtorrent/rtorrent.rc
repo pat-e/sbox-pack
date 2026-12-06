@@ -57,9 +57,10 @@ dht.mode.set = auto
 #protocol.pex.set = yes
 # sbox-pack: off. Private trackers forbid it; trackers only.
 protocol.pex.set = no
-# rTorrent 0.16 ignores this one (it logs "no longer supported"; UDP trackers
-# are always used). Kept so files from older rTorrent versions still match.
-trackers.use_udp.set = yes
+# sbox-pack: switched off here. rTorrent 0.16 no longer has this setting (it
+# logs "trackers.use_udp.set is no longer supported" at every start) and
+# always uses UDP trackers. Older rTorrent versions read it.
+#trackers.use_udp.set = yes
 
 # Check hash for finished torrents. Might be useful until the bug is
 # fixed that causes lack of diskspace not to be properly reported
