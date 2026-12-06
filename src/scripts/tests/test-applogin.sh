@@ -398,6 +398,8 @@ grep -q 'FileBrowser is now FileBrowser Quantum: https' /tmp/mig25.out || { tail
   [ ! -e /home/seed/docker/filebrowser/database ] && [ "$(stat -c '%a %U' /home/seed/backup/docker/filebrowser-original)" = "700 seed" ] || fail "migration 0025: the old FileBrowser's files"
 if grep -rqsF -f /root/pw /tmp/mig25.out /var/log/sbox-pack /home/seed/install_log.txt /home/seed/docker/filebrowser; then fail "migration 0025 wrote the password in clear"; fi
 bash /opt/sbox-pack/scripts/migrations/0025-filebrowser-quantum.sh </dev/null >/tmp/mig25b.out 2>&1 && ! grep -q Quantum /tmp/mig25b.out || { cat /tmp/mig25b.out; fail "migration 0025 ran again"; }
+# The Docker update test below expects no ~/backup/docker yet.
+rm -rf /home/seed/backup/docker
 wait_apps
 check_access
 ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt, leaves a stopped Syncthing alone without waiting, and sets a deleted one up fresh); migration 0005 brings a Forms Sonarr to single sign-on without a password, and 0025 the original FileBrowser to FileBrowser Quantum with the master login (old files kept in ~/backup)"
