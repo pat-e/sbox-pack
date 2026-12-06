@@ -253,8 +253,10 @@ for want in 'port 2222' 'allowusers seed' 'denygroups ftponly' 'permitrootlogin 
 done
 rm -f /etc/ssh/sshd_config.d/10-sbox.conf /etc/ssh/sshd_config.d/50-cloud-init.conf
 grep -qx 'net.ipv4.tcp_congestion_control = bbr' /etc/sysctl.d/60-sbox-tcp-bbr.conf || fail "the BBR sysctl file is missing"
+grep -qx 'net.core.default_qdisc = fq' /etc/sysctl.d/61-sbox-net-buffers.conf && grep -qx 'net.ipv4.tcp_rmem = 4096 131072 16777216' /etc/sysctl.d/61-sbox-net-buffers.conf &&
+  ! grep -q '^net.ipv4.tcp_mem' /etc/sysctl.d/61-sbox-net-buffers.conf || fail "the socket buffer sysctl file"
 grep -q 'TCP congestion control' /tmp/err || fail "no message about TCP congestion control"
-ok "base: alerts, smartd.conf, health units, BBR sysctl file; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
+ok "base: alerts, smartd.conf, health units, BBR and socket buffer sysctl files; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
 
 /opt/sbox-pack/scripts/sbox-health || fail "sbox-health failed"
 python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); assert d["version"] == 1 and d["disks"], d' || fail "health.json is not a snapshot"

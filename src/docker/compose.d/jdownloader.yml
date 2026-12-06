@@ -2,6 +2,8 @@
 # pick). Same GUI-in-a-browser setup as FileZilla: HTTPS inside the
 # container, no login of its own, only nginx's basic auth guards /jdown/.
 # Downloads land in ~/jdownloads.
+# Network "browser" (docs/apps/network.md): it reaches the internet, but
+# none of the other apps (the *arr apps, the download clients, Syncthing).
 services:
   jdownloader:
     image: jlesage/jdownloader-2:latest
@@ -22,3 +24,5 @@ services:
       - ${SBOX_HOME}/jdownloads:/output
     ports:
       - "127.0.0.1:5801:5800"
+    networks:
+      - browser

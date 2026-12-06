@@ -201,6 +201,50 @@ grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "synct
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
 ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser Quantum (the master its only admin, files 664; behind the web login, shares public, read only, with Range, gone when expired or deleted), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
+# Docker networks (docs/apps/network.md): Syncthing alone on its own,
+# FileBrowser on "browser", Prowlarr on the shared one and on
+# "flaresolverr"; nothing gets across, by name or by address, while the
+# shared network's links keep working.
+nets() { docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$1"; }
+ipof() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" | awk '{ print $1 }'; }
+[ "$(nets syncthing)" = "sbox_syncthing " ] || fail "syncthing's networks: $(nets syncthing)"
+[ "$(nets filebrowser)" = "sbox_browser " ] || fail "filebrowser's networks: $(nets filebrowser)"
+[ "$(nets prowlarr)" = "sbox_default sbox_flaresolverr " ] || fail "prowlarr's networks: $(nets prowlarr)"
+for a in sonarr qbittorrent qui; do [ "$(nets "${a}")" = "sbox_default " ] || fail "${a}'s networks: $(nets "${a}")"; done
+reach() { docker exec "$1" curl -s -m 5 -o /dev/null -w '%{http_code}' "$2"; }
+st_ip=$(ipof syncthing) sonarr_ip=$(ipof sonarr)
+for url in http://syncthing:8384/ "http://${st_ip}:8384/" http://sonarr:8989/sonarr/ping "http://${sonarr_ip}:8989/sonarr/ping" http://qbittorrent:10767/ http://prowlarr:9696/prowlarr/ping; do
+  got=$(reach filebrowser "${url}") && fail "filebrowser (network browser) reaches ${url} (${got})"
+done
+for url in http://syncthing:8384/ "http://${st_ip}:8384/"; do
+  for a in prowlarr sonarr qbittorrent; do
+    got=$(reach "${a}" "${url}") && fail "${a} reaches Syncthing at ${url} (${got})"
+  done
+done
+[ "$(reach sonarr http://prowlarr:9696/prowlarr/ping)" = 200 ] && [ "$(reach prowlarr http://sonarr:8989/sonarr/ping)" = 200 ] &&
+  [ "$(reach sonarr http://qbittorrent:10767/api/v2/app/version)" = 403 ] || fail "a link on the shared network is broken"
+[ "$(code http://127.0.0.1:8384/)" = 200 ] && [ "$(code http://127.0.0.1:19754/filebrowser/health)" = 200 ] || fail "nginx's way in (127.0.0.1) to syncthing or filebrowser"
+# An existing install (every app on the shared network): the update step
+# re-creates exactly those containers, a stopped one stays stopped, an
+# unused network of the project goes, one a stopped container names stays.
+docker network connect sbox_default syncthing
+docker stop filebrowser >/dev/null && docker network connect sbox_default filebrowser
+docker network create --label com.docker.compose.project=sbox sbox_unused >/dev/null
+docker network create --label com.docker.compose.project=sbox sbox_kept >/dev/null
+docker create --name keepme --network sbox_kept gtstef/filebrowser:stable >/dev/null
+prowlarr_started=$(docker inspect -f '{{.State.StartedAt}}' prowlarr)
+bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_networks_apply' >/tmp/netapply.out 2>&1 || { tail -n 20 /tmp/netapply.out; fail "sbox_docker_networks_apply"; }
+[ "$(nets syncthing)" = "sbox_syncthing " ] && [ "$(docker inspect -f '{{.State.Running}}' syncthing)" = true ] || { cat /tmp/netapply.out; fail "syncthing after the network step: $(nets syncthing)"; }
+[ "$(nets filebrowser)" = "sbox_browser " ] && [ "$(docker inspect -f '{{.State.Running}}' filebrowser)" = false ] || { cat /tmp/netapply.out; fail "filebrowser after the network step: $(nets filebrowser)"; }
+[ "$(docker inspect -f '{{.State.StartedAt}}' prowlarr)" = "${prowlarr_started}" ] || fail "the network step re-created prowlarr, whose networks were right"
+! docker network inspect sbox_unused >/dev/null 2>&1 && docker network inspect sbox_kept >/dev/null 2>&1 || fail "network prune: unused one kept or the stopped container's one removed"
+docker rm keepme >/dev/null && docker network rm sbox_kept >/dev/null
+bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_networks_apply' >/tmp/netapply.out 2>&1 && ! grep -q 're-creating' /tmp/netapply.out || { cat /tmp/netapply.out; fail "the network step is not idempotent"; }
+docker start filebrowser >/dev/null
+wait_apps
+check_access
+ok "Docker networks: Syncthing alone, FileBrowser on browser, Prowlarr also on flaresolverr; no container reaches Syncthing or the shared apps from outside its networks (by name or address), the shared links and nginx's way in work; the update step moves old containers (stopped stay stopped, others untouched) and removes only unused networks"
+
 # Sonarr's root folder: ~/tv from the install; migration 0012 adds it when
 # missing, keeps the user's own, says "already" on a re-run and leaves a
 # stopped Sonarr alone with a note.
@@ -468,6 +512,9 @@ v6switch() {
 docker stop syncthing >/dev/null
 v6switch yes
 [ "$(docker network inspect sbox_default -f '{{.EnableIPv6}}')" = true ] && grep -q 'enable_ipv6: true' /home/seed/docker/docker-compose.yml || { tail -n 20 /tmp/v6.out; fail "the network did not get IPv6"; }
+for n in sbox_default sbox_syncthing sbox_browser sbox_flaresolverr; do
+  [ "$(docker network inspect "${n}" -f '{{.EnableIPv6}}')" = true ] || { tail -n 20 /tmp/v6.out; fail "${n} did not get IPv6"; }
+done
 [ -n "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}}{{end}}' sonarr)" ] || fail "sonarr has no IPv6 address"
 [ "$(docker inspect -f '{{.State.Running}}' syncthing)" = false ] || fail "the IPv6 switch started a stopped app"
 grep -q 'every container was restarted once' /tmp/v6.out || { cat /tmp/v6.out; fail "no note about the restart"; }
@@ -479,6 +526,9 @@ wait_apps
 check_access
 v6switch no
 [ "$(docker network inspect sbox_default -f '{{.EnableIPv6}}')" = false ] && ! grep -q 'enable_ipv6' /home/seed/docker/docker-compose.yml || fail "IPv6 did not switch off"
+for n in sbox_default sbox_syncthing sbox_browser sbox_flaresolverr; do
+  [ "$(docker network inspect "${n}" -f '{{.EnableIPv6}}')" = false ] || fail "${n} kept IPv6"
+done
 wait_apps
 check_access
 ok "IPv6: off without a public address; SBOX_DOCKER_IPV6=yes re-creates the network with IPv6 (stopped apps stay stopped, IPv4 gateway and qBittorrent bypass kept, logins work), a re-run changes nothing, no switches it off"

@@ -7,6 +7,8 @@
 # first start: baseURL /filebrowser, the home as its one source); its users
 # and share links are in data/database.sqlite. It has its own login
 # (docs/apps/nginx.md): the master user and password (sbox_app_login).
+# Network "browser" (docs/apps/network.md): it reaches the internet, but
+# none of the other apps (the *arr apps, the download clients, Syncthing).
 services:
   filebrowser:
     image: gtstef/filebrowser:stable
@@ -22,3 +24,5 @@ services:
       - ${SBOX_HOME}:/srv
     ports:
       - "127.0.0.1:19754:80"
+    networks:
+      - browser

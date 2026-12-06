@@ -62,6 +62,9 @@ bash "${SBOX_ROOT}/scripts/sbox-compose" install
 # SBOX_DOCKER_IPV6 changed (migration 0014, or by hand): switch the network
 # before the per-app update, which recreates single containers only.
 sbox_docker_network_sync
+# Containers whose app moved to another network (docs/apps/network.md) are
+# re-created on it; unused networks go.
+sbox_docker_networks_apply
 if [[ -z "$(sbox_compose_profiles_get)" ]]; then
   log "COMPOSE_PROFILES is empty: no Docker app is enabled, nothing to pull."
   exit 0

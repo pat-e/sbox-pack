@@ -2,6 +2,8 @@
 # browser (noVNC). SECURE_CONNECTION=1 serves it over HTTPS inside the
 # container, so nginx proxies to https://127.0.0.1:5800/. There is no login
 # of its own: only nginx's basic auth guards /ftp/.
+# Network "browser" (docs/apps/network.md): it reaches the internet, but
+# none of the other apps (the *arr apps, the download clients, Syncthing).
 services:
   filezilla:
     image: jlesage/filezilla:latest
@@ -22,3 +24,5 @@ services:
       - ${SBOX_HOME}:/storage
     ports:
       - "127.0.0.1:5800:5800"
+    networks:
+      - browser

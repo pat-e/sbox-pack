@@ -77,6 +77,29 @@ fragment_body() {
   ' "${file}"
 }
 
+# The networks the fragments' services name (networks: as a list, one name
+# per line), each once. A service without networks: is on
+# "default" only.
+fragment_networks() {
+  awk '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    /^[[:space:]]*(#.*)?$/ { next }
+    in_nets && indent($0) <= 4 { in_nets = 0 }
+    in_nets {
+      name = $0
+      sub(/^[[:space:]]*-[[:space:]]*/, "", name)
+      sub(/[[:space:]]*(#.*)?$/, "", name)
+      if (name !~ /^[a-z][a-z0-9-]*$/) {
+        printf "sbox-pack: error: %s:%d: a network name, one per line, please\n", FILENAME, FNR > "/dev/stderr"
+        exit 1
+      }
+      seen[name] = 1
+    }
+    /^    networks:[[:space:]]*$/ { in_nets = 1 }
+    END { for (n in seen) print n }
+  ' "$@" | sort -u
+}
+
 render() {
   local dir f
   dir="$(sbox_root)/docker/compose.d"
@@ -99,14 +122,34 @@ render() {
   for f in "${frags[@]}"; do
     fragment_body "${f}" || die "${f} is not a valid compose fragment"
   done
+  local -a named=() nets=()
+  local net
+  sbox_capture_lines named fragment_networks "${frags[@]}"
+  # "default" first; with IPv6 always (every service without networks: is on it).
+  if sbox_docker_ipv6 || [[ " ${named[*]} " == *" default "* ]]; then
+    nets=(default)
+  fi
+  for net in "${named[@]}"; do
+    [[ "${net}" == default ]] || nets+=("${net}")
+  done
+  ((${#nets[@]})) || return 0
+  printf '%s\n' \
+    "# The networks the services name (docs/apps/network.md): \"default\" is the" \
+    "# shared one, the others keep apps apart (Docker lets a container reach" \
+    "# only the containers on its own networks)."
   if sbox_docker_ipv6; then
     printf '%s\n' \
-      "# SBOX_DOCKER_IPV6=yes (/etc/sbox-pack/sbox.conf): the network has IPv6 as" \
-      "# well (a private /64 Docker picks, translated to the server's address)." \
-      "networks:" \
-      "  default:" \
-      "    enable_ipv6: true"
+      "# SBOX_DOCKER_IPV6=yes (/etc/sbox-pack/sbox.conf): each has IPv6 as well" \
+      "# (a private /64 Docker picks, translated to the server's address)."
   fi
+  printf '%s\n' "networks:"
+  for net in "${nets[@]}"; do
+    if sbox_docker_ipv6; then
+      printf '  %s:\n    enable_ipv6: true\n' "${net}"
+    else
+      printf '  %s: {}\n' "${net}"
+    fi
+  done
 }
 
 cmd_install() {

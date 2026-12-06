@@ -40,6 +40,11 @@ maintainer's explicit OK.
 `auth.conf` also drops the `Authorization` header before proxying, so no app
 behind basic auth sees the master's password.
 
+The web login guards the way in from outside. Apps without a login of their
+own (Syncthing, SABnzbd, Sonarr and Prowlarr in single sign-on) are kept
+away from the other containers by Docker networks instead of a second
+password: [network.md](network.md).
+
 ## App locations
 
 | Path | App | Backend | Login |
@@ -49,7 +54,7 @@ behind basic auth sees the master's password.
 | `/sabnzbd` | sabnzbd | `http://127.0.0.1:65080` (`url_base /sabnzbd`; Host sent as 127.0.0.1:65080 for its host check) | basic auth |
 | `/qbittorrent/` | qbittorrent | `http://127.0.0.1:10767/` (prefix stripped, cookie path `/qbittorrent/; Secure`) | basic auth + qBittorrent |
 | `/qui/` | qui | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | basic auth + qui |
-| `/syncthing/` | syncthing | `http://127.0.0.1:8384/` (prefix stripped) | basic auth |
+| `/syncthing/` | syncthing | `http://127.0.0.1:8384/` (prefix stripped; Syncthing alone on its Docker network) | basic auth |
 | `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`); share links under `/filebrowser/public/` public, read only, rate-limited (`conf.d/sbox-filebrowser.conf`; [filebrowser.md](filebrowser.md)) | basic auth + FileBrowser Quantum |
 | `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
