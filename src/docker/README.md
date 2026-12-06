@@ -42,7 +42,7 @@ takes the user out of the group again.
 | `docker-compose.override.yml` | you (optional) | Compose merges it on top; no re-render touches it |
 | `.env` | the docker app, once (from `.env.example`) | `PUID`, `PGID`, `UMASK`, `TZ`, `SBOX_HOME`, `COMPOSE_PROFILES`. No secrets |
 | `<app>/` | the app's install script | the app's config (`/config` in the container) |
-| `<app>/<file>` from `seed/<app>/` | the app's install script, only while missing | settings an app must have at its first start: SABnzbd's `url_base`, FileBrowser's `baseURL`. The app owns the file afterwards |
+| `<app>/<file>` from `seed/<app>/` | the app's install script, only while missing | settings an app must have at its first start: SABnzbd's `url_base`, FileBrowser's `config.yaml` (baseURL, its admin). The app owns the file afterwards |
 
 - Every service has `profiles: ["<app>"]`. `sbox install <app>` adds the app
   to `COMPOSE_PROFILES` and runs `docker compose up -d <app>`; `sbox remove
@@ -115,7 +115,7 @@ official image. FileZilla is the maintainer's exception (jlesage).
 | qui | `ghcr.io/autobrr/qui` | 127.0.0.1:10334 → `/qui/` |
 | syncthing | `lscr.io/linuxserver/syncthing` | 127.0.0.1:8384 → `/syncthing/`; 22000 tcp/udp public; initial settings: new folders start in `~/sync` (full path: `~` is `/config` in the container) and no "no password" warning (`insecureAdminAccess`). `~/docker/syncthing/adjusted.txt` marks them as set, so your own changes stay; delete it and run `sudo sbox update syncthing` to get them back (Syncthing must be running). A fresh Syncthing (new device ID, no folders or devices): stop it, delete `~/docker/syncthing`, run `sudo sbox update syncthing` |
 | flaresolverr | `ghcr.io/flaresolverr/flaresolverr` | 127.0.0.1:8191 (no web UI) |
-| filebrowser | `filebrowser/filebrowser:latest` | 127.0.0.1:19754 → `/filebrowser/` |
+| filebrowser | `gtstef/filebrowser:stable` (FileBrowser Quantum; the original FileBrowser is archived) | 127.0.0.1:19754 → `/filebrowser/` (two logins; share links public: [docs/apps/filebrowser.md](../../docs/apps/filebrowser.md)) |
 | filezilla | `jlesage/filezilla` | 127.0.0.1:5800 → `/ftp/` |
 | jdownloader | `jlesage/jdownloader-2` | 127.0.0.1:5801 → `/jdown/` |
 | jellyfin (optional) | `lscr.io/linuxserver/jellyfin` | 127.0.0.1:8096 → `/jellyfin/` |

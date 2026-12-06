@@ -1868,11 +1868,16 @@ sbox_docker_app_install() {
 
 # Install (again) an app's nginx locations from the tree and reload nginx
 # when there are any. Used at install and by migrations that change them.
+# An app's http-level settings (rate-limit zones its locations use, e.g.
+# conf.d/sbox-filebrowser.conf) come first, or nginx -t fails.
 sbox_app_nginx_refresh() {
   local app=$1 conf
   local -a confs=()
   sbox_capture_lines confs sbox_app_nginx_files "${app}"
   if ((${#confs[@]})); then
+    if [[ -f "$(sbox_root)/nginx/conf.d/sbox-${app}.conf" ]]; then
+      sbox_install_file "$(sbox_root)/nginx/conf.d/sbox-${app}.conf" "/etc/nginx/conf.d/sbox-${app}.conf" 0644
+    fi
     for conf in "${confs[@]}"; do
       sbox_install_file "$(sbox_root)/nginx/apps/${conf}" "/etc/nginx/apps/${conf}" 0644
     done
@@ -2293,7 +2298,7 @@ sbox_docker_network_sync() {
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
 # (migration 0005 runs it). No-op for apps without single sign-on.
 sbox_app_sso() {
-  local app=$1 dir user hash label gw
+  local app=$1 dir user label gw
   case " ${SBOX_SSO_APPS} " in *" ${app} "*) ;; *) return 0 ;; esac
   label=$(sbox_app_field "${app}" label)
   if sbox_dry_run; then
@@ -2400,10 +2405,37 @@ sbox_sabnzbd_arr() {
   esac
 }
 
+# FileBrowser Quantum's settings before its first start (only while it has
+# none): docker/seed/filebrowser/config.yaml with the master as its admin.
+sbox_filebrowser_seed() {
+  local dir work
+  dir=$(sbox_docker_dir)
+  sbox_master_dir "${dir}/filebrowser"
+  sbox_master_dir "${dir}/filebrowser/data"
+  work=$(mktemp -d)
+  SBOX_FILE_TRACK=0 sbox_render_template "$(sbox_root)/docker/seed/filebrowser/config.yaml" "${work}/config.yaml" 0644 \
+    "MASTER=$(master_user)"
+  sbox_master_seed "${work}/config.yaml" "${dir}/filebrowser/data/config.yaml"
+  rm -rf -- "${work}"
+}
+
+# FileBrowser's CLI sets the master's password (an admin): read on stdin,
+# never an argument. The database is FileBrowser's own while it runs, so
+# the container is stopped for it. $1 = name of the variable with the password.
+_sbox_filebrowser_user_set() {
+  local -n _fbpw=$1
+  sbox_compose stop filebrowser
+  printf '%s\n' "${_fbpw}" | sbox_compose run --rm --no-deps -T --entrypoint filebrowser filebrowser \
+    user set "$(master_user)" --password --admin >/dev/null 2>&1 || {
+    sbox_compose start filebrowser
+    die "FileBrowser's CLI could not set the login."
+  }
+  sbox_compose start filebrowser
+}
+
 # sbox_app_login <app> [fresh]: the app's login as decided above: single
 # sign-on where it can (sbox_app_sso), else the master user and password.
-# fresh: right after the first start (FileBrowser then deletes its admin
-# with the random password).
+# fresh: right after the first start.
 sbox_app_login() {
   local app=$1 mode=${2:-update} pw="" user dir label
   sbox_app_has_login "${app}" || return 0
@@ -2440,28 +2472,27 @@ sbox_app_login() {
       return 0
       ;;
     filebrowser)
-      local db="${dir}/filebrowser/database" hash
-      _sbox_wait_file "${db}/filebrowser.db" 120 || die "FileBrowser did not create its database."
-      hash=$(_sbox_bcrypt pw)
-      sbox_compose stop filebrowser
-      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json"
-      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
-        users export /database/.sbox-users-in.json -d /database/filebrowser.db >/dev/null
-      printf '%s\n' "${hash}" | _sbox_applogin filebrowser-users "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${user}"
-      # In /database: the import may leave a users.backup.json there.
-      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
-        users import /database/.sbox-users.json --overwrite -d /database/filebrowser.db >/dev/null
-      # Its own login form (a server from rc.20 had proxy login).
-      sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
-        config set --auth.method=json -d /database/filebrowser.db >/dev/null
-      # After the first start the only other user is "admin" with a random
-      # password nobody has seen; the master (an admin too) replaces it.
-      if [[ "${mode}" == fresh && "${user}" != admin ]]; then
-        sbox_compose run --rm --no-deps -T -w /database --entrypoint filebrowser filebrowser \
-          users rm admin -d /database/filebrowser.db >/dev/null 2>&1 || true
+      # FileBrowser Quantum. Its first start creates the master (config.yaml
+      # adminUsername) as admin with a random password and marks it "must
+      # change the password"; its CLI sets a password (stdin) but keeps
+      # that mark. So: the master password with the CLI, then a test login;
+      # if the mark is still there, a random interim password with the CLI
+      # and FileBrowser's own change-required call from it to the master
+      # password, which clears the mark (applogin.py filebrowser-login).
+      local data="${dir}/filebrowser/data" url="http://127.0.0.1:19754/filebrowser" tmp="" rc=0
+      _sbox_wait_file "${data}/database.sqlite" 120 || die "FileBrowser did not create its database."
+      _sbox_filebrowser_user_set pw
+      _sbox_wait_url "${url}/health" 120 || die "FileBrowser did not start again."
+      printf '%s\n' "${pw}" | _sbox_applogin filebrowser-login "${url}" "${user}" || rc=$?
+      if ((rc == 4)); then
+        tmp=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
+        _sbox_filebrowser_user_set tmp
+        _sbox_wait_url "${url}/health" 120 || die "FileBrowser did not start again."
+        rc=0
+        printf '%s\n%s\n' "${pw}" "${tmp}" | _sbox_applogin filebrowser-login "${url}" "${user}" --change-required || rc=$?
+        tmp=""
       fi
-      rm -f -- "${db}/.sbox-users-in.json" "${db}/.sbox-users.json" "${db}/users.backup.json"
-      sbox_compose start filebrowser
+      ((rc == 0)) || die "could not set FileBrowser's login (sudo sbox logins filebrowser retries)."
       ;;
     qui)
       local out status=0
@@ -2646,6 +2677,8 @@ sbox_docker_app_remove() {
   for f in "/etc/nginx/apps/${app}.conf" "/etc/nginx/apps/${app}"-*.conf; do
     [[ -f "${f}" ]] && confs+=("${f}")
   done
+  # Its http-level file (sbox_app_nginx_refresh) after the locations that use it.
+  [[ -f "/etc/nginx/conf.d/sbox-${app}.conf" ]] && confs+=("/etc/nginx/conf.d/sbox-${app}.conf")
   if ((${#confs[@]})); then
     sbox_run rm -f -- "${confs[@]}"
     sbox_nginx_reload

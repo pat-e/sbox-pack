@@ -1,13 +1,15 @@
-# FileBrowser (official image; neither linuxserver.io nor Saltbox has one).
-# The v2 tag follows 2.x releases. The image runs as an unprivileged user;
-# user: makes that the master user, so the files it writes in the home are
-# the master's. It answers under /filebrowser because the filebrowser app
-# seeds config/settings.json with that baseURL (FB_BASEURL loses against
-# that file). It has its own login (docs/apps/nginx.md); the first start
-# prints a random admin password to the container log.
+# FileBrowser Quantum (gtstef/filebrowser, its maintainer's image; neither
+# linuxserver.io nor Saltbox has one). It replaced the original FileBrowser
+# (filebrowser/filebrowser), archived on 2026-09-01 without further security
+# fixes (migration 0025). The stable tag follows its stable releases, never
+# its betas. user: makes the files it writes in the home the master's. Its
+# settings are data/config.yaml (seeded by the filebrowser app before the
+# first start: baseURL /filebrowser, the home as its one source); its users
+# and share links are in data/database.sqlite. It has its own login
+# (docs/apps/nginx.md): the master user and password (sbox_app_login).
 services:
   filebrowser:
-    image: filebrowser/filebrowser:latest
+    image: gtstef/filebrowser:stable
     container_name: filebrowser
     hostname: ${SBOX_HOSTNAME}
     profiles: ["filebrowser"]
@@ -16,8 +18,7 @@ services:
     environment:
       - TZ=${TZ}
     volumes:
-      - ./filebrowser/config:/config
-      - ./filebrowser/database:/database
+      - ./filebrowser/data:/home/filebrowser/data
       - ${SBOX_HOME}:/srv
     ports:
       - "127.0.0.1:19754:80"
