@@ -131,6 +131,10 @@ rm -f /home/seed/fbtest.txt
 # Through nginx: the admin part needs the web login, then FileBrowser's;
 # share links work without either, read only, with HTTP Range; an expired,
 # deleted or unknown share gives no file.
+# No systemd here: nginx runs only when started by hand.
+nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t with the FileBrowser locations"; }
+if pgrep -x nginx >/dev/null; then nginx -s reload; else nginx; fi
+sleep 1
 ( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/netrc )
 fb=https://127.0.0.1/filebrowser
 [ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/")" = 401 ] && [ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/api/users")" = 401 ] || fail "filebrowser: admin page or API without the web login"
