@@ -121,6 +121,7 @@ select { font: inherit; font-size: 12px; padding: 2px 4px; border-radius: 5px; b
 canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
 .legend { font-size: 12px; color: var(--muted); }
 .legend b { font-variant-numeric: tabular-nums; color: var(--text); }
+.legend .down { color: var(--ok); font-weight: 600; } .legend .up { color: var(--accent); font-weight: 600; }
 .err { color: var(--bad); font-size: 12px; }
 #toast { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--card);
          border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; display: none; max-width: 90vw; }
@@ -162,7 +163,7 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
     <section>
       <h2>Network <span class="muted" id="iface"></span></h2>
       <canvas id="netgraph" width="1200" height="140"></canvas>
-      <div class="legend">now: down <b id="rx">–</b> &nbsp; up <b id="tx">–</b></div>
+      <div class="legend">now: <span class="down">down</span> <b id="rx">–</b> &nbsp; <span class="up">up</span> <b id="tx">–</b></div>
       <div class="scroll" id="traffic"></div>
       <div class="scroll" id="days"></div>
     </section>
@@ -286,7 +287,8 @@ function drawGraph() {
   g.clearRect(0, 0, w, h);
   const max = Math.max(1, ...hist.map((p) => Math.max(p.rx, p.tx)));
   const style = getComputedStyle(document.documentElement);
-  for (const [key, color] of [["rx", style.getPropertyValue("--accent")], ["tx", style.getPropertyValue("--ok")]]) {
+  // The logo's colours: download green (its down arrow), upload blue (its up arrow).
+  for (const [key, color] of [["rx", style.getPropertyValue("--ok")], ["tx", style.getPropertyValue("--accent")]]) {
     g.beginPath(); g.lineWidth = 3; g.strokeStyle = color.trim();
     hist.forEach((p, i) => { const x = w - (hist.length - 1 - i) * (w / 119), y = h - 6 - (p[key] / max) * (h - 12);
       i ? g.lineTo(x, y) : g.moveTo(x, y); });
