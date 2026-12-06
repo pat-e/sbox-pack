@@ -10,7 +10,7 @@ maintainer's OK.
 | 80, 443 | tcp | nginx | 80 only serves the ACME challenge and redirects |
 | 21, 40000–40100 | tcp | vsftpd | control and passive range |
 | 51000 (`SBOX_WG_PORT`) | udp | wireguard | |
-| 61963 | tcp | rtorrent | peers; published by Docker, not through this firewall's input chain. Above Linux's ephemeral range (32768–60999). No DHT, so no UDP |
+| 61963 | tcp | rtorrent | peers; published by Docker, not through this firewall's input chain. Above Linux's ephemeral range (32768–60999). No UDP: DHT is on only for public torrents ("auto") and works outbound only |
 | 42181 | tcp, udp | qbittorrent | published by Docker, not through this firewall's input chain |
 | 22000 | tcp, udp | syncthing | published by Docker, as above |
 | ICMP, ICMPv6 | – | – | ping, path MTU, IPv6 neighbour discovery |
