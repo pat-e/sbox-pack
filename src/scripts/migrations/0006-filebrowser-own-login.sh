@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # 0006-filebrowser-own-login.sh — FileBrowser leaves the web login again
 # (maintainer, 2026-11-30): behind it, its public share links asked for the
-# web login. nginx gets the location without basic auth (and the
-# filebrowser-share.conf of rc.20 goes), FileBrowser its own login form back.
-# No-op without the filebrowser app.
+# web login. Since FileBrowser Quantum (v0.1.31, migration 0025) the admin
+# part is behind the web login again and only the share links are public,
+# so this now installs the current nginx files: rc.20's
+# filebrowser-share.conf goes first, the tree's files (with today's
+# filebrowser-share.conf) replace it. No-op without the filebrowser app.
 set -Eeuo pipefail
 SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
 export SBOX_ROOT

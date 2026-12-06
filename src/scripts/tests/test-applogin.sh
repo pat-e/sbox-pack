@@ -87,9 +87,8 @@ check_access() {
   [ "${got}" = 204 ] || fail "qbittorrent refuses the master login from another container: ${got}"
   got=$(docker exec prowlarr curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=seed --data-urlencode "password=wrong" -H 'Referer: http://qbittorrent:10767' http://qbittorrent:10767/api/v2/auth/login)
   [ "${got}" = 401 ] || fail "qbittorrent takes a wrong password from another container: ${got}"
-  # FileBrowser (Quantum): its own login, the master user (outside the web
-  # login, so share links work for anyone), no "change the password first";
-  # a header cannot log anyone in.
+  # FileBrowser (Quantum): its own login (behind the web login), the master
+  # user, no "change the password first"; a header cannot log anyone in.
   [ "$(fb_login "${pw}")" = 200 ] || fail "filebrowser refuses the master login: $(fb_login "${pw}" -v 2>&1 | tail -n 3)"
   [ "$(fb_login wrong)" = 401 ] || fail "filebrowser takes a wrong password"
   [ "$(code -X POST -H 'X-Remote-User: seed' 'http://127.0.0.1:19754/filebrowser/api/auth/login?username=seed')" != 200 ] || fail "filebrowser logs in by header"
@@ -129,6 +128,46 @@ printf 'X-Password: %s\n' "$(python3 -c 'import sys, urllib.parse; print(urllib.
 curl -s -o /dev/null -X POST -H "Authorization: Bearer $(cat /tmp/fbtok)" --data-binary 'x' 'http://127.0.0.1:19754/filebrowser/api/resources?source=home&path=/fbtest.txt' ; rm -f /tmp/fbh
 [ "$(stat -c '%a %U' /home/seed/fbtest.txt 2>/dev/null)" = "664 seed" ] || fail "a file uploaded with FileBrowser: $(stat -c '%a %U' /home/seed/fbtest.txt 2>&1)"
 rm -f /home/seed/fbtest.txt
+# Through nginx: the admin part needs the web login, then FileBrowser's;
+# share links work without either, read only, with HTTP Range; an expired,
+# deleted or unknown share gives no file.
+( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/netrc )
+fb=https://127.0.0.1/filebrowser
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/")" = 401 ] && [ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/api/users")" = 401 ] || fail "filebrowser: admin page or API without the web login"
+[ "$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' "${fb}/")" = 200 ] || fail "filebrowser: the web page with the web login"
+[ "$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' "${fb}/api/users")" = 401 ] || fail "filebrowser: its API with the web login alone"
+printf 'X-Password: %s\n' "$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${pw}")" >/tmp/fbh
+[ "$(curl -sk --netrc-file /root/netrc -o /tmp/fbtok -w '%{http_code}' -X POST -H @/tmp/fbh "${fb}/api/auth/login?username=seed")" = 200 ] || fail "filebrowser: its login behind the web login"
+rm -f /tmp/fbh
+fbapi() { curl -sk --netrc-file /root/netrc -H "Cookie: filebrowser_quantum_jwt=$(cat /tmp/fbtok)" "$@"; }
+[ "$(fbapi -o /dev/null -w '%{http_code}' "${fb}/api/users")" = 200 ] || fail "filebrowser: its API with both logins"
+install -d -o seed -g seed /home/seed/fbshare
+head -c 300000 /dev/urandom >/home/seed/fbshare/clip.mkv; chown seed:seed /home/seed/fbshare/clip.mkv
+share() { fbapi -X POST -H 'Content-Type: application/json' -d "{\"source\":\"home\",\"path\":\"$1\"$2}" "${fb}/api/share" | python3 -c 'import json, sys; print(json.load(sys.stdin)["hash"])'; }
+h=$(share /fbshare/clip.mkv '') || fail "filebrowser: a permanent share"
+hx=$(share /fbshare/clip.mkv ',"expires":"3","unit":"seconds"') || fail "filebrowser: a time-limited share"
+hd=$(share /fbshare '') || fail "filebrowser: a folder share"
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/share/${h}")" = 200 ] || fail "filebrowser: the share page"
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/api/share/info?hash=${h}")" = 200 ] || fail "filebrowser: the share info"
+got=$(curl -sk -I -w '%{http_code} %{content_type}' -o /tmp/fbhead "${fb}/public/api/resources/download?hash=${h}")
+[ "$got" = "200 video/x-matroska" ] && grep -qi '^accept-ranges: bytes' /tmp/fbhead || fail "filebrowser: the direct link (HEAD): $got $(cat /tmp/fbhead)"
+[ "$(curl -sk -o /tmp/fbpart -w '%{http_code}' -r 0-99 "${fb}/public/api/resources/download?hash=${h}")" = 206 ] && cmp -s /tmp/fbpart <(head -c 100 /home/seed/fbshare/clip.mkv) || fail "filebrowser: Range on the direct link"
+curl -sk -o /tmp/fbfull "${fb}/public/api/resources/download?hash=${h}" && cmp -s /tmp/fbfull /home/seed/fbshare/clip.mkv || fail "filebrowser: the direct link's file"
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/api/resources/download?hash=${hd}&path=/clip.mkv")" = 200 ] || fail "filebrowser: a file of a folder share"
+for m in DELETE POST PUT PATCH; do
+  [ "$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${fb}/public/api/resources?hash=${hd}&path=/clip.mkv")" = 403 ] || fail "filebrowser: ${m} on a share"
+done
+[ -f /home/seed/fbshare/clip.mkv ] && [ "$(ls /home/seed/fbshare)" = clip.mkv ] || fail "filebrowser: a share changed the folder"
+fbapi -o /dev/null -X DELETE "${fb}/api/share?hash=${hd}"
+sleep 4
+for x in "$hx" "$hd" nope1234; do
+  for p in "share/info?hash=${x}" "resources?hash=${x}&path=/" "resources/download?hash=${x}"; do
+    got=$(curl -sk -o /tmp/fbgone -w '%{http_code}' "${fb}/public/api/${p}")
+    [ "$got" = 404 ] && ! cmp -s /tmp/fbgone /home/seed/fbshare/clip.mkv || fail "filebrowser: an expired, deleted or unknown share: ${p} answers ${got}"
+  done
+done
+fbapi -o /dev/null -X DELETE "${fb}/api/share?hash=${h}"
+rm -rf /home/seed/fbshare /tmp/fbtok /tmp/fbhead /tmp/fbpart /tmp/fbfull /tmp/fbgone
 grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /home/seed/install_log.txt || fail "no single sign-on note"
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
 grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
@@ -156,7 +195,7 @@ curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_conne
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser Quantum (the master its only admin, files 664), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser Quantum (the master its only admin, files 664; behind the web login, shares public, read only, with Range, gone when expired or deleted), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
 # Sonarr's root folder: ~/tv from the install; migration 0012 adds it when
 # missing, keeps the user's own, says "already" on a re-run and leaves a
@@ -392,10 +431,18 @@ install -d -o seed -g seed /home/seed/docker/filebrowser/config /home/seed/docke
 printf '{"baseURL": "/filebrowser"}\n' >/home/seed/docker/filebrowser/config/settings.json
 printf 'old\n' >/home/seed/docker/filebrowser/database/filebrowser.db
 chown seed:seed /home/seed/docker/filebrowser/config/settings.json /home/seed/docker/filebrowser/database/filebrowser.db
+# The old image (a second name of the current one is enough: 0025 removes
+# it by name).
+docker tag gtstef/filebrowser:stable filebrowser/filebrowser:latest
 bash /opt/sbox-pack/scripts/migrations/0025-filebrowser-quantum.sh </dev/null >/tmp/mig25.out 2>&1 || { tail -n 20 /tmp/mig25.out; fail "migration 0025"; }
 grep -q 'FileBrowser is now FileBrowser Quantum: https' /tmp/mig25.out || { tail -n 20 /tmp/mig25.out; fail "migration 0025: no login set"; }
 [ -f /home/seed/backup/docker/filebrowser-original/database/filebrowser.db ] && [ -f /home/seed/backup/docker/filebrowser-original/config/settings.json ] &&
   [ ! -e /home/seed/docker/filebrowser/database ] && [ "$(stat -c '%a %U' /home/seed/backup/docker/filebrowser-original)" = "700 seed" ] || fail "migration 0025: the old FileBrowser's files"
+[ -z "$(docker image ls -q filebrowser/filebrowser)" ] && grep -q 'Removed the old FileBrowser image' /tmp/mig25.out || fail "migration 0025: the old image is still there"
+for f in filebrowser.conf filebrowser-share.conf filebrowser-static.conf filebrowser-api.conf; do
+  cmp -s "/opt/sbox-pack/nginx/apps/$f" "/etc/nginx/apps/$f" || fail "migration 0025: /etc/nginx/apps/$f"
+done
+cmp -s /opt/sbox-pack/nginx/conf.d/sbox-filebrowser.conf /etc/nginx/conf.d/sbox-filebrowser.conf || fail "migration 0025: conf.d/sbox-filebrowser.conf"
 if grep -rqsF -f /root/pw /tmp/mig25.out /var/log/sbox-pack /home/seed/install_log.txt /home/seed/docker/filebrowser; then fail "migration 0025 wrote the password in clear"; fi
 bash /opt/sbox-pack/scripts/migrations/0025-filebrowser-quantum.sh </dev/null >/tmp/mig25b.out 2>&1 && ! grep -q Quantum /tmp/mig25b.out || { cat /tmp/mig25b.out; fail "migration 0025 ran again"; }
 # The Docker update test below expects no ~/backup/docker yet.

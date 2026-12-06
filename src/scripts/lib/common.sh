@@ -1868,11 +1868,16 @@ sbox_docker_app_install() {
 
 # Install (again) an app's nginx locations from the tree and reload nginx
 # when there are any. Used at install and by migrations that change them.
+# An app's http-level settings (rate-limit zones its locations use, e.g.
+# conf.d/sbox-filebrowser.conf) come first, or nginx -t fails.
 sbox_app_nginx_refresh() {
   local app=$1 conf
   local -a confs=()
   sbox_capture_lines confs sbox_app_nginx_files "${app}"
   if ((${#confs[@]})); then
+    if [[ -f "$(sbox_root)/nginx/conf.d/sbox-${app}.conf" ]]; then
+      sbox_install_file "$(sbox_root)/nginx/conf.d/sbox-${app}.conf" "/etc/nginx/conf.d/sbox-${app}.conf" 0644
+    fi
     for conf in "${confs[@]}"; do
       sbox_install_file "$(sbox_root)/nginx/apps/${conf}" "/etc/nginx/apps/${conf}" 0644
     done
@@ -2672,6 +2677,8 @@ sbox_docker_app_remove() {
   for f in "/etc/nginx/apps/${app}.conf" "/etc/nginx/apps/${app}"-*.conf; do
     [[ -f "${f}" ]] && confs+=("${f}")
   done
+  # Its http-level file (sbox_app_nginx_refresh) after the locations that use it.
+  [[ -f "/etc/nginx/conf.d/sbox-${app}.conf" ]] && confs+=("/etc/nginx/conf.d/sbox-${app}.conf")
   if ((${#confs[@]})); then
     sbox_run rm -f -- "${confs[@]}"
     sbox_nginx_reload

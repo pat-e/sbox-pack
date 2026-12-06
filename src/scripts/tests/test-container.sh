@@ -400,23 +400,51 @@ code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Orig
 code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://moz-extension.evil.example' --data x=1 https://127.0.0.1/rutorrent/x)
 kill "$echo_pid"
 [ "$code" = 403 ] || fail "rtorrent.conf: a look-alike Origin answered $code"
-# filebrowser.conf: no basic auth (its own login; share links work for
-# anyone).
+# FileBrowser: the admin part (filebrowser.conf) behind the web login, the
+# share page, its assets and the share API public (filebrowser-share.conf,
+# -static.conf, -api.conf): read only (one POST, the view token), the share
+# API rate-limited, the file transfers not. The backend echoes method and
+# Authorization header: no location may pass the master's login on.
 python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = b"fb"
+    def reply(self):
+        body = (self.command + " auth=" + self.headers.get("Authorization", "")).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = reply
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", 19754), H).serve_forever()' &
+http.server.ThreadingHTTPServer(("127.0.0.1", 19754), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-a=$(curl -sk https://127.0.0.1/filebrowser/public/share/abc123)
-b=$(curl -sk https://127.0.0.1/filebrowser/files/)
+fbfail() { kill "$echo_pid"; fail "$@"; }
+fb=https://127.0.0.1/filebrowser
+for p in / /api/users "/api/resources?source=home&path=/" /api/auth/login /health /dav/home/ /public/ /public/x /publicx /swagger/; do
+  code=$(curl -sk -o /dev/null -w '%{http_code}' "${fb}${p}")
+  [ "$code" = 401 ] || fbfail "filebrowser: ${p} answers ${code} without the web login, want 401"
+done
+[ "$(curl -sk --netrc-file /root/netrc "${fb}/api/users")" = "GET auth=" ] || fbfail "filebrowser: the admin API with the web login"
+for p in /public/share/abc123 /public/static/assets/x.js "/public/api/share/info?hash=abc123" "/public/api/resources?hash=abc123&path=/" \
+  "/public/api/resources/download?hash=abc123&path=/" "/public/api/raw?hash=abc123" "/public/api/media/stream?hash=abc123" "/public/api/resources/view?hash=abc123"; do
+  got=$(curl -sk "${fb}${p}")
+  [ "$got" = "GET auth=" ] || fbfail "filebrowser: ${p} without a login: ${got}"
+  got=$(curl -sk --netrc-file /root/netrc "${fb}${p}")
+  [ "$got" = "GET auth=" ] || fbfail "filebrowser: ${p} passed the web login on: ${got}"
+done
+[ "$(curl -sk -X POST "${fb}/public/api/resources/view-token?hash=abc123")" = "POST auth=" ] || fbfail "filebrowser: the share page's view token"
+for m in POST PUT PATCH DELETE; do
+  for p in "/public/api/resources?hash=abc123&path=/x" /public/api/resources/bulk "/public/api/resources/download?hash=abc123" /public/api/share/pinned-items /public/api/office/callback /public/share/abc123 /public/static/x.js; do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${fb}${p}")
+    [ "$code" = 403 ] || fbfail "filebrowser: ${m} ${p} answers ${code}, want 403 (shares are read only)"
+  done
+done
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/api/resources/view-token?hash=abc123")" = 403 ] || fbfail "filebrowser: GET on the view token"
+# The share API: 100 at once pass (burst), more are refused; downloads never.
+codes=$(seq 150 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${fb}/public/api/share/info?hash=abc123" | sort | uniq -c | tr -s ' \n' ' ')
+case "$codes" in *" 429"*) ;; *) fbfail "filebrowser: the share API is not rate-limited ($codes)" ;; esac
+codes=$(seq 150 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${fb}/public/api/resources/download?hash=abc123" | sort | uniq -c | tr -s ' \n' ' ')
+[ "$codes" = " 150 200 " ] || fbfail "filebrowser: downloads are limited ($codes)"
 kill "$echo_pid"
-[ "$a" = fb ] && [ "$b" = fb ] || fail "filebrowser.conf asks for the web login (share: $a, files: $b)"
-[ ! -e /src/src/nginx/apps/filebrowser-share.conf ] || fail "filebrowser-share.conf is back"
+nginx -T 2>/dev/null | awk '/location ~ \^\/filebrowser\/public\/api\/\(/,/^    }/' | grep -q 'proxy_buffering off;' || fail "filebrowser: downloads are buffered"
 
 # sabnzbd.conf: SABnzbd builds some links from Host 127.0.0.1:65080
 # (the wizard's last link); nginx turns them, and such redirects, into /.
@@ -438,7 +466,7 @@ kill "$echo_pid"
 [ "$page" = '<a href="/sabnzbd">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd.conf did not rewrite the links: $page"
 [ "$loc" = "https://127.0.0.1/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
 rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; filebrowser: no web login, shares open)"
+ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; filebrowser: admin behind the web login, shares public, read only, share API rate-limited, downloads not)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 # Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=

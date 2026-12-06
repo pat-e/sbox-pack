@@ -28,7 +28,7 @@ maintainer's explicit OK.
 | Location | Why |
 |---|---|
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt must fetch the token without a login |
-| `/filebrowser` | FileBrowser has its own login (the master user), and its share links must work for anyone without one |
+| `^~ /filebrowser/public/share/`, `^~ /filebrowser/public/static/`, `^~ /filebrowser/public/api/` (read only; its download/stream endpoints not rate-limited) | FileBrowser's share links must work for anyone without a login: the share page, its program files and the share API, which answers only for a valid, unexpired share. The admin part (`/filebrowser`) is behind basic auth plus FileBrowser's own login. The maintainer asked for this split on 2026-12-06; the exact list and why is in [filebrowser.md](filebrowser.md) |
 | `/jellyfin` | Jellyfin has its own login (apps and TVs cannot do basic auth). Its first-run wizard API (`~* ^/jellyfin/startup`) is behind basic auth: until the wizard is done, Jellyfin lets anyone create the admin account |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | API key / calendar clients; Sonarr answers 401 without the key |
 | `/prowlarr/api/` | API key; Prowlarr answers 401 without it |
@@ -50,7 +50,7 @@ behind basic auth sees the master's password.
 | `/qbittorrent/` | qbittorrent | `http://127.0.0.1:10767/` (prefix stripped, cookie path `/qbittorrent/; Secure`) | basic auth + qBittorrent |
 | `/qui/` | qui | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | basic auth + qui |
 | `/syncthing/` | syncthing | `http://127.0.0.1:8384/` (prefix stripped) | basic auth |
-| `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`) | FileBrowser Quantum |
+| `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`); share links under `/filebrowser/public/` public, read only, rate-limited (`conf.d/sbox-filebrowser.conf`; [filebrowser.md](filebrowser.md)) | basic auth + FileBrowser Quantum |
 | `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
 | `/jellyfin` | jellyfin (optional) | `http://127.0.0.1:8096` (`BaseUrl /jellyfin` in network.xml); `/jellyfin/startup…` with basic auth | Jellyfin |

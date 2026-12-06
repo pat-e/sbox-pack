@@ -10,7 +10,9 @@
 #     its admin; docker/seed/filebrowser/config.yaml)
 #   - the container, as the master user, on 127.0.0.1:19754, the home as its root
 #   - its login: the master user and password (sbox_app_login)
-#   - nginx: /filebrowser (FileBrowser's own login; docs/apps/nginx.md)
+#   - nginx: /filebrowser behind the web login (then FileBrowser's own);
+#     only share links are public, under /filebrowser/public/
+#     (docs/apps/filebrowser.md)
 #
 # Usage: filebrowser.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -38,4 +40,4 @@ log "filebrowser app: FileBrowser Quantum in ~/docker."
 sbox_filebrowser_seed
 sbox_docker_app_install filebrowser
 sbox_app_login filebrowser fresh
-sbox_note "filebrowser app done: https://$(sbox_web_host)/filebrowser/ (the master user and password)"
+sbox_note "filebrowser app done: https://$(sbox_web_host)/filebrowser/ (the master user and password: the web login, then FileBrowser's own)"
