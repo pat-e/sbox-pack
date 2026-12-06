@@ -2,6 +2,9 @@
 # path, so folders such as ~/rwatch or ~/sync have the same path in the
 # GUI as on the host. 22000 tcp/udp is the sync protocol and the one public
 # port (docs/apps/ports.md); 21027/udp (LAN discovery) is not published.
+# Its GUI has no login of its own (nginx's web login is the one login), so
+# it sits alone on network "syncthing": no other container can reach it
+# (docs/apps/network.md). nginx reaches it through 127.0.0.1:8384.
 services:
   syncthing:
     image: lscr.io/linuxserver/syncthing:latest
@@ -21,3 +24,5 @@ services:
       - "127.0.0.1:8384:8384"
       - "22000:22000" # public: Syncthing sync protocol (docs/apps/ports.md)
       - "22000:22000/udp" # public: Syncthing sync protocol over QUIC
+    networks:
+      - syncthing

@@ -18,6 +18,7 @@ Start with the [README](../README.md) for a short overview and the install comma
 |---|---|
 | [apps/nginx.md](apps/nginx.md) | Every web location (`/sonarr/`, `/panel/`, …), and which few skip the web login, and why |
 | [apps/ports.md](apps/ports.md) | Every public port the firewall opens, and for which app |
+| [apps/network.md](apps/network.md) | The Docker networks: which apps can reach which, and why that replaces a second login |
 | [../src/speedtest/README.md](../src/speedtest/README.md) | How OpenSpeedTest is fetched, pinned and served |
 
 ## Working on sbox-pack

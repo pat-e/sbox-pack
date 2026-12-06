@@ -68,6 +68,8 @@ The `base` app also sets up RAID and SMART monitoring (when the machine has md a
 
 It also switches TCP to **BBR** (`/etc/sysctl.d/60-sbox-tcp-bbr.conf`) instead of Debian's cubic. A single connection from the server then reaches far more of the line rate over the internet: on a gigabit VM the speed test's download went from about 500 to about 880 Mbit/s. That helps everything the server sends: the speed test, FileBrowser and nginx downloads, seeding. Docker apps take it when their container starts. A file of your own that sorts later (for example `/etc/sysctl.d/99-local.conf` with `net.ipv4.tcp_congestion_control = cubic`) overrides it.
 
+With it come larger socket buffers and the queue discipline **fq** (`/etc/sysctl.d/61-sbox-net-buffers.conf`, applied with `sysctl --system`; the interface of the default route switches to fq at once, every other one at the next boot). The same values serve 1 and 10 Gbit/s servers: they are only upper limits (16 MB) for the kernel's autotuning and for programs that ask for a buffer size (rTorrent asks for 4 MB and used to get 208 KB). A connection's buffers grow only as far as its speed times its round-trip time needs, so on a 1 Gbit/s line a slow or idle peer costs nothing extra, and the total for all connections stays capped by `net.ipv4.tcp_mem`, which the kernel sizes from the RAM and sbox-pack does not touch. A later file of your own overrides any of these values.
+
 ## Apps
 
 | App | What | Runs as |

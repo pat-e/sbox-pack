@@ -20,7 +20,9 @@ service bound to 127.0.0.1.
 
 Docker-published ports are DNAT'd before the input hook and pass Docker's
 own forward chains; that is why every container port except the P2P/sync
-ports binds to 127.0.0.1.
+ports binds to 127.0.0.1. Between the containers, Docker networks decide
+who reaches whom ([network.md](network.md)); that changes none of the ports
+here.
 
 **IPv6.** On a server with a public IPv6 address the containers use IPv6
 too (`SBOX_DOCKER_IPV6=yes` in `/etc/sbox-pack/sbox.conf`, decided at the

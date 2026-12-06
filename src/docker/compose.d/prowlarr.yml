@@ -1,5 +1,6 @@
-# Prowlarr (linuxserver.io). Reaches Sonarr as sonarr:8989 and FlareSolverr
-# as flaresolverr:8191 on the project's network.
+# Prowlarr (linuxserver.io). Reaches Sonarr as sonarr:8989 on the shared
+# network (default) and FlareSolverr as flaresolverr:8191 on network
+# "flaresolverr", which only the two of them join (docs/apps/network.md).
 services:
   prowlarr:
     image: lscr.io/linuxserver/prowlarr:latest
@@ -17,3 +18,6 @@ services:
       - ./prowlarr:/config
     ports:
       - "127.0.0.1:9696:9696"
+    networks:
+      - default
+      - flaresolverr

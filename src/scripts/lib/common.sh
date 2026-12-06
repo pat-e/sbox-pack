@@ -2248,6 +2248,75 @@ sbox_tcp_bbr() {
   fi
 }
 
+# Socket buffers and fq (base app; maintainer's wish 2026-12-06):
+# sysctl/61-sbox-net-buffers.conf says why, for 1 and 10 Gbit/s alike. The
+# file is installed always; `sysctl --system` applies every sysctl file in
+# order, so a later file of the user's still wins. Only on a host with
+# systemd: net.core.* is not per network namespace, so a container (the
+# tests run privileged) would change its host's values.
+SBOX_NETBUF_CONF=/etc/sysctl.d/61-sbox-net-buffers.conf
+
+sbox_net_buffers() {
+  local cur
+  sbox_install_file "$(sbox_root)/sysctl/61-sbox-net-buffers.conf" "${SBOX_NETBUF_CONF}" 0644
+  sbox_dry_run && return 0
+  if ! sbox_systemd_running; then
+    log "No systemd (a container?): ${SBOX_NETBUF_CONF} takes effect at the next boot; the running values are left alone."
+    return 0
+  fi
+  # Non-zero when any key of any file fails (an old key in a file of the
+  # user's); the values that matter are read back below.
+  sysctl --system >/dev/null 2>&1 || true
+  cur=$(sysctl -n net.core.rmem_max 2>/dev/null) || cur="?"
+  log "Socket buffers: net.core.rmem_max=${cur}, net.ipv4.tcp_rmem=$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null | tr -s '[:space:]' ' '), net.core.default_qdisc=$(sysctl -n net.core.default_qdisc 2>/dev/null)."
+  sbox_qdisc_fq
+}
+
+# The default route's interface gets fq now: net.core.default_qdisc only
+# applies to interfaces set up later (at boot, all of them). Kernel defaults
+# only are replaced: fq_codel or pfifo_fast as root, or the children of mq
+# (a card with several send queues keeps mq, each queue gets fq). Anything
+# else (htb, cake, ...) was set on purpose and stays. Idempotent.
+sbox_qdisc_fq() {
+  local dev root kind parent n=0
+  dev=$(sbox_default_iface)
+  if [[ ! "${dev}" =~ ^[A-Za-z0-9_.:@-]+$ ]]; then
+    log "No IPv4 default route: no interface switched to fq now (all get it at the next boot)."
+    return 0
+  fi
+  command -v tc >/dev/null 2>&1 || return 0
+  if [[ "$(sysctl -n net.core.default_qdisc 2>/dev/null)" != fq ]]; then
+    log "net.core.default_qdisc is not fq (a later sysctl file of yours?); ${dev} keeps its queue discipline."
+    return 0
+  fi
+  root=$(tc qdisc show dev "${dev}" root 2>/dev/null | awk 'NR == 1 { print $2 }')
+  case "${root}" in
+    fq)
+      log "${dev}: queue discipline fq already."
+      ;;
+    mq)
+      while read -r kind parent; do
+        [[ "${kind}" != fq ]] || continue
+        sbox_run tc qdisc replace dev "${dev}" parent "${parent}" fq
+        n=$((n + 1))
+      done < <(tc qdisc show dev "${dev}" 2>/dev/null |
+        awk '$1 == "qdisc" && $2 != "mq" && $4 == "parent" && $5 ~ /^[0-9a-f]*:[0-9a-f]+$/ { print $2, $5 }')
+      if ((n)); then
+        sbox_note "${dev}: its ${n} send queues use fq now (BBR paces with it)."
+      else
+        log "${dev}: queue discipline mq with fq on every queue already."
+      fi
+      ;;
+    fq_codel | pfifo_fast)
+      sbox_run tc qdisc replace dev "${dev}" root fq
+      sbox_note "${dev}: queue discipline fq now (was ${root}; BBR paces with it)."
+      ;;
+    *)
+      log "${dev}: queue discipline ${root:-none} (set on purpose, or the device has no queue); left as it is."
+      ;;
+  esac
+}
+
 SBOX_IPV6_RA_CONF=/etc/sysctl.d/90-sbox-ipv6-ra.conf
 sbox_ipv6_keep_ra() {
   local dev cur
@@ -2262,37 +2331,120 @@ sbox_ipv6_keep_ra() {
   fi
 }
 
-# The Compose network follows SBOX_DOCKER_IPV6. Compose re-creates a network
+# The project's Docker networks (sbox_default, sbox_browser, ...; Compose
+# labels them with the project), one name per line; none while dockerd is
+# not running (a fresh install before its first start).
+sbox_docker_networks() {
+  local out
+  out=$(docker network ls --filter label=com.docker.compose.project=sbox --format '{{.Name}}' 2>/dev/null) || return 0
+  [[ -z "${out}" ]] || sort <<<"${out}"
+}
+
+# The Compose networks follow SBOX_DOCKER_IPV6. Compose re-creates a network
 # whose settings changed, but only together with every container on it, so
 # this brings all enabled apps up once (each restarts); apps that were
 # stopped are stopped again. qBittorrent's login bypass follows the IPv4
 # gateway if it moved. No network yet: the first `up` creates it right.
 sbox_docker_network_sync() {
-  local want=false onoff=off have gw_old gw_new
-  local -a stopped=()
+  local want=false onoff=off have gw_old gw_new net differ=0
+  local -a stopped=() nets=()
   if sbox_docker_ipv6; then
     want=true onoff=on
   fi
-  have=$(docker network inspect sbox_default -f '{{.EnableIPv6}}' 2>/dev/null) || return 0
-  [[ "${have}" != "${want}" ]] || return 0
+  sbox_capture_lines nets sbox_docker_networks
+  for net in "${nets[@]}"; do
+    have=$(docker network inspect "${net}" -f '{{.EnableIPv6}}' 2>/dev/null) || continue
+    [[ "${have}" == "${want}" ]] || differ=1
+  done
+  ((differ)) || return 0
   if [[ -z "$(sbox_compose_profiles_get)" ]]; then
-    log "No Docker app is enabled; the next one re-creates the network with IPv6 ${onoff}."
+    log "No Docker app is enabled; the next one re-creates the networks with IPv6 ${onoff}."
     return 0
   fi
-  log "The Docker network switches IPv6 ${onoff}: every container restarts once."
+  log "The Docker networks switch IPv6 ${onoff}: every container restarts once."
   sbox_dry_run && return 0
   gw_old=$(sbox_docker_gateway) || gw_old=""
   sbox_capture_lines stopped sbox_compose ps --all --status exited --services
   sbox_compose up -d
   ((${#stopped[@]} == 0)) || sbox_compose stop "${stopped[@]}"
-  have=$(docker network inspect sbox_default -f '{{.EnableIPv6}}' 2>/dev/null) || have=""
-  [[ "${have}" == "${want}" ]] || die "the Docker network did not switch IPv6 (EnableIPv6=${have:-?})."
+  sbox_docker_networks_prune
+  sbox_capture_lines nets sbox_docker_networks
+  for net in "${nets[@]}"; do
+    have=$(docker network inspect "${net}" -f '{{.EnableIPv6}}' 2>/dev/null) || have=""
+    [[ "${have}" == "${want}" ]] || die "the Docker network ${net} did not switch IPv6 (EnableIPv6=${have:-?})."
+  done
   gw_new=$(sbox_docker_gateway) || gw_new=""
   if [[ "${gw_old}" != "${gw_new}" ]] && sbox_marker_installed qbittorrent; then
     log "The network's IPv4 gateway moved (${gw_old:-?} -> ${gw_new:-?}); qBittorrent's bypass for nginx follows."
     sbox_app_sso qbittorrent
   fi
-  sbox_note "Docker network: IPv6 ${onoff}; every container was restarted once."
+  sbox_note "Docker networks: IPv6 ${onoff}; every container was restarted once."
+}
+
+# Every app container on exactly the networks the compose file names for it
+# (docs/apps/network.md). `sbox update` brings the project up with
+# --no-recreate, so a container would keep the networks it was created with
+# when a release moves its app to another network: such a container is
+# re-created here, a running one started again, a stopped one left stopped
+# (Compose creates it without starting it). Then unused networks go.
+sbox_docker_networks_apply() {
+  local app want have state line
+  local -a lines=()
+  sbox_capture_lines lines _sbox_compose_service_networks
+  for line in "${lines[@]}"; do
+    app=${line%% *}
+    want=${line#* }
+    have=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "${app}" 2>/dev/null) || continue
+    have=$(tr ' ' '\n' <<<"${have}" | sed '/^$/d' | sort | paste -sd' ')
+    [[ "${have}" != "${want}" ]] || continue
+    state=$(docker inspect -f '{{.State.Running}}' "${app}" 2>/dev/null) || state=false
+    log "${app}: Docker networks ${have:-none} -> ${want}; re-creating its container (its settings and data stay)."
+    sbox_dry_run && continue
+    if [[ "${state}" == true ]]; then
+      sbox_compose up -d --no-deps --force-recreate "${app}"
+    else
+      sbox_compose up --no-start --no-deps --force-recreate "${app}"
+    fi
+  done
+  sbox_docker_networks_prune
+}
+
+# "<service> <network> [<network>...]" per enabled service, the Docker names
+# of its networks (sbox_<name>) sorted, from the rendered compose file.
+_sbox_compose_service_networks() {
+  { sbox_compose config --format json 2>/dev/null || true; } | python3 -I -c '
+import json, sys
+raw = sys.stdin.read()
+cfg = json.loads(raw) if raw.strip() else {}
+names = {k: (v or {}).get("name", f"sbox_{k}") for k, v in (cfg.get("networks") or {}).items()}
+for svc, conf in sorted((cfg.get("services") or {}).items()):
+    nets = sorted(names.get(n, f"sbox_{n}") for n in (conf.get("networks") or {"default": None}))
+    print(svc, " ".join(nets))
+'
+}
+
+# Remove the project's networks that no container uses any more, running or
+# stopped (an app moved to another network, or every app on it was removed).
+# A network a stopped container still names stays: removing it would keep
+# that container from starting. Compose creates a network again when an app
+# on it starts. Networks of other projects are never touched.
+sbox_docker_networks_prune() {
+  local net ids
+  local -a nets=()
+  sbox_capture_lines nets sbox_docker_networks
+  for net in "${nets[@]}"; do
+    # Any container, stopped ones too (removing their network would keep
+    # them from starting); no answer from Docker = keep the network.
+    ids=$(docker ps -aq --filter "network=${net}" 2>/dev/null) || continue
+    [[ -z "${ids}" ]] || continue
+    if sbox_dry_run; then
+      log "Would remove the unused Docker network ${net}."
+      continue
+    fi
+    if docker network rm "${net}" >/dev/null 2>&1; then
+      log "Removed the unused Docker network ${net}."
+    fi
+  done
 }
 
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
@@ -2672,6 +2824,7 @@ sbox_docker_app_remove() {
     sbox_compose rm -f "${app}"
   fi
   sbox_compose_profiles_remove "${app}"
+  command -v docker >/dev/null 2>&1 && sbox_docker_networks_prune
   local -a confs=()
   local f
   for f in "/etc/nginx/apps/${app}.conf" "/etc/nginx/apps/${app}"-*.conf; do
