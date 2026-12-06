@@ -2332,9 +2332,12 @@ sbox_ipv6_keep_ra() {
 }
 
 # The project's Docker networks (sbox_default, sbox_browser, ...; Compose
-# labels them with the project), one name per line.
+# labels them with the project), one name per line; none while dockerd is
+# not running (a fresh install before its first start).
 sbox_docker_networks() {
-  docker network ls --filter label=com.docker.compose.project=sbox --format '{{.Name}}' 2>/dev/null | sort
+  local out
+  out=$(docker network ls --filter label=com.docker.compose.project=sbox --format '{{.Name}}' 2>/dev/null) || return 0
+  [[ -z "${out}" ]] || sort <<<"${out}"
 }
 
 # The Compose networks follow SBOX_DOCKER_IPV6. Compose re-creates a network
@@ -2426,11 +2429,14 @@ for svc, conf in sorted((cfg.get("services") or {}).items()):
 # that container from starting. Compose creates a network again when an app
 # on it starts. Networks of other projects are never touched.
 sbox_docker_networks_prune() {
-  local net
+  local net ids
   local -a nets=()
   sbox_capture_lines nets sbox_docker_networks
   for net in "${nets[@]}"; do
-    [[ -z "$(docker ps -aq --filter "network=${net}" 2>/dev/null)" ]] || continue
+    # Any container, stopped ones too (removing their network would keep
+    # them from starting); no answer from Docker = keep the network.
+    ids=$(docker ps -aq --filter "network=${net}" 2>/dev/null) || continue
+    [[ -z "${ids}" ]] || continue
     if sbox_dry_run; then
       log "Would remove the unused Docker network ${net}."
       continue
