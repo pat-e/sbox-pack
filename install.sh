@@ -2,10 +2,18 @@
 # install.sh — stage 1 of an sbox-pack install on a fresh Debian 13 image.
 #
 # What it does: checks the machine (Debian 13, amd64, root, no other panel),
-# puts the sbox-pack core into /opt/sbox-pack and hands over to
-# scripts/install-stage2.sh. Stage 2 runs bootstrap.sh (base tools, apt
-# sources, unattended-upgrades), creates the master user and installs the
-# selected apps.
+# installs git if it is missing, fetches the pinned release tag with git,
+# checks every file of it, puts the sbox-pack core into /opt/sbox-pack and
+# hands over to scripts/install-stage2.sh. Stage 2 runs bootstrap.sh (base
+# tools, apt sources, unattended-upgrades), creates the master user and
+# installs the selected apps.
+#
+# Where it fetches from: SBOX_REPO_URL below, any git server (GitHub,
+# Forgejo, Gitea, GitLab, a bare repository over HTTPS or file://). Only
+# standard git commands are used (ls-remote, fetch of a tag); no web API,
+# no raw-file URL, no archive download. This file is the only one ever
+# downloaded outside git. The installer writes the URL to
+# /etc/sbox-pack/sbox.conf as SBOX_GIT_URL, and `sbox update` uses that line.
 #
 # Why two stages: a release pins two values in this file, the tag and the
 # SHA256 of that tag's SHA256SUMS. SHA256SUMS covers every other file of the
@@ -14,17 +22,18 @@
 # anything can be verified; everything after that lives in files the
 # checksums cover. scripts/release.sh writes the two pins.
 #
-# How to run it:
+# How to run it (download it from the web page of your git server, for
+# example GitHub's "Raw" button on install.sh):
 #   from a root shell (for example after `su -`):
-#     bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh)
+#     bash <(curl -fsSL <raw URL of install.sh>)
 #   as a sudo user, download it first. sudo closes every file descriptor
 #   above 2, so `sudo bash <(curl ...)` finds no script to read:
-#     curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh
+#     curl -fsSLO <raw URL of install.sh>
 #     sudo bash install.sh
-#   The copy on main has no pin. It looks up the newest release tag and runs
-#   that tag's install.sh, which carries the pins and checks every file (see
-#   follow_newest). Nothing else is ever taken from main. A tag's own URL
-#   (.../sbox-pack/<tag>/install.sh) or SBOX_REF=<tag> installs that release.
+#   The copy on main has no pin. It looks up the newest release tag with
+#   git ls-remote and runs that tag's install.sh, which carries the pins and
+#   checks every file (see follow_newest). Nothing else is ever taken from
+#   main. A tag's own install.sh or SBOX_REF=<tag> installs that release.
 #   on a test VM, from a checkout (no release tag needed):
 #     sudo ./install.sh --local
 #
@@ -38,19 +47,39 @@ set -Eeuo pipefail
 SBOX_START_TS=${SBOX_START_TS:-$(date +%s)}
 export SBOX_START_TS
 
-# release.sh substitutes these two lines in the release commit only. main
-# keeps the placeholders; while they remain, install.sh hands over to the
-# newest release (follow_newest) or, with --local, runs this checkout.
+# ---------------------------------------------------------------------------
+# Where sbox-pack comes from. A fork or a mirror changes SBOX_REPO_URL here
+# (and nowhere else), commits it and runs scripts/release.sh <tag>.
+#
+# SBOX_REPO_URL: the git repository releases are fetched from; any git server
+#   works (https://, ssh:// with a key, file://). It must carry the release
+#   tags (vX.Y.Z). The installer saves it as SBOX_GIT_URL in
+#   /etc/sbox-pack/sbox.conf, so `sbox update` keeps using this server.
+#   An environment variable of the same name overrides this line.
+# SBOX_REF_PINNED: the release tag this copy installs.
+# SBOX_SUMS_PINNED: the sha256 of that tag's SHA256SUMS file.
+#   release.sh writes both pins in the release commit only. main keeps the
+#   placeholders; while they remain, install.sh hands over to the newest
+#   release (follow_newest) or, with --local, runs this checkout.
+#   (sbox update of older releases reads these two lines with sed: keep each
+#   on its own line, without a comment behind it.)
+# ---------------------------------------------------------------------------
+SBOX_REPO_URL_ENV=${SBOX_REPO_URL:-}
+SBOX_REPO_URL="https://github.com/pat-e/sbox-pack.git"   # any git server works
 SBOX_REF_PINNED="__SBOX_REF__"
 SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
-SBOX_REPO="pat-e/sbox-pack"
-# Where releases come from. Only the update test points these at a local
-# server (scripts/tests/test-update.sh).
-SBOX_RAW_URL="${SBOX_RAW_URL:-https://raw.githubusercontent.com}"
-SBOX_GITHUB_API="${SBOX_GITHUB_API:-https://api.github.com}"
+SBOX_REPO_URL=${SBOX_REPO_URL_ENV:-${SBOX_REPO_URL}}
+unset SBOX_REPO_URL_ENV
 
-# Downloaded from the pinned tag and checked against its SHA256SUMS before
-# stage 2 runs. Apps' files are fetched later, and only for selected apps.
+# The local git copy (root only) and the checked releases exported from it,
+# shared with scripts/lib/common.sh, which uses the same paths for updates.
+# Only tests and dry runs point them elsewhere.
+SBOX_GIT_CACHE="${SBOX_GIT_CACHE:-/var/cache/sbox-pack/git}"
+SBOX_RELEASE_CACHE="${SBOX_RELEASE_CACHE:-/var/cache/sbox-pack/releases}"
+
+# Copied from the checked release into /opt/sbox-pack before stage 2 runs.
+# Apps' files are taken from the same release later, only for selected apps.
+# `sbox update` of older releases reads this list (one path per line).
 CORE_FILES=(
   scripts/lib/common.sh
   scripts/install-stage2.sh
@@ -60,6 +89,7 @@ CORE_FILES=(
   bootstrap/eza.sources
   bootstrap/microsoft-powershell.sources
   bootstrap/20auto-upgrades
+  REPOSITORY
   VERSION
 )
 
@@ -75,20 +105,26 @@ Usage: install.sh [--local] [--dry-run] [--answers FILE] [--import DIR] [--passw
 Set up a freshly installed Debian 13 server with sbox-pack.
 
   from a root shell (e.g. after su -):
-    bash <(curl -fsSL https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh)
+    bash <(curl -fsSL <raw URL of install.sh>)
 
   as a sudo user, download it first:
-    curl -fsSLO https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh
+    curl -fsSLO <raw URL of install.sh>
     sudo bash install.sh
 
+Releases come from the git repository named in SBOX_REPO_URL at the top of
+this file (any git server; an environment variable of the same name
+overrides it). git and ca-certificates are installed with apt-get if they are
+missing. The URL is saved as SBOX_GIT_URL in /etc/sbox-pack/sbox.conf for
+sbox update.
+
 The copy on main installs the newest release: the newest vX.Y.Z, or the
-newest pre-release (vX.Y.Z-rc.N) while no final one exists. It downloads that
-release's install.sh and runs it; that one checks every file against the
-release's checksums. SBOX_REF=<tag> (environment or answers file) picks a
+newest pre-release (vX.Y.Z-rc.N) while no final one exists. It fetches that
+release with git and runs its install.sh; that one checks every file against
+the release's checksums. SBOX_REF=<tag> (environment or answers file) picks a
 release instead. Branches are never installed.
 
 `sudo bash <(curl ...)` does not work: sudo closes the pipe bash would read
-the script from. A minimal Debian may need `apt install curl` (as root) first.
+the script from.
 
 Test VM, from a checkout of this repository (no release tag yet):
 
@@ -96,8 +132,7 @@ Test VM, from a checkout of this repository (no release tag yet):
   sudo ./install.sh --local
 
 --local copies this checkout to /opt/sbox-pack, without .git, private/,
-readme_bot.md and anything .gitignore lists. It does not download from
-GitHub. A second run, once the master user exists, only refreshes those
+readme_bot.md and anything .gitignore lists. It fetches nothing with git. A second run, once the master user exists, only refreshes those
 scripts. Install later apps with sudo sbox install.
 
 --dry-run prints what would change. It does not install packages, copy the
@@ -154,6 +189,17 @@ on_exit() {
   local status=$?
   if [[ -n "${CLEAN_DIR}" && -d "${CLEAN_DIR}" ]]; then
     rm -rf "${CLEAN_DIR}"
+  fi
+  if [[ -n "${GIT_LOG}" ]]; then
+    rm -f -- "${GIT_LOG}"
+  fi
+  if [[ -n "${CACHE_SCRATCH}" && -d "${CACHE_SCRATCH}" ]]; then
+    rm -rf -- "${CACHE_SCRATCH}"
+  fi
+  # A fresh install that stopped before /opt/sbox-pack existed leaves no
+  # /var/cache/sbox-pack behind (fetch_release clears the flag on success).
+  if ((status != 0 && CACHE_CREATED == 1)) && [[ ! -d /opt/sbox-pack ]]; then
+    rm -rf -- "$(dirname "${SBOX_RELEASE_CACHE}")"
   fi
   exit "${status}"
 }
@@ -305,8 +351,9 @@ gitignored() {
 }
 
 # 0 = leave this file out of /opt/sbox-pack. The private brief, private/ and
-# .git are always left out, even if .gitignore were missing. SHA256SUMS and
-# VERSION belong to a release; a local copy writes VERSION=local itself.
+# .git are always left out, even if .gitignore were missing. SHA256SUMS,
+# VERSION and REPOSITORY belong to a release; a local copy writes its own
+# VERSION (local) and REPOSITORY.
 skip_rel() {
   local rel=$1 base
   base=${rel##*/}
@@ -314,7 +361,7 @@ skip_rel() {
     .git | .git/* | */.git/* | private | private/* | */private/* | readme_bot.md | */readme_bot.md)
       return 0
       ;;
-    SHA256SUMS | VERSION)
+    SHA256SUMS | VERSION | REPOSITORY)
       return 0
       ;;
   esac
@@ -373,14 +420,17 @@ publish_tree() {
     install -D -m "${mode}" -o root -g root -- "${src}/${rel}" "${CLEAN_DIR}/${rel#"${strip}"}"
   done < <(cd "${src}" && find -P . -path ./.git -prune -o -type f -print0)
   for rel in "${CORE_FILES[@]}"; do
-    [[ "${rel}" == VERSION ]] && continue
+    [[ "${rel}" == VERSION || "${rel}" == REPOSITORY ]] && continue
     [[ -f "${CLEAN_DIR}/${rel}" ]] || die "the checkout copy is missing ${rel}"
   done
   if [[ -e "${CLEAN_DIR}/readme_bot.md" || -e "${CLEAN_DIR}/private" ]]; then
     die "private files were copied into the staging tree. Nothing was installed."
   fi
   printf '%s\n' local >"${CLEAN_DIR}/VERSION"
-  chmod 0644 "${CLEAN_DIR}/VERSION"
+  # A release carries the URL it was made for (release.sh); a checkout copy
+  # takes this file's.
+  printf '%s\n' "${SBOX_REPO_URL}" >"${CLEAN_DIR}/REPOSITORY"
+  chmod 0644 "${CLEAN_DIR}/VERSION" "${CLEAN_DIR}/REPOSITORY"
   # The sbox symlink is executed directly, so it must be executable even
   # when the checkout itself lost its modes (a zip download, a copy via FAT).
   chmod 0755 "${CLEAN_DIR}/scripts/sbox" "${CLEAN_DIR}/scripts/install-stage2.sh" "${CLEAN_DIR}/scripts/bootstrap.sh"
@@ -508,13 +558,14 @@ preflight_mirror() {
   printf '%s\n' "https://deb.debian.org/debian"
 }
 
+# The Debian mirror, when curl is there to ask it. A fresh minimal Debian
+# may have no curl: then apt-get update (for git, or in bootstrap) is the
+# mirror check. The git server is checked by the fetch itself, which names
+# the URL and git's own message when it fails.
 preflight_network() {
   local mirror
   if ! command -v curl >/dev/null 2>&1; then
-    # Only --local gets here without curl. Bootstrap installs it with
-    # apt-get, and apt-get update is the mirror check until then.
-    [[ "${LOCAL}" == 1 ]] || die "curl is required to download a release. Nothing was changed."
-    log "curl is not installed yet. Bootstrap installs it; apt-get update checks the mirror."
+    log "curl is not installed; apt-get update checks the Debian mirror."
     return 0
   fi
   mirror=$(preflight_mirror)
@@ -522,14 +573,24 @@ preflight_network() {
   if ! curl -fsSL --connect-timeout 15 --max-time 30 -o /dev/null "${mirror}/dists/trixie/Release"; then
     die "Cannot reach the Debian mirror at ${mirror}. Nothing was changed."
   fi
-  [[ "${LOCAL}" == 0 ]] || return 0
-  log "Checking GitHub (${SBOX_REPO})."
-  if ! curl -fsSL --connect-timeout 15 --max-time 30 -o /dev/null "https://github.com/${SBOX_REPO}"; then
-    die "Cannot reach GitHub. Nothing was changed."
-  fi
 }
 
-# --- release download ---
+# --- release download (git only) ---
+#
+# The release comes from SBOX_REPO_URL with plain git: `git fetch` of the one
+# tag into a bare local copy (SBOX_GIT_CACHE), `git archive` of that tag into
+# SBOX_RELEASE_CACHE/<tag>. Nothing in that export is used until all of this
+# holds, else the install stops and nothing outside the cache was changed:
+#   - the tag exists on the server and was fetched as refs/tags/<tag>;
+#   - it holds no symbolic link and no submodule (git modes 120000/160000);
+#   - the sha256 of its SHA256SUMS is SBOX_SUMS_PINNED (this file's pin);
+#   - its install.sh is pinned to the same tag and SHA256SUMS hash;
+#   - every file matches SHA256SUMS, and every file except install.sh and
+#     SHA256SUMS itself is listed there (nothing unchecked rides along);
+#   - VERSION names the tag.
+# scripts/lib/common.sh (sbox_release_tree) applies the same rules to
+# updates; stage 2 and the app installers take their files from this export
+# and check each one again. A tampered mirror therefore fails closed.
 
 core_mode() {
   case "$1" in
@@ -547,47 +608,173 @@ verify_core_file() {
   [[ "${actual}" == "${expected}" ]] || die "checksum mismatch for ${rel}"
 }
 
-download_to() {
-  local url=$1 dest=$2
-  # Only a missing folder: install -d would also reset an existing one's mode.
-  [[ -d "$(dirname "${dest}")" ]] || install -d -m 0755 "$(dirname "${dest}")"
-  if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "${dest}.part" "${url}"; then
-    rm -f "${dest}.part"
-    die "download failed: ${url}"
+# git and the CA certificates for https://. Installed only when missing,
+# with apt-get as everywhere else (lock timeout for a fresh box's apt-daily
+# run). A dry run installs nothing, so it needs git already.
+ensure_git() {
+  local -a want=()
+  command -v git >/dev/null 2>&1 || want+=(git)
+  [[ -f /etc/ssl/certs/ca-certificates.crt ]] || want+=(ca-certificates)
+  ((${#want[@]} > 0)) || return 0
+  if [[ "${DRY}" == 1 ]]; then
+    die "this dry run needs ${want[*]}, and a dry run installs no packages. As root: apt-get install ${want[*]}. Nothing was changed."
   fi
-  mv -f "${dest}.part" "${dest}"
+  log "Installing ${want[*]} (apt-get)."
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -o DPkg::Lock::Timeout=300 update -qq ||
+    die "apt-get update failed, so ${want[*]} could not be installed. Check the Debian mirror in /etc/apt/sources.list.d/. Nothing else was changed."
+  apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends "${want[@]}" >/dev/null ||
+    die "apt-get could not install ${want[*]}. Nothing else was changed."
+  command -v git >/dev/null 2>&1 || die "git is still missing after apt-get install git."
 }
 
-# Download the release's core into a staging directory, each file checked.
-fetch_core() {
-  local ref=$1 rel url actual
-  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to check a release. Nothing was changed."
-  make_staging
-  log "Fetching SHA256SUMS for ${ref}."
-  download_to "${SBOX_RAW_URL}/${SBOX_REPO}/${ref}/SHA256SUMS" "${CLEAN_DIR}/SHA256SUMS"
-  actual=$(sha256sum "${CLEAN_DIR}/SHA256SUMS" | awk '{ print $1 }')
-  if [[ "${actual,,}" != "${SBOX_SUMS_PINNED,,}" ]]; then
-    die "SHA256SUMS does not match the pin in install.sh. Nothing was installed."
+# Dry runs and tests keep the git copy and the export in a scratch folder,
+# removed at exit; a real install keeps them in /var/cache/sbox-pack.
+# Exported so the tag's install.sh (follow_newest) and stage 2 use them too.
+CACHE_SCRATCH=""
+use_scratch_cache() {
+  [[ "${DRY}" == 1 && -z "${SBOX_CACHE_GIVEN:-}" ]] || return 0
+  CACHE_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/sbox-pack-cache.XXXXXX")
+  SBOX_GIT_CACHE="${CACHE_SCRATCH}/git"
+  SBOX_RELEASE_CACHE="${CACHE_SCRATCH}/releases"
+  SBOX_CACHE_GIVEN=1
+  export SBOX_GIT_CACHE SBOX_RELEASE_CACHE SBOX_CACHE_GIVEN
+}
+
+# A failed fresh install leaves no cache folder it created behind.
+CACHE_CREATED=0
+GIT_LOG=""
+GIT_TAG=""
+
+# $1 = what failed. $2 = fetch (git could not get the tag: wrong URL or tag,
+# server down) or check (the tag came but is not the pinned release).
+git_fail() {
+  local what=$1 kind=${2:-fetch}
+  {
+    printf 'sbox-pack: %s\n' "${what}"
+    printf '  repository: %s\n' "${SBOX_REPO_URL}"
+    printf '  tag:        %s\n' "${GIT_TAG:-?}"
+    if [[ -n "${GIT_LOG}" && -s "${GIT_LOG}" ]]; then
+      printf '  git said:\n'
+      sed 's/^/    /' "${GIT_LOG}"
+    fi
+  } >&2
+  if [[ "${kind}" == check ]]; then
+    die "This repository's copy of ${GIT_TAG:-the release} is not the release this install.sh was made for (changed or damaged). Nothing was installed."
   fi
-  chmod 0644 "${CLEAN_DIR}/SHA256SUMS"
+  die "Nothing was installed. Check SBOX_REPO_URL at the top of install.sh (or the SBOX_REPO_URL environment variable) and that the server carries the release tags."
+}
+
+# Fetch tag $1 into the bare copy. Smart HTTP, ssh and file:// take a
+# shallow fetch (only that tag's files); a dumb HTTP server (a bare
+# repository on a plain web server) cannot, so a full fetch of the tag
+# follows when the shallow one fails.
+git_fetch_tag() {
+  local tag=$1 url=${SBOX_REPO_URL}
+  local -a git=(git --git-dir="${SBOX_GIT_CACHE}")
+  GIT_TAG=${tag}
+  if [[ ! -d "${SBOX_RELEASE_CACHE}" ]]; then
+    [[ -d "$(dirname "${SBOX_RELEASE_CACHE}")" ]] || CACHE_CREATED=1
+    install -d -m 0700 "$(dirname "${SBOX_RELEASE_CACHE}")" "${SBOX_RELEASE_CACHE}"
+  fi
+  if [[ ! -f "${SBOX_GIT_CACHE}/HEAD" ]]; then
+    git init --quiet --bare "${SBOX_GIT_CACHE}" >/dev/null || die "could not create the git copy in ${SBOX_GIT_CACHE}."
+    chmod 0700 "${SBOX_GIT_CACHE}"
+  fi
+  GIT_LOG=$(mktemp "${TMPDIR:-/tmp}/sbox-pack-git.XXXXXX")
+  log "Fetching ${tag} with git from ${url}."
+  # The terminal prompt would hang a non-interactive install on a private
+  # repository; a URL that needs a login fails with git's message instead.
+  if GIT_TERMINAL_PROMPT=0 "${git[@]}" fetch --quiet --depth 1 --no-tags "${url}" "+refs/tags/${tag}:refs/tags/${tag}" 2>"${GIT_LOG}" ||
+    GIT_TERMINAL_PROMPT=0 "${git[@]}" fetch --quiet --no-tags "${url}" "+refs/tags/${tag}:refs/tags/${tag}" 2>>"${GIT_LOG}"; then
+    rm -f -- "${GIT_LOG}"
+    GIT_LOG=""
+    return 0
+  fi
+  git_fail "git could not fetch the release tag ${tag}."
+}
+
+# Export tag $1 from the bare copy and check it (the list above). $2 is the
+# SHA256SUMS hash it must have. Prints the export's directory.
+export_checked_tree() {
+  local tag=$1 sums_pin=$2 dir tmp tree pin_ref pin_sums actual
+  local -a git=(git --git-dir="${SBOX_GIT_CACHE}")
+  GIT_TAG=${tag}
+  dir="${SBOX_RELEASE_CACHE}/${tag}"
+  "${git[@]}" rev-parse --quiet --verify "refs/tags/${tag}^{commit}" >/dev/null ||
+    git_fail "the fetched tag ${tag} is not in the local copy."
+  if "${git[@]}" ls-tree -r "refs/tags/${tag}" | awk '$1 == "120000" || $1 == "160000" { found = 1 } END { exit !found }'; then
+    git_fail "${tag} contains a symbolic link or a submodule; sbox-pack releases have neither." check
+  fi
+  rm -rf -- "${dir}"
+  tmp=$(mktemp -d "${SBOX_RELEASE_CACHE}/.new.XXXXXX")
+  tree="${tmp}/tree"
+  mkdir "${tree}"
+  "${git[@]}" archive "refs/tags/${tag}" | tar -x -C "${tree}" --no-same-owner --no-same-permissions ||
+    { rm -rf -- "${tmp}"; git_fail "git archive of ${tag} failed."; }
+  # Every failure below removes the export before it stops.
+  local bad=""
+  if [[ ! -f "${tree}/SHA256SUMS" || ! -f "${tree}/install.sh" ]]; then
+    bad="${tag} has no SHA256SUMS or no install.sh at its top; it is not an sbox-pack release."
+  else
+    actual=$(sha256sum "${tree}/SHA256SUMS" | awk '{ print $1 }')
+    pin_ref=$(sed -n 's/^SBOX_REF_PINNED="\(.*\)"$/\1/p' "${tree}/install.sh")
+    pin_sums=$(sed -n 's/^SBOX_SUMS_PINNED="\(.*\)"$/\1/p' "${tree}/install.sh")
+    if [[ "${actual,,}" != "${sums_pin,,}" ]]; then
+      bad="SHA256SUMS of ${tag} does not match the pin in install.sh (expected ${sums_pin,,}, got ${actual})."
+    elif [[ "${pin_ref}" != "${tag}" || "${pin_sums,,}" != "${sums_pin,,}" ]]; then
+      bad="the install.sh inside ${tag} carries other pins (${pin_ref:-none}) than this one."
+    elif ! (cd "${tree}" && sha256sum --quiet --strict -c SHA256SUMS) >"${tmp}/check" 2>&1; then
+      bad="files of ${tag} do not match its SHA256SUMS: $(head -n 5 "${tmp}/check" | tr '\n' ' ')"
+    else
+      (cd "${tree}" && find . -type f ! -path ./install.sh ! -path ./SHA256SUMS -printf '%P\n' | sort) >"${tmp}/files"
+      awk '{ p = $2; sub(/^\*/, "", p); print p }' "${tree}/SHA256SUMS" | sort >"${tmp}/listed"
+      if ! cmp -s "${tmp}/files" "${tmp}/listed"; then
+        bad="${tag} holds files SHA256SUMS does not list (or lacks listed ones): $(comm -3 "${tmp}/files" "${tmp}/listed" | head -n 5 | tr -s '\t\n' '  ')"
+      elif [[ "$(head -n 1 "${tree}/VERSION" 2>/dev/null | tr -d '[:space:]')" != "${tag}" ]]; then
+        bad="VERSION of ${tag} does not say ${tag}."
+      fi
+    fi
+  fi
+  if [[ -n "${bad}" ]]; then
+    rm -rf -- "${tmp}"
+    git_fail "${bad}" check
+  fi
+  touch "${tree}/.complete"
+  mv -- "${tree}" "${dir}"
+  rm -rf -- "${tmp}"
+  printf '%s\n' "${dir}"
+}
+
+# The release's core into a staging directory, each file checked again on
+# its way from the export.
+fetch_core() {
+  local ref=$1 rel tree
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to check a release. Nothing was changed."
+  git_fetch_tag "${ref}"
+  tree=$(export_checked_tree "${ref}" "${SBOX_SUMS_PINNED}") || exit 1
+  log "Checked every file of ${ref} against its SHA256SUMS."
+  make_staging
+  install -m 0644 -- "${tree}/SHA256SUMS" "${CLEAN_DIR}/SHA256SUMS"
   for rel in "${CORE_FILES[@]}"; do
-    url="${SBOX_RAW_URL}/${SBOX_REPO}/${ref}/${rel}"
-    log "Fetching ${rel}."
-    download_to "${url}" "${CLEAN_DIR}/${rel}"
-    verify_core_file "${rel}" "${CLEAN_DIR}/${rel}" "${CLEAN_DIR}/SHA256SUMS"
-    chmod "$(core_mode "${rel}")" "${CLEAN_DIR}/${rel}"
+    [[ -f "${tree}/${rel}" ]] || die "${ref} has no ${rel}. Nothing was installed."
+    verify_core_file "${rel}" "${tree}/${rel}" "${CLEAN_DIR}/SHA256SUMS"
+    install -D -m "$(core_mode "${rel}")" -- "${tree}/${rel}" "${CLEAN_DIR}/${rel}"
   done
+  # Stage 2 writes it to sbox.conf (SBOX_GIT_URL); later updates use it.
+  export SBOX_GIT_URL="${SBOX_REPO_URL}"
 }
 
 fetch_release() {
-  fetch_core "$1"
   local ref=$1
+  fetch_core "${ref}"
   if [[ "${DRY}" == 1 ]]; then
     log "Checksums match ${ref}. Running stage 2 from the staging copy; it is removed afterwards."
     bash "${CLEAN_DIR}/scripts/install-stage2.sh"
     exit 0
   fi
   commit_staging "${CLEAN_DIR}"
+  CACHE_CREATED=0
   log "Fetched ${ref} into /opt/sbox-pack."
   exec bash /opt/sbox-pack/scripts/install-stage2.sh
 }
@@ -595,12 +782,12 @@ fetch_release() {
 # --- install.sh from main: hand over to a release ---
 #
 # main carries no pin, so this copy cannot check a download by itself.
-# Instead it picks a release tag, downloads that tag's install.sh and runs it
-# with the same arguments. The tag's copy carries the two pins and checks
-# every other file against the tag's SHA256SUMS. So only these few lines ever
-# run from main; a half-finished change elsewhere on main still never reaches
-# a server, and a plain .../main/install.sh link keeps working for every
-# release.
+# Instead it picks a release tag (git ls-remote), fetches that tag with git
+# and runs the tag's install.sh with the same arguments. The tag's copy
+# carries the two pins and checks every file against the tag's SHA256SUMS.
+# So only these few lines ever run from main; a half-finished change
+# elsewhere on main still never reaches a server, and a plain link to
+# main's install.sh keeps working for every release.
 
 # The newest release from a list of tag names on stdin: the newest final
 # vX.Y.Z; only while none exists, the newest pre-release (vX.Y.Z-rc.N).
@@ -625,45 +812,52 @@ newest_tag() {
   fi
 }
 
-# Tag names from GitHub's tags API (JSON on stdin, pretty or on one line),
-# one per line. A tag object has one "name" field; the commit inside it has
-# none. No jq or python3 on a fresh minimal Debian, hence grep and sed.
+# Tag names from `git ls-remote --tags --refs` output on stdin.
 tag_names() {
-  grep -oE '"name":[[:space:]]*"[^"]*"' | sed -E 's/^"name":[[:space:]]*"(.*)"$/\1/'
+  sed -n 's#^[0-9a-f]*[[:space:]]*refs/tags/##p'
 }
 
 follow_newest() {
-  local tag json dir status=0
+  local tag refs dir status=0
   if [[ -z "${SBOX_REF:-}" && -n "${ANSWERS}" ]]; then
     parse_answers_inline "${ANSWERS}"
   fi
   if [[ -n "${SBOX_REF:-}" ]]; then
     ref_valid "${SBOX_REF}" || die "SBOX_REF=${SBOX_REF} is not a release tag (vX.Y.Z). Branches are never installed. Nothing was changed."
   fi
-  command -v curl >/dev/null 2>&1 || die "curl is required to download a release. As root: apt install curl. Nothing was changed."
+  # The same refusals as the tag's copy, before apt-get installs git.
+  preflight_os
+  preflight_arch
+  preflight_clean
+  preflight_network
+  ensure_git
+  use_scratch_cache
   if [[ -n "${SBOX_REF:-}" ]]; then
     tag=${SBOX_REF}
   else
-    log "Looking up the newest sbox-pack release."
-    json=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 30 \
-      -H 'Accept: application/vnd.github+json' \
-      "${SBOX_GITHUB_API}/repos/${SBOX_REPO}/tags?per_page=100") ||
-      die "could not ask GitHub for the release tags of ${SBOX_REPO}. Nothing was changed."
-    tag=$(tag_names <<<"${json}" | newest_tag) || die "${SBOX_REPO} has no release tag yet. Nothing was changed."
+    log "Looking up the newest sbox-pack release (${SBOX_REPO_URL})."
+    GIT_LOG=$(mktemp "${TMPDIR:-/tmp}/sbox-pack-git.XXXXXX")
+    GIT_TAG="(the newest release)"
+    refs=$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "${SBOX_REPO_URL}" 2>"${GIT_LOG}") ||
+      git_fail "git could not list the release tags."
+    rm -f -- "${GIT_LOG}"
+    GIT_LOG=""
+    tag=$(tag_names <<<"${refs}" | newest_tag) || die "${SBOX_REPO_URL} has no release tag (vX.Y.Z) yet. Nothing was changed."
   fi
+  git_fetch_tag "${tag}"
   dir=$(mktemp -d "${TMPDIR:-/tmp}/sbox-pack-install.XXXXXX")
   CLEAN_DIR=${dir}
-  trap on_exit EXIT
-  download_to "${SBOX_RAW_URL}/${SBOX_REPO}/${tag}/install.sh" "${dir}/install.sh"
+  git --git-dir="${SBOX_GIT_CACHE}" show "refs/tags/${tag}:install.sh" >"${dir}/install.sh" 2>/dev/null ||
+    die "${tag} has no install.sh at its top; it is not an sbox-pack release. Nothing was changed."
   # Not a security check (the tag's copy does those), just a clear error
   # instead of a confusing one if the file is not a release's install.sh.
   grep -qx "SBOX_REF_PINNED=\"${tag}\"" "${dir}/install.sh" ||
     die "the install.sh of ${tag} is not pinned to ${tag}. Nothing was changed."
   chmod 0755 "${dir}" "${dir}/install.sh"
-  log "Running the install.sh of release ${tag}. It checks every file it downloads against that release."
-  # Not exec: this shell stays to remove the download afterwards. The tag's
-  # copy is a real file, so it can re-run itself with sudo if needed.
-  SBOX_REF=${tag} bash "${dir}/install.sh" "$@" || status=$?
+  log "Running the install.sh of release ${tag}. It checks every file of that release."
+  # Not exec: this shell stays to remove its scratch files afterwards. The
+  # tag's copy fetches from the same URL and reuses the local git copy.
+  SBOX_REF=${tag} SBOX_REPO_URL=${SBOX_REPO_URL} bash "${dir}/install.sh" "$@" || status=$?
   exit "${status}"
 }
 
@@ -713,6 +907,8 @@ run_tag() {
   preflight_arch
   preflight_clean
   preflight_network
+  ensure_git
+  use_scratch_cache
   if install_finished; then
     update_existing
   fi
@@ -741,6 +937,8 @@ update_existing() {
     [[ "${reply}" == [yY]* ]] || die "Nothing was changed."
   fi
   fetch_core "${SBOX_REF_PINNED}"
+  # The library from the checked staging copy, run against the installed
+  # tree. Its sbox_release_tree finds the export fetch_core just made.
   SBOX_ROOT=/opt/sbox-pack bash -c '
     set -Eeuo pipefail
     source "$1"
@@ -754,11 +952,11 @@ update_existing() {
 
 reexec_root() {
   if [[ -z "${SCRIPT_FILE}" ]]; then
-    die "install.sh needs root. It was not started from a file, so it cannot re-run itself with sudo. Run it from a root shell (su -), or download it first: curl -fsSLO https://raw.githubusercontent.com/${SBOX_REPO}/main/install.sh && sudo bash install.sh"
+    die "install.sh needs root. It was not started from a file, so it cannot re-run itself with sudo. Run it from a root shell (su -), or download install.sh first and run: sudo bash install.sh"
   fi
   command -v sudo >/dev/null 2>&1 || die "install.sh needs root, and sudo is not installed. Log in as root (su -) and run it again."
   # Answer keys and the password-file path cross sudo; the password does not.
-  local keep="SBOX_NONINTERACTIVE,SBOX_DRY_RUN,SBOX_MASTER_PASSWORD_FILE,${ANSWERS_KEYS// /,}"
+  local keep="SBOX_NONINTERACTIVE,SBOX_DRY_RUN,SBOX_MASTER_PASSWORD_FILE,SBOX_REPO_URL,${ANSWERS_KEYS// /,}"
   exec sudo --preserve-env="${keep}" bash "${SCRIPT_FILE}" "$@"
 }
 
@@ -829,9 +1027,6 @@ main() {
   if [[ "${LOCAL}" == 1 && -z "${SCRIPT_DIR}" ]]; then
     die "--local reads the checkout that contains install.sh. Copy the repository onto the VM and run: sudo ./install.sh --local"
   fi
-  if [[ "${LOCAL}" == 0 ]] && pin_is_placeholder; then
-    follow_newest "$@"
-  fi
   check_password_flags
   if [[ "$(id -u)" -ne 0 ]]; then
     reexec_root "$@"
@@ -841,6 +1036,9 @@ main() {
     ANSWERS=$(readlink -f -- "${ANSWERS}")
   fi
   trap on_exit EXIT
+  if [[ "${LOCAL}" == 0 ]] && pin_is_placeholder; then
+    follow_newest "$@"
+  fi
   export_handoff
   if [[ "${LOCAL}" == 1 ]]; then
     run_local

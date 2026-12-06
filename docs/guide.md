@@ -16,7 +16,7 @@ Docker-based web apps in **one Compose file with profiles**, native **nginx + ce
 ## Requirements
 
 - Fresh **Debian 13 (trixie)**, amd64. A minimal install is fine.
-- Root access (or a user with `sudo`), and `curl` (`apt install curl` as root on a minimal install).
+- Root access (or a user with `sudo`), and a way to download `install.sh` (`curl`, `wget` or a browser). The installer installs `git` itself (`apt-get install git ca-certificates`) when it is missing.
 - A DNS name pointing at the server (for Let's Encrypt), and ports 80/443 reachable.
 
 ## Install
@@ -37,19 +37,22 @@ sudo bash install.sh
 (`sudo bash <(curl …)` does not work: sudo closes the pipe that bash would read the script from.)
 
 This link always installs the **newest release**, never the work in progress on `main`:
-- The `install.sh` on `main` only looks up the newest release tag. That is the newest final version (`vX.Y.Z`), or the newest test version (`vX.Y.Z-rc.N`) while no final one exists.
-- It then downloads that release's own `install.sh` and runs it.
-- That copy carries the checksum of the release's `SHA256SUMS` and checks every file it downloads against it. A half-finished change on `main` or a tampered download can't reach your server.
+- The `install.sh` on `main` only looks up the newest release tag (`git ls-remote`). That is the newest final version (`vX.Y.Z`), or the newest test version (`vX.Y.Z-rc.N`) while no final one exists.
+- It then fetches that release with git and runs the release's own `install.sh`.
+- That copy carries the checksum of the release's `SHA256SUMS` and checks every file against it. A half-finished change on `main` or a tampered copy can't reach your server.
 
-To install one particular release, put its tag in front: `SBOX_REF=v0.1.0-rc.5 bash <(curl -fsSL …/main/install.sh)`. You can also use that release's own link: `https://raw.githubusercontent.com/pat-e/sbox-pack/v0.1.0-rc.5/install.sh`.
+`install.sh` is the only file that is downloaded outside git. Releases come from the repository in `SBOX_REPO_URL` at the top of `install.sh`, which can be any git server (see [Using another git server](../README.md#using-another-git-server)). The installer saves it as `SBOX_GIT_URL` in `/etc/sbox-pack/sbox.conf` for later updates.
+
+To install one particular release, put its tag in front: `SBOX_REF=v0.1.0-rc.5 bash <(curl -fsSL …/main/install.sh)`. You can also run that release's own `install.sh` (the file in the tag).
 
 Running the installer on a server that already has an **older** sbox-pack offers to update it in place (the same steps as `sudo sbox update`, below) instead of installing again.
 
 What the installer does:
 1. Checks for Debian 13, amd64, root, and that no other panel or installer is present. It changes nothing if a check fails.
-2. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo, git), the eza and PowerShell apt sources, and unattended security upgrades.
-3. Opens the TUI.
-4. At the very end, asks `Reboot now? [Y/n]`. A fresh boot starts every service with its final settings. Unattended installs reboot only with `SBOX_REBOOT=yes` in the answers file.
+2. Installs `git` and `ca-certificates` if they are missing, fetches the release tag with git into `/var/cache/sbox-pack` and checks it: the tag, the hash of `SHA256SUMS` against the pin in `install.sh`, every file against `SHA256SUMS`, and no symbolic links or submodules. If anything does not match, or the server cannot be reached, it stops with the URL, the tag and git's message, and nothing else is changed.
+3. Copies the sbox-pack core to `/opt/sbox-pack` and installs the base tools (curl, gnupg, whiptail, sudo, git), the eza and PowerShell apt sources, and unattended security upgrades.
+4. Opens the TUI.
+5. At the very end, asks `Reboot now? [Y/n]`. A fresh boot starts every service with its final settings. Unattended installs reboot only with `SBOX_REBOOT=yes` in the answers file.
 
 ## What the TUI asks
 
@@ -134,7 +137,7 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 ## How updates work
 
 `sudo sbox update` does these things, in this order:
-1. **Self-update:** fetches the newest release of sbox-pack with git into a local copy (`/var/cache/sbox-pack`, root only; only what changed is transferred) and checks every file against that release's checksums, as a fresh install does. Apps installed later take their files from that copy, without downloading again. The repository can live on any git server: set `SBOX_GIT_URL=https://git.example.com/you/sbox-pack.git` in `/etc/sbox-pack/sbox.conf`. If git cannot reach it, the files are downloaded one by one instead. The previous version stays in `/opt/sbox-pack.prev`, so `sudo sbox rollback` goes back.
+1. **Self-update:** fetches the newest release of sbox-pack with git into a local copy (`/var/cache/sbox-pack`, root only; only what changed is transferred) and checks every file against that release's checksums, as a fresh install does. Apps installed later take their files from that copy, without downloading again. The repository is the `SBOX_GIT_URL` line in `/etc/sbox-pack/sbox.conf` (any git server; change that line to move). If git cannot reach it, or the copy there does not match the release's checksums, the update stops before changing anything and names the URL, the tag and the reason; there is no other way of downloading. The previous version stays in `/opt/sbox-pack.prev`, so `sudo sbox rollback` goes back.
    - A server on a final version (`vX.Y.Z`) only takes final versions.
    - A server on a test version (`vX.Y.Z-rc.N`) also takes newer test versions.
    - `--check` only shows the installed and the newest version.

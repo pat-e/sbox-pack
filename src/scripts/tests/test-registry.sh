@@ -344,7 +344,7 @@ handoff=$(bash -c 'set -Eeuo pipefail; source "$1/install.sh"; LOCAL=0 DRY=0 PAS
 mapfile -t core < <(bash -c 'source "$1/install.sh"; printf "%s\n" "${CORE_FILES[@]}"' _ "${TOP}")
 for rel in "${core[@]}"; do
   [[ "${rel}" != install.sh ]] || fail "install.sh must not be in CORE_FILES (SHA256SUMS cannot list it)"
-  [[ "${rel}" == VERSION ]] && continue
+  [[ "${rel}" == VERSION || "${rel}" == REPOSITORY ]] && continue
   [[ -f "${ROOT}/${rel}" ]] || fail "CORE_FILES entry missing from the repo: ${rel}"
 done
 
@@ -358,7 +358,7 @@ gitignore_out=$(bash -c '
   readme_bot.md private/inventory.md docs/inventory.md .env docker/.env docker/.env.example \
   fail2ban/jail.d/00-ignoreip.local fail2ban/jail.d/00-ignoreip.local.example \
   scripts/x.bak-2026-01-01 dashboard/__pycache__/m.pyc dashboard/.venv/bin/python \
-  scripts/sbox install.sh docker/compose.d/sonarr.yml SHA256SUMS VERSION)
+  scripts/sbox install.sh docker/compose.d/sonarr.yml SHA256SUMS VERSION REPOSITORY)
 expected_gitignore="skip readme_bot.md
 skip private/inventory.md
 skip docs/inventory.md
@@ -374,7 +374,8 @@ keep scripts/sbox
 keep install.sh
 keep docker/compose.d/sonarr.yml
 skip SHA256SUMS
-skip VERSION"
+skip VERSION
+skip REPOSITORY"
 [[ "${gitignore_out}" == "${expected_gitignore}" ]] || fail "--local copy filter:"$'\n'"${gitignore_out}"
 ok "install.sh stage 1"
 

@@ -23,6 +23,34 @@ sudo bash install.sh
 The link always installs the **newest release**, checked file by file against that release's checksums. It never installs the work in progress on `main`.
 The installer asks for a master user, the apps you want and the SSH port. It stops without changing anything on a system that isn't a fresh Debian 13.
 
+`install.sh` is the only file downloaded directly. Everything else comes with plain `git` (installed automatically if missing) from the repository named at the top of `install.sh`.
+
+## Using another git server
+
+sbox-pack installs and updates from **any git server**: GitHub, Forgejo, Gitea, GitLab, or a bare repository over HTTPS. It uses only standard git commands, so it needs no web API, raw-file links or archive downloads.
+
+- **Fresh install:** edit the one line at the top of `install.sh` before running it:
+  ```bash
+  SBOX_REPO_URL="https://git.example.com/you/sbox-pack.git"   # any git server works
+  ```
+  (or set `SBOX_REPO_URL=...` in the environment for one run). The pins below that line stay as they are: every file is still checked against the release's checksums, whichever server it comes from.
+- **Installed servers:** the installer saves the URL as `SBOX_GIT_URL=...` in `/etc/sbox-pack/sbox.conf`, and `sudo sbox update` fetches from there. To move to another server later, change that one line.
+- **The mirror must include the tags** (`vX.Y.Z`). sbox-pack installs only release tags, never branches. When you mirror, push the tags too (`git push --mirror`, or `git push <remote> --tags`).
+
+If the server can't be reached or its copy doesn't match the release, the installer or `sbox update` stops. It names the URL, the tag and git's message, and leaves the server as it was. There is no fallback to another host.
+
+## Forking
+
+1. Fork or copy the repository to your git server.
+2. Set your URL and make a release:
+   ```bash
+   src/scripts/release.sh --repo-url https://git.example.com/you/sbox-pack.git v1.0.0
+   ```
+   This commits the URL into `install.sh` on your branch (once), then builds the release: checksums, the two pins in `install.sh`, the commit and the tag.
+3. Push the branch and the tag: `git push origin main v1.0.0`.
+
+Servers then install with your `install.sh` (the copy on `main` picks your newest tag), and `sbox update` follows your releases. Details: [docs/development.md](docs/development.md#releases).
+
 ## Apps
 
 nginx + Let's Encrypt · nftables · fail2ban · vsftpd (FTP over TLS) · WireGuard · dashboard · OpenSpeedTest · CLI tools · rclone ·
