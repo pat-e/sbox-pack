@@ -49,10 +49,10 @@ password: [network.md](network.md).
 
 | Path | App | Backend | Login |
 |---|---|---|---|
-| `/sonarr` | sonarr | `http://127.0.0.1:8989` (URL base `/sonarr`) | basic auth + Sonarr (Forms) |
-| `/prowlarr` | prowlarr | `http://127.0.0.1:9696` (URL base `/prowlarr`) | basic auth + Prowlarr (Forms) |
+| `/sonarr` | sonarr | `http://127.0.0.1:8989` (URL base `/sonarr`) | basic auth (Sonarr's own login is off, `External`: single sign-on; its API keeps the API key) |
+| `/prowlarr` | prowlarr | `http://127.0.0.1:9696` (URL base `/prowlarr`) | basic auth (Prowlarr's own login is off, `External`: single sign-on; its API keeps the API key) |
 | `/sabnzbd` | sabnzbd | `http://127.0.0.1:65080` (`url_base /sabnzbd`; Host sent as 127.0.0.1:65080 for its host check) | basic auth |
-| `/qbittorrent/` | qbittorrent | `http://127.0.0.1:10767/` (prefix stripped, cookie path `/qbittorrent/; Secure`) | basic auth + qBittorrent |
+| `/qbittorrent/` | qbittorrent | `http://127.0.0.1:10767/` (prefix stripped, cookie path `/qbittorrent/; Secure`) | basic auth (qBittorrent skips its own login for nginx's requests, which come from the Docker network's gateway; other containers log in with the master user) |
 | `/qui/` | qui | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | basic auth + qui |
 | `/syncthing/` | syncthing | `http://127.0.0.1:8384/` (prefix stripped; Syncthing alone on its Docker network) | basic auth |
 | `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`); share links under `/filebrowser/public/` public, read only, rate-limited (`conf.d/sbox-filebrowser.conf`; [filebrowser.md](filebrowser.md)) | basic auth + FileBrowser Quantum |
