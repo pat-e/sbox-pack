@@ -15,27 +15,43 @@ schedule = watch_start, 10, 10, ((load.start, (cat, "@HOME@/rwatch/", "*.torrent
 # New files 664, directories 775.
 system.umask.set = 0002
 
-# No DHT, no peer exchange (private trackers forbid them); trackers only.
-dht.mode.set = disable
+# DHT only while a public torrent is loaded ("auto"): rTorrent never uses DHT
+# for a private torrent (its private flag), so private trackers are not
+# affected. Its UDP port is not published (docs/apps/ports.md): DHT works
+# outbound only, which is enough for the odd public torrent. No peer exchange.
+# No address reported to trackers (network.local_address): they take the
+# address the announce comes from, the server's current public one. The
+# hostname would not do: inside the container it names the container.
+dht.mode.set = auto
 protocol.pex.set = no
 trackers.use_udp.set = yes
 protocol.encryption.set = allow_incoming,try_outgoing,enable_retry
 
-# Sized for a dedicated server on a 1 Gbit/s link. Per torrent: peers while
-# downloading, peers while seeding, upload slots; then all torrents together.
-throttle.min_peers.normal.set = 40
-throttle.max_peers.normal.set = 200
-throttle.min_peers.seed.set = 10
-throttle.max_peers.seed.set = 100
+# A seedbox provider's values (maintainer's choice, 2026-12-06). Per torrent:
+# up to 300 peers, seeding too (-1 = the downloading values), 50 upload
+# slots. Minimum 1 peer: below the minimum rTorrent asks the tracker for more
+# between its regular announces, which private trackers dislike. All torrents
+# together: 300 upload slots, download slots unlimited (0). The total number
+# of peers is capped by rTorrent's open-socket limit (from the container's
+# open-files limit), not by torrents x 300.
+throttle.min_peers.normal.set = 1
+throttle.max_peers.normal.set = 300
+throttle.min_peers.seed.set = -1
+throttle.max_peers.seed.set = -1
 throttle.max_uploads.set = 50
 throttle.max_uploads.global.set = 300
-throttle.max_downloads.global.set = 300
+throttle.max_downloads.global.set = 0
 throttle.global_down.max_rate.set_kb = 0
 throttle.global_up.max_rate.set_kb = 0
 
 # Piece cache: an eighth of this server's RAM when the file was written.
 pieces.memory.max.set = @PIECES_MEM@M
 pieces.hash.on_completion.set = yes
+# Reserve a torrent's full size on the disk when it starts (fallocate: instant
+# on ext4/XFS, no zeros written): less fragmentation on hard disks, and a full
+# disk shows at the start, not halfway. qBittorrent does the same
+# (preallocate_all). ~/torrents is a host folder, so it works in the container.
+system.file.allocate.set = 1
 
 # Stop downloading when less than 2 GB are free.
 schedule = low_diskspace, 5, 60, ((close_low_diskspace, 2000M))

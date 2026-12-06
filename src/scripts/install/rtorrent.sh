@@ -7,7 +7,7 @@
 #   - ~/torrents/rtorrent (downloads) and ~/rwatch (watch folder), mounted at
 #     the same paths inside the container
 #   - ~/docker/rtorrent/data/rtorrent/.rtorrent.rc (docker/seed/rtorrent,
-#     only when there is none): no DHT/PEX, peer and slot limits, a piece
+#     only when there is none): DHT auto, no PEX, peer and slot limits, a piece
 #     cache of 1/8 of the RAM
 #   - ~/docker/rtorrent/data/rutorrent/conf/users/<master>/config.php (only
 #     when there is none): ruTorrent's folder dialogs limited to ~/torrents
