@@ -1,4 +1,5 @@
 192.0.2.10 - - [29/Nov/2026:13:01:01 +0000] "POST /jellyfin/Users/AuthenticateByName HTTP/2.0" 200 4096 "-" "Jellyfin-Web"
-192.0.2.10 - - [29/Nov/2026:13:01:02 +0000] "POST /filebrowser/api/login HTTP/2.0" 200 512 "-" "Mozilla/5.0"
+192.0.2.10 - - [29/Nov/2026:13:01:02 +0000] "POST /filebrowser/api/auth/login?username=seed HTTP/2.0" 200 512 "-" "Mozilla/5.0"
 192.0.2.10 - - [29/Nov/2026:13:01:03 +0000] "GET /sonarr/api/v3/calendar HTTP/2.0" 200 1024 "-" "Sonarr"
 192.0.2.10 - - [29/Nov/2026:13:01:04 +0000] "GET /sonarr/ HTTP/2.0" 401 179 "-" "Mozilla/5.0"
+192.0.2.10 - - [29/Nov/2026:13:01:03 +0000] "GET /filebrowser/public/share/abc123 HTTP/2.0" 401 44 "-" "Mozilla/5.0"

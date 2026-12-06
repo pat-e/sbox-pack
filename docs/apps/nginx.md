@@ -50,7 +50,7 @@ behind basic auth sees the master's password.
 | `/qbittorrent/` | qbittorrent | `http://127.0.0.1:10767/` (prefix stripped, cookie path `/qbittorrent/; Secure`) | basic auth + qBittorrent |
 | `/qui/` | qui | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | basic auth + qui |
 | `/syncthing/` | syncthing | `http://127.0.0.1:8384/` (prefix stripped) | basic auth |
-| `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`) | FileBrowser |
+| `/filebrowser` | filebrowser | `http://127.0.0.1:19754` (`baseURL /filebrowser`) | FileBrowser Quantum |
 | `/ftp/` | filezilla | `https://127.0.0.1:5800/` (jlesage, HTTPS inside) | basic auth only |
 | `/jdown/` | jdownloader | `https://127.0.0.1:5801/` (jlesage, HTTPS inside) | basic auth only |
 | `/jellyfin` | jellyfin (optional) | `http://127.0.0.1:8096` (`BaseUrl /jellyfin` in network.xml); `/jellyfin/startup…` with basic auth | Jellyfin |

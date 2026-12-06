@@ -69,6 +69,14 @@ code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 qbt_login() { curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=seed --data-urlencode "password=$2" -H "Referer: http://$1" "http://$1/api/v2/auth/login"; }
 # What a browser behind nginx and the other containers get. Requests from
 # this host reach the containers through Docker's gateway, as nginx's do.
+# FileBrowser Quantum's login: user in the query, password URL-encoded in
+# the X-Password header (from a file, not the command line).
+fb_login() {
+  printf 'X-Password: %s\n' "$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")" >/tmp/fbh
+  shift
+  curl -s -o /tmp/fbtok -w '%{http_code}' -X POST -H @/tmp/fbh "$@" 'http://127.0.0.1:19754/filebrowser/api/auth/login?username=seed'
+  rm -f /tmp/fbh
+}
 check_access() {
   local got
   # qBittorrent: no login from the gateway (nginx); other containers log in.
@@ -79,11 +87,12 @@ check_access() {
   [ "${got}" = 204 ] || fail "qbittorrent refuses the master login from another container: ${got}"
   got=$(docker exec prowlarr curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=seed --data-urlencode "password=wrong" -H 'Referer: http://qbittorrent:10767' http://qbittorrent:10767/api/v2/auth/login)
   [ "${got}" = 401 ] || fail "qbittorrent takes a wrong password from another container: ${got}"
-  # FileBrowser: its own login, the master user (outside the web login, so
-  # share links work for anyone); a header cannot log anyone in.
-  [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${pw}\"}" http://127.0.0.1:19754/filebrowser/api/login)" = 200 ] || fail "filebrowser refuses the master login"
-  [ "$(code -X POST -H 'Content-Type: application/json' -d '{"username":"seed","password":"wrong"}' http://127.0.0.1:19754/filebrowser/api/login)" = 403 ] || fail "filebrowser takes a wrong password"
-  [ "$(code -X POST -H 'X-Remote-User: seed' http://127.0.0.1:19754/filebrowser/api/login)" != 200 ] || fail "filebrowser logs in by header"
+  # FileBrowser (Quantum): its own login, the master user (outside the web
+  # login, so share links work for anyone), no "change the password first";
+  # a header cannot log anyone in.
+  [ "$(fb_login "${pw}")" = 200 ] || fail "filebrowser refuses the master login: $(fb_login "${pw}" -v 2>&1 | tail -n 3)"
+  [ "$(fb_login wrong)" = 401 ] || fail "filebrowser takes a wrong password"
+  [ "$(code -X POST -H 'X-Remote-User: seed' 'http://127.0.0.1:19754/filebrowser/api/auth/login?username=seed')" != 200 ] || fail "filebrowser logs in by header"
   # Syncthing: no GUI login of its own.
   if grep -q '<user>\|<password>' /home/seed/docker/syncthing/config.xml; then fail "syncthing still has a GUI login"; fi
   [ "$(code http://127.0.0.1:8384/)" = 200 ] || fail "syncthing GUI"
@@ -108,12 +117,18 @@ wait_apps() {
 }
 wait_apps
 check_access
-# FileBrowser's user list through its API (the database is locked while it
-# runs); only an admin may read it, so a 200 also proves seed is one.
-tok=$(curl -s -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${pw}\"}" http://127.0.0.1:19754/filebrowser/api/login)
-[ "$(curl -s -o /tmp/fbusers -w '%{http_code}' -H "X-Auth: ${tok}" http://127.0.0.1:19754/filebrowser/api/users)" = 200 ] || fail "FileBrowser's seed is not an admin"
-python3 -c 'import json; n = sorted(u["username"] for u in json.load(open("/tmp/fbusers"))); assert n == ["seed"], n' || fail "FileBrowser's users: $(cat /tmp/fbusers)"
-for f in .sbox-users.json .sbox-users-in.json users.backup.json; do [ ! -e "/home/seed/docker/filebrowser/database/$f" ] || fail "FileBrowser's $f was left behind"; done
+# FileBrowser's user list through its API; only an admin sees every user,
+# so seed alone and an admin means: no other account, seed is the admin.
+[ "$(fb_login "${pw}")" = 200 ] || fail "filebrowser login for the user list"
+[ "$(curl -s -o /tmp/fbusers -w '%{http_code}' -H "Authorization: Bearer $(cat /tmp/fbtok)" http://127.0.0.1:19754/filebrowser/api/users)" = 200 ] || fail "FileBrowser's user list"
+python3 -c 'import json; u = json.load(open("/tmp/fbusers")); assert [(x["username"], x["permissions"]["admin"]) for x in u] == [("seed", True)], u' || fail "FileBrowser's users: $(head -c 300 /tmp/fbusers)"
+grep -q '^      adminUsername: seed$' /home/seed/docker/filebrowser/data/config.yaml && grep -q '^  baseURL: /filebrowser$' /home/seed/docker/filebrowser/data/config.yaml || fail "FileBrowser's config.yaml"
+[ "$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' filebrowser)" = "gtstef/filebrowser:stable $(id -u seed):$(id -g seed)" ] || fail "filebrowser container: $(docker inspect -f '{{.Config.Image}} {{.Config.User}}' filebrowser)"
+# New files: 664 and the master's (FileBrowser's own default is 644).
+printf 'X-Password: %s\n' "$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${pw}")" >/tmp/fbh
+curl -s -o /dev/null -X POST -H "Authorization: Bearer $(cat /tmp/fbtok)" --data-binary 'x' 'http://127.0.0.1:19754/filebrowser/api/resources?source=home&path=/fbtest.txt' ; rm -f /tmp/fbh
+[ "$(stat -c '%a %U' /home/seed/fbtest.txt 2>/dev/null)" = "664 seed" ] || fail "a file uploaded with FileBrowser: $(stat -c '%a %U' /home/seed/fbtest.txt 2>&1)"
+rm -f /home/seed/fbtest.txt
 grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /home/seed/install_log.txt || fail "no single sign-on note"
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
 grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
@@ -141,7 +156,7 @@ curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_conne
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser (admin gone), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser Quantum (the master its only admin, files 664), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
 # Sonarr's root folder: ~/tv from the install; migration 0012 adds it when
 # missing, keeps the user's own, says "already" on a re-run and leaves a
@@ -367,14 +382,25 @@ check_access
 sed -i 's|<AuthenticationMethod>External</AuthenticationMethod>|<AuthenticationMethod>Forms</AuthenticationMethod>|' /home/seed/docker/sonarr/config.xml
 docker restart sonarr >/dev/null && wait_apps
 bash /opt/sbox-pack/scripts/migrations/0005-single-sign-on.sh </dev/null >/tmp/mig.out 2>&1 || { tail -n 20 /tmp/mig.out; fail "migration 0005"; }
-# Migration 0006 on an rc.20 FileBrowser (proxy login): its own login again.
-docker stop filebrowser >/dev/null
-docker run --rm --user "$(id -u seed):$(id -g seed)" -v /home/seed/docker/filebrowser/database:/database -w /database --entrypoint filebrowser filebrowser/filebrowser:latest config set --auth.method=proxy --auth.header=X-Remote-User -d /database/filebrowser.db >/dev/null 2>&1
-docker start filebrowser >/dev/null
-bash /opt/sbox-pack/scripts/migrations/0006-filebrowser-own-login.sh </dev/null >/tmp/mig6.out 2>&1 || { tail -n 20 /tmp/mig6.out; fail "migration 0006"; }
+# Migration 0025 on a server with the original FileBrowser: Quantum from
+# scratch, the master login (the password file of this non-interactive
+# run; a terminal gets a prompt), the old settings and database moved to
+# ~/backup; a re-run does nothing.
+docker rm -f filebrowser >/dev/null
+rm -rf /home/seed/docker/filebrowser/data
+install -d -o seed -g seed /home/seed/docker/filebrowser/config /home/seed/docker/filebrowser/database
+printf '{"baseURL": "/filebrowser"}\n' >/home/seed/docker/filebrowser/config/settings.json
+printf 'old\n' >/home/seed/docker/filebrowser/database/filebrowser.db
+chown seed:seed /home/seed/docker/filebrowser/config/settings.json /home/seed/docker/filebrowser/database/filebrowser.db
+bash /opt/sbox-pack/scripts/migrations/0025-filebrowser-quantum.sh </dev/null >/tmp/mig25.out 2>&1 || { tail -n 20 /tmp/mig25.out; fail "migration 0025"; }
+grep -q 'FileBrowser is now FileBrowser Quantum: https' /tmp/mig25.out || { tail -n 20 /tmp/mig25.out; fail "migration 0025: no login set"; }
+[ -f /home/seed/backup/docker/filebrowser-original/database/filebrowser.db ] && [ -f /home/seed/backup/docker/filebrowser-original/config/settings.json ] &&
+  [ ! -e /home/seed/docker/filebrowser/database ] && [ "$(stat -c '%a %U' /home/seed/backup/docker/filebrowser-original)" = "700 seed" ] || fail "migration 0025: the old FileBrowser's files"
+if grep -rqsF -f /root/pw /tmp/mig25.out /var/log/sbox-pack /home/seed/install_log.txt /home/seed/docker/filebrowser; then fail "migration 0025 wrote the password in clear"; fi
+bash /opt/sbox-pack/scripts/migrations/0025-filebrowser-quantum.sh </dev/null >/tmp/mig25b.out 2>&1 && ! grep -q Quantum /tmp/mig25b.out || { cat /tmp/mig25b.out; fail "migration 0025 ran again"; }
 wait_apps
 check_access
-ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt, leaves a stopped Syncthing alone without waiting, and sets a deleted one up fresh); migration 0005 brings a Forms Sonarr to single sign-on and 0006 a proxy-login FileBrowser back to its own login, without a password"
+ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt, leaves a stopped Syncthing alone without waiting, and sets a deleted one up fresh); migration 0005 brings a Forms Sonarr to single sign-on without a password, and 0025 the original FileBrowser to FileBrowser Quantum with the master login (old files kept in ~/backup)"
 # IPv6 for the containers: this test container has no public IPv6, so the
 # install chose "no". Switched to yes (migration 0014 = what sbox update
 # runs), the network is re-created with IPv6 and every container, a stopped
@@ -565,7 +591,7 @@ wait_apps
 check_access
 python3 /tmp/arrsaved.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" >/tmp/saved.out 2>&1 && python3 /tmp/arrsaved.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" >>/tmp/saved.out 2>&1 ||
   { cat /tmp/saved.out; fail "a saved download client in Sonarr or Prowlarr fails with the new password"; }
-[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:19754/filebrowser/api/login)" = 403 ] || fail "filebrowser still takes the old password"
+[ "$(fb_login "${oldpw}")" = 401 ] || fail "filebrowser still takes the old password"
 [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:10334/qui/api/auth/login)" = 401 ] || fail "qui still takes the old password"
 grep -q 'Change by hand: qui: its qBittorrent instance, only if it logs in with user and password' /home/seed/install_log.txt || fail "no qui note after sbox passwd"
 ok "sbox passwd <master> with the apps running: qBittorrent, FileBrowser and qui take the new password (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"

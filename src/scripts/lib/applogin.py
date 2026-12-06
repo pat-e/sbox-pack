@@ -19,8 +19,13 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       (QBT_SEEDING: queueing off, no limits on
                                       connections and upload slots, ...)
   syncthing-conf CONFIG_XML USER      <gui><user>/<password> (stdin: bcrypt)
-  filebrowser-users IN OUT USER       the master's entry for `filebrowser users
-                                      import --overwrite` (stdin: bcrypt)
+  filebrowser-login BASE USER [--change-required]
+                                      FileBrowser Quantum: test the login of
+                                      USER (stdin: password); exit 4 when it
+                                      wants a password change first. With
+                                      --change-required (stdin: password, then
+                                      the current interim password) make that
+                                      change, to the password
   syncthing-setup CONFIG_XML HOME [--first] [--check]
                                       no GUI login of its own (single sign-on);
                                       --first (first setup only): also
@@ -55,7 +60,8 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
-sabnzbd-arr, arr-clients-password, jellyfin-wizard, --check).
+sabnzbd-arr, arr-clients-password, jellyfin-wizard, --check), 4 a password
+change is due first (filebrowser-login).
 """
 
 from __future__ import annotations
@@ -350,21 +356,30 @@ def qbittorrent_bypass(text: str, cidr: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def filebrowser_users(users: list[dict[str, Any]], user: str, bcrypt: str) -> list[dict[str, Any]]:
-    """The master user alone, for `filebrowser users import --overwrite`:
-    the existing entry (same id) with the new hash, or a new admin (id 0)
-    modelled on the first user. Other users stay as they are."""
-    for u in users:
-        if u.get("username") == user:
-            entry = dict(u)
-            break
+def filebrowser_login(base: str, user: str, password: str, interim: str | None = None) -> int:
+    """FileBrowser Quantum's login API: the password travels URL-encoded in
+    the X-Password header, the user name in the query. A test login answers
+    200 (exit 0), 403 "password change is required" (exit 4) or else
+    (exit 1). With interim: POST auth/password/change-required from the
+    interim password to password, which clears that mark."""
+    q = urllib.parse.urlencode({"username": user})
+    if interim is None:
+        req = urllib.request.Request(f"{base}/api/auth/login?{q}", method="POST", data=b"",
+                                     headers={"X-Password": urllib.parse.quote(password, safe="")})
     else:
-        entry = dict(users[0]) if users else {"scope": ".", "locale": "en", "viewMode": "mosaic"}
-        entry["id"] = 0
-    entry.update(username=user, password=bcrypt, lockPassword=False)
-    entry["perm"] = dict(entry.get("perm") or {}) | {
-        k: True for k in ("admin", "execute", "create", "rename", "modify", "delete", "share", "download")}
-    return [entry]
+        body = json.dumps({"password": password, "passwordConfirm": password}).encode()
+        req = urllib.request.Request(f"{base}/api/auth/password/change-required?{q}", method="POST", data=body,
+                                     headers={"X-Password": urllib.parse.quote(interim, safe=""),
+                                              "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return 0 if resp.status == 200 else 1
+    except urllib.error.HTTPError as exc:
+        text = exc.read().decode(errors="replace")
+        if interim is None and exc.code == 403 and "password change is required" in text:
+            return 4
+        print(f"applogin: FileBrowser answered {exc.code}: {text[:200]}", file=sys.stderr)
+        return 1
 
 
 def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None) -> tuple[int, Any]:
@@ -609,9 +624,10 @@ def main(argv: list[str]) -> int:
     elif cmd == "syncthing-conf" and len(args) == 2:
         conf = Path(args[0])
         write_atomic(conf, syncthing_conf(conf.read_text(encoding="utf-8"), args[1], secret_from_stdin()))
-    elif cmd == "filebrowser-users" and len(args) == 3:
-        users = json.loads(Path(args[0]).read_text(encoding="utf-8")) or []
-        write_atomic(Path(args[1]), json.dumps(filebrowser_users(users, args[2], secret_from_stdin())))
+    elif cmd == "filebrowser-login" and len(args) in (2, 3) and args[2:] in ([], ["--change-required"]):
+        password = secret_from_stdin()
+        interim = secret_from_stdin() if args[2:] else None
+        return filebrowser_login(args[0], args[1], password, interim)
     elif cmd == "syncthing-setup" and len(args) >= 2 and set(args[2:]) <= {"--first", "--check"}:
         conf = Path(args[0])
         new_text, changed = syncthing_setup(conf.read_text(encoding="utf-8"), args[1], "--first" in args[2:])

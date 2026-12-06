@@ -412,7 +412,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", 19754), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-a=$(curl -sk https://127.0.0.1/filebrowser/share/abc123)
+a=$(curl -sk https://127.0.0.1/filebrowser/public/share/abc123)
 b=$(curl -sk https://127.0.0.1/filebrowser/files/)
 kill "$echo_pid"
 [ "$a" = fb ] && [ "$b" = fb ] || fail "filebrowser.conf asks for the web login (share: $a, files: $b)"

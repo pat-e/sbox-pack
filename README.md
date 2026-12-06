@@ -26,7 +26,7 @@ The installer asks for a master user, the apps you want and the SSH port. It sto
 ## Apps
 
 nginx + Let's Encrypt · nftables · fail2ban · vsftpd (FTP over TLS) · WireGuard · dashboard · OpenSpeedTest · CLI tools · rclone ·
-Sonarr · Prowlarr · SABnzbd · qBittorrent · qui · rTorrent/ruTorrent · Syncthing · FlareSolverr · FileBrowser · FileZilla · JDownloader · Jellyfin (optional)
+Sonarr · Prowlarr · SABnzbd · qBittorrent · qui · rTorrent/ruTorrent · Syncthing · FlareSolverr · FileBrowser (Quantum) · FileZilla · JDownloader · Jellyfin (optional)
 
 All web apps share one host name (`https://<host>/sonarr/`, `/panel/`, …), sit behind one web login, and listen on `127.0.0.1` only.
 

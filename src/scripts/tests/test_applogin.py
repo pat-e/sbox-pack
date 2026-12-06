@@ -7,8 +7,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import json
 import re
 import unittest
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -127,17 +129,45 @@ class OtherAppsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             applogin.syncthing_setup("<configuration/>", "/home/seed")
 
-    def test_filebrowser_entry(self) -> None:
-        admin = {"id": 1, "username": "admin", "password": "$2a$old", "scope": ".", "perm": {"admin": True}}
-        new = applogin.filebrowser_users([admin], "seed", "$2y$new")
-        self.assertEqual(len(new), 1)
-        self.assertEqual((new[0]["id"], new[0]["username"], new[0]["password"]), (0, "seed", "$2y$new"))
-        self.assertTrue(all(new[0]["perm"].values()))
-        self.assertEqual(admin["username"], "admin")  # the export is not changed in place
-        seed = {"id": 3, "username": "seed", "password": "$2a$x", "perm": {"admin": False}}
-        upd = applogin.filebrowser_users([admin, seed], "seed", "$2y$new")
-        self.assertEqual((upd[0]["id"], upd[0]["password"], upd[0]["perm"]["admin"]), (3, "$2y$new", True))
+    def test_filebrowser_login(self) -> None:
+        """Against a stand-in for FileBrowser Quantum's two calls."""
+        import http.server
+        import threading
+        seen: list[tuple[str, str, str, bytes]] = []
 
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.path, self.headers.get("X-Password", ""), self.command, body))
+                pw = urllib.parse.unquote(self.headers.get("X-Password", ""))
+                if self.path.startswith("/fb/api/auth/login?username=seed"):
+                    code = 200 if pw == "p w&%" else 403 if pw == "must" else 401
+                    msg = b'{"status":403,"message":"password change is required for user"}' if code == 403 else b"tok"
+                elif self.path.startswith("/fb/api/auth/password/change-required?username=seed"):
+                    ok = pw == "tmp" and json.loads(body) == {"password": "p w&%", "passwordConfirm": "p w&%"}
+                    code, msg = (200, b"tok") if ok else (400, b"{}")
+                else:
+                    code, msg = 404, b""
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(msg)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}/fb"
+        try:
+            self.assertEqual(applogin.filebrowser_login(base, "seed", "p w&%"), 0)
+            self.assertEqual(seen[-1][1], "p%20w%26%25")  # URL-encoded, in the header only
+            self.assertNotIn("p w", seen[-1][0])
+            self.assertEqual(applogin.filebrowser_login(base, "seed", "must"), 4)
+            self.assertEqual(applogin.filebrowser_login(base, "seed", "wrong"), 1)
+            self.assertEqual(applogin.filebrowser_login(base, "seed", "p w&%", interim="tmp"), 0)
+            self.assertEqual(applogin.filebrowser_login(base, "seed", "p w&%", interim="bad"), 1)
+        finally:
+            srv.shutdown()
 
 if __name__ == "__main__":
     unittest.main()

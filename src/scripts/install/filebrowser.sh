@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# install/filebrowser.sh — the filebrowser app: FileBrowser (filebrowser/filebrowser:latest).
-# A Docker app: one service in the master user's ~/docker project
-# (docker/compose.d/filebrowser.yml), started with profile "filebrowser".
+# install/filebrowser.sh — the filebrowser app: FileBrowser Quantum
+# (gtstef/filebrowser:stable; it replaced the original FileBrowser, archived
+# on 2026-09-01). A Docker app: one service in the master user's ~/docker
+# project (docker/compose.d/filebrowser.yml), started with profile "filebrowser".
 #
 # What it sets up:
-#   - ~/docker/filebrowser/{config,database}; config/settings.json seeded with
-#     baseURL /filebrowser before the first start (the image would copy one
-#     with an empty baseURL, and FB_BASEURL loses against that file)
+#   - ~/docker/filebrowser/data; data/config.yaml seeded before the first
+#     start (baseURL /filebrowser, the home as its source, the master as
+#     its admin; docker/seed/filebrowser/config.yaml)
 #   - the container, as the master user, on 127.0.0.1:19754, the home as its root
+#   - its login: the master user and password (sbox_app_login)
 #   - nginx: /filebrowser (FileBrowser's own login; docs/apps/nginx.md)
 #
 # Usage: filebrowser.sh [--dry-run]
@@ -31,14 +33,9 @@ case "${1:-}" in
 esac
 
 sbox_require_root "the filebrowser app"
-home=$(sbox_master_home)
-dir=$(sbox_docker_dir)
-log "filebrowser app: FileBrowser in ~/docker."
-# The app reads these at its first start; sbox_docker_app_install starts it.
-sbox_master_dir "${dir}/filebrowser"
-sbox_master_dir "${home}/docker/filebrowser/config"
-sbox_master_dir "${home}/docker/filebrowser/database"
-sbox_master_seed "${SBOX_ROOT}/docker/seed/filebrowser/settings.json" "${dir}/filebrowser/config/settings.json"
+log "filebrowser app: FileBrowser Quantum in ~/docker."
+# The app reads its config at the first start; sbox_docker_app_install starts it.
+sbox_filebrowser_seed
 sbox_docker_app_install filebrowser
 sbox_app_login filebrowser fresh
-sbox_note "filebrowser app done: https://$(sbox_web_host)/filebrowser/"
+sbox_note "filebrowser app done: https://$(sbox_web_host)/filebrowser/ (the master user and password)"
