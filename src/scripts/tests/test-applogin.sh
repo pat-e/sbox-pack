@@ -710,6 +710,32 @@ bash /opt/sbox-pack/scripts/migrations/0016-tcp-bbr.sh </dev/null >/tmp/mig16.ou
 grep -q 'TCP congestion control is bbr already' /tmp/mig16.out || { cat /tmp/mig16.out; fail "migration 0016 re-run"; }
 ok "BBR: migration 0016 installs the sysctl file and switches cubic to bbr with a note; a re-run says already"
 
+# fq on a card with several send queues (sbox_qdisc_fq): the kernel's mq has
+# handle 0:, whose queues tc cannot name (v0.1.32 failed so on a 10G card).
+# An ifb device with 4 queues gets the same mq. net.core.default_qdisc is
+# global, so it stays as it is and the function is told it is fq.
+if command -v tc >/dev/null && ip link add sboxq0 numtxqueues 4 type ifb 2>/dev/null; then
+  ip link set sboxq0 up
+  tc qdisc show dev sboxq0 root | grep -q '^qdisc mq 0: root' || fail "test setup: sboxq0 has no kernel mq: $(tc qdisc show dev sboxq0)"
+  cat >/tmp/qfq.sh <<'QFQ'
+set -Eeuo pipefail
+qdev=$1
+source /opt/sbox-pack/scripts/lib/common.sh
+sbox_default_iface() { echo "${qdev}"; }
+sysctl() { if [ "$*" = "-n net.core.default_qdisc" ]; then echo fq; else command sysctl "$@"; fi; }
+sbox_qdisc_fq
+QFQ
+  bash /tmp/qfq.sh sboxq0 >/tmp/qfq.out 2>&1 || { cat /tmp/qfq.out; fail "fq on a card with 4 send queues"; }
+  [ "$(tc qdisc show dev sboxq0 | grep -c '^qdisc fq [0-9a-f]*: parent ')" = 4 ] && ! tc qdisc show dev sboxq0 | grep -q fq_codel || { tc qdisc show dev sboxq0; fail "not every send queue has fq"; }
+  bash /tmp/qfq.sh sboxq0 >/tmp/qfq.out 2>&1 && grep -q 'fq on every queue already' /tmp/qfq.out || { cat /tmp/qfq.out; fail "fq re-run"; }
+  ip link add sboxq1 numtxqueues 1 type ifb && ip link set sboxq1 up
+  bash /tmp/qfq.sh sboxq1 >/tmp/qfq.out 2>&1 && tc qdisc show dev sboxq1 root | grep -q '^qdisc fq ' || { cat /tmp/qfq.out; tc qdisc show dev sboxq1; fail "fq on a card with one send queue"; }
+  ip link del sboxq0; ip link del sboxq1
+  ok "fq: a card with 4 send queues (kernel mq 0:) gets fq on each, one with a single queue fq as root; a re-run says already"
+else
+  printf 'note: no ifb devices here; the multi-queue fq test is skipped\n'
+fi
+
 printf 'all steps done\n'
 INNER
 # IPv6 on inside (Docker turns it off in containers without an IPv6

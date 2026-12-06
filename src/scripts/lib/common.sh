@@ -2274,11 +2274,11 @@ sbox_net_buffers() {
 
 # The default route's interface gets fq now: net.core.default_qdisc only
 # applies to interfaces set up later (at boot, all of them). Kernel defaults
-# only are replaced: fq_codel or pfifo_fast as root, or the children of mq
-# (a card with several send queues keeps mq, each queue gets fq). Anything
-# else (htb, cake, ...) was set on purpose and stays. Idempotent.
+# only are replaced: fq_codel or pfifo_fast as root, or as the children of
+# mq (a card with several send queues keeps mq, each queue gets fq).
+# Anything else (htb, cake, ...) was set on purpose and stays. Idempotent.
 sbox_qdisc_fq() {
-  local dev root kind parent n=0
+  local dev root handle n
   dev=$(sbox_default_iface)
   if [[ ! "${dev}" =~ ^[A-Za-z0-9_.:@-]+$ ]]; then
     log "No IPv4 default route: no interface switched to fq now (all get it at the next boot)."
@@ -2289,23 +2289,32 @@ sbox_qdisc_fq() {
     log "net.core.default_qdisc is not fq (a later sysctl file of yours?); ${dev} keeps its queue discipline."
     return 0
   fi
-  root=$(tc qdisc show dev "${dev}" root 2>/dev/null | awk 'NR == 1 { print $2 }')
+  read -r root handle < <(tc qdisc show dev "${dev}" root 2>/dev/null | awk 'NR == 1 { print $2, $3 }') || true
   case "${root}" in
     fq)
       log "${dev}: queue discipline fq already."
       ;;
     mq)
-      while read -r kind parent; do
-        [[ "${kind}" != fq ]] || continue
-        sbox_run tc qdisc replace dev "${dev}" parent "${parent}" fq
-        n=$((n + 1))
-      done < <(tc qdisc show dev "${dev}" 2>/dev/null |
-        awk '$1 == "qdisc" && $2 != "mq" && $4 == "parent" && $5 ~ /^[0-9a-f]*:[0-9a-f]+$/ { print $2, $5 }')
-      if ((n)); then
-        sbox_note "${dev}: its ${n} send queues use fq now (BBR paces with it)."
-      else
+      n=$(_sbox_mq_default_children "${dev}" | wc -l)
+      if ((n == 0)); then
         log "${dev}: queue discipline mq with fq on every queue already."
+        return 0
       fi
+      # The mq the kernel sets up has handle 0:, and tc cannot name its
+      # queues (parent :1 is "not found"). A new mq with a handle gets its
+      # queues from net.core.default_qdisc, i.e. fq; any queue that still
+      # has a kernel default is then switched by name (1:<queue>).
+      if [[ "${handle}" == 0: ]]; then
+        sbox_run tc qdisc replace dev "${dev}" root handle 1: mq
+      fi
+      local parent
+      while read -r parent; do
+        # :<queue> only before the new mq (a dry run): it is 1:<queue> then.
+        [[ "${parent}" != :* ]] || parent="1${parent}"
+        sbox_run tc qdisc replace dev "${dev}" parent "${parent}" fq
+      done < <(_sbox_mq_default_children "${dev}")
+      sbox_dry_run || [[ -z "$(_sbox_mq_default_children "${dev}")" ]] || die "${dev}: some send queues did not switch to fq (tc qdisc show dev ${dev})."
+      sbox_note "${dev}: its ${n} send queues use fq now (BBR paces with it)."
       ;;
     fq_codel | pfifo_fast)
       sbox_run tc qdisc replace dev "${dev}" root fq
@@ -2315,6 +2324,13 @@ sbox_qdisc_fq() {
       log "${dev}: queue discipline ${root:-none} (set on purpose, or the device has no queue); left as it is."
       ;;
   esac
+}
+
+# The queues of an mq root that still have a kernel default (fq_codel,
+# pfifo_fast), as their parent (":3" under the kernel's mq, "1:3" under ours).
+_sbox_mq_default_children() {
+  tc qdisc show dev "$1" 2>/dev/null |
+    awk '$1 == "qdisc" && ($2 == "fq_codel" || $2 == "pfifo_fast") && $4 == "parent" && $5 ~ /^[0-9a-f]*:[0-9a-f]+$/ { print $5 }'
 }
 
 SBOX_IPV6_RA_CONF=/etc/sysctl.d/90-sbox-ipv6-ra.conf
