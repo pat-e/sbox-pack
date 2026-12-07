@@ -9,8 +9,8 @@
 #   - ~/docker/rtorrent/data/rtorrent/.rtorrent.rc (docker/seed/rtorrent,
 #     only when there is none): the image's default settings commented out,
 #     each followed by sbox-pack's (DHT auto, no PEX, peer and slot limits,
-#     encryption in rTorrent 0.16's form, preallocation, a piece cache of 1/8
-#     of the RAM)
+#     encryption in rTorrent 0.16's form, preallocation, no hash check on
+#     completion, a piece cache of 1/8 of the RAM)
 #   - ~/docker/rtorrent/data/rutorrent/conf/users/<master>/config.php (only
 #     when there is none): ruTorrent's folder dialogs limited to ~/torrents
 #   - ~/docker/rtorrent/passwd/{rutorrent,rpc,webdav}.htpasswd: copies of the
