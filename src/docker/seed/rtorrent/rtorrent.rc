@@ -67,12 +67,17 @@ protocol.pex.set = no
 #pieces.hash.on_completion.set = yes
 # sbox-pack: off (maintainer's choice, 2026-12-07; rTorrent's own default is
 # on, so the line has to stay). Every piece is already checked against its
-# hash when it arrives; the check on completion reads the whole torrent from
-# the disk once more, which on hard disks slows other torrents for minutes on
-# large ones. The cost: a piece damaged while it was written (a full disk, a
-# failing disk) is not noticed at completion; it would be sent to peers until
-# a manual "Force recheck" in ruTorrent. close_low_diskspace below stops
-# downloads before the disk fills up.
+# hash when it arrives. The check on completion reads the whole torrent from
+# the disk once more, and while it runs rTorrent answers nothing else: ruTorrent
+# hangs, no torrent can be added, started or stopped, and Sonarr/Prowlarr
+# report rTorrent as unreachable (minutes for a 200 GB torrent on hard disks).
+# The cost of turning it off: a piece damaged while it was written (a full or
+# failing disk) is not noticed when the torrent finishes. A manual "Force
+# recheck" in ruTorrent finds it: rTorrent marks the damaged pieces as missing
+# and stops the torrent ("Download registered as completed, but hash check
+# returned unfinished chunks."); pressing "Start" then downloads only those
+# pieces again, from peers that still have the torrent. close_low_diskspace
+# below stops downloads before the disk fills up.
 pieces.hash.on_completion.set = no
 
 # Set the max amount of memory address space used for mapping file chunks. This refers to memory mapping, not
