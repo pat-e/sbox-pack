@@ -64,7 +64,16 @@ protocol.pex.set = no
 
 # Check hash for finished torrents. Might be useful until the bug is
 # fixed that causes lack of diskspace not to be properly reported
-pieces.hash.on_completion.set = yes
+#pieces.hash.on_completion.set = yes
+# sbox-pack: off (maintainer's choice, 2026-12-07; rTorrent's own default is
+# on, so the line has to stay). Every piece is already checked against its
+# hash when it arrives; the check on completion reads the whole torrent from
+# the disk once more, which on hard disks slows other torrents for minutes on
+# large ones. The cost: a piece damaged while it was written (a full disk, a
+# failing disk) is not noticed at completion; it would be sent to peers until
+# a manual "Force recheck" in ruTorrent. close_low_diskspace below stops
+# downloads before the disk fills up.
+pieces.hash.on_completion.set = no
 
 # Set the max amount of memory address space used for mapping file chunks. This refers to memory mapping, not
 # physical memory allocation. Default: 1GB
