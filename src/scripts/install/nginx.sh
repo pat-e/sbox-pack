@@ -9,7 +9,7 @@
 #   - /srv/www (master:www-data, 2750, empty): your own web page at
 #     https://<host>/, public; empty means 404 (docs/website.md)
 #   - snippets/{ssl-params,proxy,auth,acme-challenge}.conf and
-#     conf.d/sbox-websocket.conf
+#     conf.d/{sbox-websocket,sbox-cloudflare}.conf
 #   - /etc/htpasswd.d/htpasswd.<master> (0640 root:www-data): the master
 #     user with the same password as the login, written with htpasswd -i
 #     (bcrypt) from stdin. During install.sh the password is the copy stage 2
@@ -60,6 +60,7 @@ for snippet in ssl-params proxy acme-challenge; do
 done
 sbox_render_template "${SBOX_ROOT}/nginx/snippets/auth.conf" /etc/nginx/snippets/auth.conf 0644 "MASTER=${MASTER}"
 sbox_install_file "${SBOX_ROOT}/nginx/conf.d/sbox-websocket.conf" /etc/nginx/conf.d/sbox-websocket.conf 0644
+sbox_install_file "${SBOX_ROOT}/nginx/conf.d/sbox-cloudflare.conf" /etc/nginx/conf.d/sbox-cloudflare.conf 0644
 
 sbox_nginx_selfsigned "${HOST}"
 sbox_nginx_render_site "${HOST}"

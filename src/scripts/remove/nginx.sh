@@ -45,7 +45,7 @@ if ((purge)); then
   sbox_run rm -f /etc/nginx/sites-available/sbox.conf \
     /etc/nginx/snippets/ssl-params.conf /etc/nginx/snippets/proxy.conf \
     /etc/nginx/snippets/auth.conf /etc/nginx/snippets/acme-challenge.conf \
-    /etc/nginx/conf.d/sbox-websocket.conf \
+    /etc/nginx/conf.d/sbox-websocket.conf /etc/nginx/conf.d/sbox-cloudflare.conf \
     "/etc/htpasswd.d/htpasswd.${MASTER}" \
     /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy
   sbox_run rm -rf -- "${SBOX_NGINX_SSL}" /var/www/acme

@@ -6,7 +6,7 @@ The `nginx` app owns the server's single site, placing every web app under its o
 |---|---|---|
 | `nginx/sites/sbox.conf` | `/etc/nginx/sites-available/sbox.conf` (linked in `sites-enabled/`) | Port 80 (ACME challenge + HTTPS redirect) and port 443 server |
 | `nginx/snippets/*.conf` | `/etc/nginx/snippets/` | TLS params, proxy headers, basic auth, ACME challenge, speedtest headers |
-| `nginx/conf.d/*.conf` | `/etc/nginx/conf.d/` | `http`-level maps, rate-limit zones, speedtest upload sink |
+| `nginx/conf.d/*.conf` | `/etc/nginx/conf.d/` | `http`-level maps, rate-limit zones, Cloudflare real-IP restoration (`sbox-cloudflare.conf`), speedtest upload sink |
 | `nginx/apps/<app>.conf` | `/etc/nginx/apps/<app>.conf` | Per-app `location` blocks included by the 443 server |
 | *(created empty)* | `/srv/www/` (`<master>:www-data`, `2750`) | Optional static site at `/` ([website.md](../website.md)) |
 
