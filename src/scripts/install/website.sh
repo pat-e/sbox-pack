@@ -3,7 +3,8 @@
 # nginx + PHP-FPM + SQLite) serving ~/website at https://<host>/.
 #
 # What it sets up:
-#   - ~/website (site files, mounted at /config/www inside the container)
+#   - ~/website (site files, mounted at /www inside the container; seeded once
+#     with index.html when ~/website is empty, never recreated on restart)
 #   - ~/docker/website (container config, seeded once with default.conf)
 #   - the container on 127.0.0.1:8088 (isolated Docker network "website")
 #   - host nginx: installs /etc/nginx/snippets/website.conf and updates
@@ -35,6 +36,9 @@ home=$(sbox_master_home)
 dir=$(sbox_docker_dir)
 
 sbox_master_dir "${home}/website"
+if [[ ! -d "${home}/website" ]] || [[ -z "$(ls -A "${home}/website" 2>/dev/null)" ]]; then
+  sbox_master_seed "${SBOX_ROOT}/docker/seed/website/index.html" "${home}/website/index.html" 0644
+fi
 sbox_master_dir "${dir}/website"
 sbox_master_dir "${dir}/website/nginx"
 sbox_master_dir "${dir}/website/nginx/site-confs"
@@ -46,4 +50,4 @@ sbox_install_file "${SBOX_ROOT}/nginx/snippets/website.conf" /etc/nginx/snippets
 SBOX_WEBSITE_INSTALLING=1 sbox_nginx_render_site "$(sbox_web_host)"
 sbox_nginx_reload
 
-sbox_note "website app done: put HTML/PHP files in ~/website to serve them at https://$(sbox_web_host)/ (a default welcome index.html is created if none exists; installed app paths always win)."
+sbox_note "website app done: put HTML/PHP files in ~/website to serve them at https://$(sbox_web_host)/ (~/website/index.html is seeded once when empty; delete it to return 404 on /; installed app paths always win)."

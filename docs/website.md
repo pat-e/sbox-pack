@@ -13,7 +13,7 @@ sudo sbox install website
 - **Image:** `lscr.io/linuxserver/nginx:latest` — bundles **nginx**, **PHP-FPM**, **SQLite** (`pdo_sqlite`), and standard PHP extensions.
 - **Isolation:**
   - Runs on its own dedicated Docker network (`sbox_website`) with no access to Sonarr, Prowlarr, SABnzbd, Syncthing, or any other container.
-  - Only `~/website` (mounted at `/config/www`) and `~/docker/website` (`/config`) are visible inside the container — the rest of your home directory, `~/.ssh`, `/etc/htpasswd.d`, and media folders are unreachable.
+  - Only `~/website` (mounted at `/www`) and `~/docker/website` (`/config`) are visible inside the container — the rest of your home directory, `~/.ssh`, `/etc/htpasswd.d`, and media folders are unreachable.
   - Host nginx terminates HTTPS/TLS, strips any cached browser `Authorization` header, and proxies `location /` over plain HTTP to `127.0.0.1:8088`.
 - **App precedence:** installed app paths (`/panel/`, `/sonarr/`, `/rutorrent/`, `/filebrowser/`, …) always win over `~/website`.
 - **Persistence:** `sbox remove website` switches `/` back to `404` and never deletes `~/website` (even with `--purge`).
@@ -24,7 +24,7 @@ Drop files into `~/website` as the master user (SSH, SCP, rsync, SFTP, or FileZi
 
 | URL | File in `~/website` |
 |---|---|
-| `https://box.example.com/` | `~/website/index.php` or `~/website/index.html` *(default welcome page created automatically if no `index.*` exists)* |
+| `https://box.example.com/` | `~/website/index.php` or `~/website/index.html` *(a minimal placeholder `index.html` is seeded once if `~/website` is empty; delete it to return `404` on `/` — it will not come back on restarts)* |
 | `https://box.example.com/mypage` | redirects to `/mypage/` → `~/website/mypage/index.php` or `index.html` |
 | `https://box.example.com/page.html` | `~/website/page.html` |
 | Sub-folder without an index file | `404` (no directory listing) |

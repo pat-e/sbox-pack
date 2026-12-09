@@ -2886,7 +2886,7 @@ sbox_app_nginx_files() {
 # installed only while the app has none, as the master user's 0600 file.
 # After that the file is the app's: it rewrites it with its own settings.
 sbox_master_seed() {
-  local src=$1 dest=$2 user group
+  local src=$1 dest=$2 mode=${3:-0600} user group
   [[ -f "${src}" ]] || die "seed file not found: ${src}"
   if [[ -e "${dest}" || -L "${dest}" ]]; then
     log "Keeping ${dest}."
@@ -2894,7 +2894,7 @@ sbox_master_seed() {
   fi
   user=$(master_user)
   group=$(id -gn "${user}")
-  sbox_run install -m 0600 -o "${user}" -g "${group}" "${src}" "${dest}"
+  sbox_run install -m "${mode}" -o "${user}" -g "${group}" "${src}" "${dest}"
 }
 
 # The shared part of a Docker app's remove script: stop and delete the
