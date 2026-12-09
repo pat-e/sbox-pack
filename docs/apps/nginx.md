@@ -5,10 +5,9 @@ The `nginx` app owns the server's single site, placing every web app under its o
 | Repo path | Server path | Purpose |
 |---|---|---|
 | `nginx/sites/sbox.conf` | `/etc/nginx/sites-available/sbox.conf` (linked in `sites-enabled/`) | Port 80 (ACME challenge + HTTPS redirect) and port 443 server |
-| `nginx/snippets/*.conf` | `/etc/nginx/snippets/` | TLS params, proxy headers, basic auth, ACME challenge, speedtest headers |
+| `nginx/snippets/*.conf` | `/etc/nginx/snippets/` | TLS params, proxy headers, basic auth, ACME challenge, speedtest headers, optional website proxy |
 | `nginx/conf.d/*.conf` | `/etc/nginx/conf.d/` | `http`-level maps, rate-limit zones, Cloudflare real-IP restoration (`sbox-cloudflare.conf`), speedtest upload sink |
 | `nginx/apps/<app>.conf` | `/etc/nginx/apps/<app>.conf` | Per-app `location` blocks included by the 443 server |
-| *(created empty)* | `/srv/www/` (`<master>:www-data`, `2750`) | Optional static site at `/` ([website.md](../website.md)) |
 
 Debian's `default` site is disabled (its file stays in `sites-available/`). TLS certificates are read from `/etc/nginx/ssl/<host>/{fullchain,key}.pem` (a self-signed placeholder until Let's Encrypt runs; the deploy hook `/etc/letsencrypt/renewal-hooks/deploy/sbox-deploy` copies renewed certs here and reloads nginx).
 
@@ -28,7 +27,7 @@ Only the locations below skip `snippets/auth.conf`:
 | `= /qui` | Redirects to `/qui/`, which requires basic auth |
 | `^~ /panel/login/`, `= /panel/logout`, `= /panel` | Static login form, `401` logout target, and redirect to `/panel/` (actual auth is nginx basic auth on `/panel/`) |
 | `^~ /speedtest/`, `= /speedtest/downloading`, `= /speedtest/upload`, `= /speedtest` | Public speed test (`limit_req` on page/assets, `limit_conn` on download/upload, bare path redirects) |
-| `/` (unclaimed paths) | Static files from `/srv/www` ([website.md](../website.md)). Returns `404` when empty, for dotfiles (except `/.well-known/`), and for directories without an index file |
+| `/` (unclaimed paths) | Returns `404` by default; proxies to the optional isolated `website` container (`127.0.0.1:8088`, `snippets/website.conf`) when installed ([website.md](../website.md)). Strips `Authorization` before proxying |
 
 > **Important:** never use `return` (or `rewrite ... last`) inside a location guarded by `snippets/auth.conf`. nginx evaluates `return` in the rewrite phase before `auth_basic` runs, which bypasses authentication. `src/scripts/check.sh` lints every file in `nginx/apps/` for this.
 
@@ -51,5 +50,6 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/panel` | `dashboard` | `http://127.0.0.1:8333` (`sbox-dash`, passes `X-Remote-User`) | Basic auth (unauthenticated browsers redirect to `/panel/login/`) |
 | `/speedtest/` | `openspeedtest` | Static files in `/srv/openspeedtest` ([speedtest/README.md](../../src/speedtest/README.md)) | None (public, rate/conn-limited) |
 | `/rutorrent/` | `rtorrent` | `http://127.0.0.1:8080/` (container nginx; cross-site POSTs blocked in `sbox-rutorrent.conf`) | Basic auth (verified by host and container) |
+| `/` | `website` *(optional)* | `http://127.0.0.1:8088` (`snippets/website.conf`, strips `Authorization`) | None (public isolated container; `404` when not installed) |
 
-For custom pages and user-defined location files (`my-*.conf`), see [website.md](../website.md).
+For custom location files (`my-*.conf`) and extra domains, see [website.md](../website.md).

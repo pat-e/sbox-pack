@@ -8,7 +8,7 @@ Start with the root [README](../README.md) for the quick overview and install co
 |---|---|
 | [guide.md](guide.md) | Requirements, installer flow, master user & SSO, `sbox` CLI, updates & rollbacks, dashboard, editing configs, security notes |
 | [../src/docker/README.md](../src/docker/README.md) | Docker Engine setup, `docker` group caveat, `~/docker` Compose project, pinning versions, per-app defaults, restoring update backups |
-| [website.md](website.md) | Serving static sites from `/srv/www`, private sub-folders, directory listings, permissions, adding a second domain |
+| [website.md](website.md) | Optional isolated `website` Docker container (nginx + PHP + SQLite) serving `~/website` at `/`, custom container configs, second domains |
 | [apps/filebrowser.md](apps/filebrowser.md) | FileBrowser Quantum auth split, public read-only share links, direct links for media players, migrating from original FileBrowser |
 | [apps/wireguard.md](apps/wireguard.md) | WireGuard exit node, peer management, client configs & QR codes, nftables forwarding, importing an existing setup |
 

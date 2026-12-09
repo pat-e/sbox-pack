@@ -108,15 +108,17 @@ fi
 ok "reserved names"
 
 sbox_apps_load
-[[ "${#SBOX_APP_ORDER[@]}" -eq 23 ]] || fail "expected 23 apps, got ${#SBOX_APP_ORDER[@]}"
+[[ "${#SBOX_APP_ORDER[@]}" -eq 24 ]] || fail "expected 24 apps, got ${#SBOX_APP_ORDER[@]}"
 expected_ids=(
   base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard
   openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing
-  flaresolverr filebrowser filezilla jdownloader jellyfin
+  flaresolverr filebrowser filezilla jdownloader jellyfin website
 )
 [[ "${SBOX_APP_ORDER[*]}" == "${expected_ids[*]}" ]] || fail "app order: ${SBOX_APP_ORDER[*]}"
 [[ "$(sbox_app_field jellyfin default)" == off ]] || fail "jellyfin should default off"
 [[ "$(sbox_app_field jellyfin tui)" == yes ]] || fail "jellyfin should be in the checklist"
+[[ "$(sbox_app_field website default)" == off ]] || fail "website should default off"
+[[ "$(sbox_app_field website tui)" == yes ]] || fail "website should be in the checklist"
 [[ "$(sbox_app_field base tui)" == no ]] || fail "base should be hidden"
 [[ "$(sbox_app_field docker tui)" == no ]] || fail "docker should be hidden"
 ok "registry"

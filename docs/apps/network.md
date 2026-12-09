@@ -1,6 +1,6 @@
 # Docker Networks
 
-All Docker apps run in one Compose project (`~/docker`), segmented across five networks. Docker only routes container-to-container traffic between services that share a network.
+All Docker apps run in one Compose project (`~/docker`), segmented across six networks. Docker only routes container-to-container traffic between services that share a network.
 
 | Compose network (Docker name) | Services | Purpose |
 |---|---|---|
@@ -9,6 +9,7 @@ All Docker apps run in one Compose project (`~/docker`), segmented across five n
 | `browser` (`sbox_browser`) | JDownloader, FileZilla, FileBrowser | Containers that handle external web/file content; internet access only, isolated from the rest of the stack |
 | `syncthing` (`sbox_syncthing`) | Syncthing | Isolated alone because its GUI can share any directory in the master user's home |
 | `jellyfin` (`sbox_jellyfin`) | Jellyfin | Isolated alone because it has no nginx basic auth and does not talk to the automation stack |
+| `website` (`sbox_website`) | Website | Isolated alone because it serves public PHP/HTML pages and must not reach internal services |
 
 Every network has outbound internet access. Host nginx still reaches each container via its `127.0.0.1` published port ([nginx.md](nginx.md)), and public P2P ports (`61963`, `42181`, `22000`) are unaffected ([ports.md](ports.md)).
 
@@ -25,4 +26,4 @@ Accepted trade-offs:
 
 `sudo sbox update` re-renders `~/docker/docker-compose.yml` from `docker/compose.d/*.yml` and recreates any container whose attached networks changed (`sbox_docker_networks_apply`). Running containers restart; stopped ones stay stopped; config dirs under `~/docker/<app>/` are untouched. Unused project networks are pruned without touching unrelated Docker projects.
 
-Custom network or service overrides belong in `~/docker/docker-compose.override.yml`, which sbox-pack never modifies. When `SBOX_DOCKER_IPV6=yes` is set, all five networks get `enable_ipv6: true`.
+Custom network or service overrides belong in `~/docker/docker-compose.override.yml`, which sbox-pack never modifies. When `SBOX_DOCKER_IPV6=yes` is set, all six networks get `enable_ipv6: true`.

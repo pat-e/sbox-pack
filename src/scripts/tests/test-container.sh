@@ -281,29 +281,21 @@ printf 'tok123\n' >/var/www/acme/.well-known/acme-challenge/tok123 2>/dev/null |
 openssl s_client -connect 127.0.0.1:443 -servername "$host" </dev/null 2>/dev/null | grep -q 'Protocol *: TLSv1.3' || fail "no TLS 1.3"
 ok "nginx: redirect, ACME challenge, TLS 1.3 with the placeholder, nothing at /"
 
-# Your own web page (docs/website.md): /srv/www, empty = 404 everywhere;
-# files written by the master (FTP's umask 007 too) are served through the
-# setgid group; a folder only with its index page; hidden files never.
-[ "$(stat -c '%a %U %G' /srv/www)" = "2750 seed www-data" ] || fail "/srv/www is $(stat -c '%a %U %G' /srv/www)"
-[ -z "$(ls -A /srv/www)" ] || fail "/srv/www is not empty after the install"
-runuser -u seed -- sh -c 'umask 007; mkdir -p /srv/www/sub /srv/www/empty /srv/www/.git /srv/www/.well-known
-  printf home >/srv/www/index.html; printf sub >/srv/www/sub/index.html; printf page >/srv/www/sub/page.html
-  printf secret >/srv/www/.git/config; printf secret >/srv/www/.env; printf contact >/srv/www/.well-known/security.txt'
-[ "$(stat -c '%a %G' /srv/www/sub/page.html)" = "660 www-data" ] || fail "a file in /srv/www/sub is $(stat -c '%a %G' /srv/www/sub/page.html)"
-www() { curl -sk -w ' %{http_code}' "https://127.0.0.1$1"; }
-[ "$(www /)" = "home 200" ] || fail "/ does not serve index.html: $(www /)"
-[ "$(www /sub/)" = "sub 200" ] && [ "$(www /sub/page.html)" = "page 200" ] || fail "a sub-folder is not served: $(www /sub/)"
-[ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/sub)" = 301 ] || fail "/sub does not redirect to /sub/"
-[ "$(www /.well-known/security.txt)" = "contact 200" ] || fail "/.well-known/ is not served"
-for p in /empty/ /missing /missing/ /.git/config /.git/ /.env /sub/.env /index.html/x; do
+# Unclaimed paths return 404 by default (no /srv/www created); migration 0030
+# removes an empty /srv/www and keeps a non-empty one untouched.
+[ ! -e /srv/www ] || fail "/srv/www should not be created on a fresh install"
+for p in / /missing /sub/ /.git/config /.env; do
   got=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1${p}")
   [ "$got" = 404 ] || fail "https ${p} is $got, not 404"
 done
-bash /src/src/scripts/migrations/0010-www-root.sh >/dev/null 2>&1 || fail "migration 0010 failed"
-[ "$(www /)" = "home 200" ] && [ "$(stat -c '%a %U %G' /srv/www)" = "2750 seed www-data" ] || fail "migration 0010 changed /srv/www"
-rm -rf /srv/www/* /srv/www/.[!.]*
-[ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/)" = 404 ] || fail "an emptied /srv/www does not give 404 at /"
-ok "own web page: /srv/www 2750 seed:www-data, empty after install; root and sub-folder pages, 0660 uploads readable; empty folders, hidden files and missing paths 404; migration 0010 keeps it"
+mkdir -p /srv/www
+bash /src/src/scripts/migrations/0030-website-container.sh >/dev/null 2>&1 || fail "migration 0030 failed on empty /srv/www"
+[ ! -e /srv/www ] || fail "migration 0030 did not remove empty /srv/www"
+mkdir -p /srv/www && printf keep >/srv/www/index.html
+bash /src/src/scripts/migrations/0030-website-container.sh >/dev/null 2>&1 || fail "migration 0030 failed on non-empty /srv/www"
+[ "$(cat /srv/www/index.html)" = keep ] || fail "migration 0030 touched non-empty /srv/www"
+rm -rf /srv/www
+ok "root path: 404 by default, no /srv/www created; migration 0030 removes empty /srv/www and keeps non-empty"
 
 ht=/etc/htpasswd.d/htpasswd.seed
 [ "$(stat -c '%a %U %G' $ht)" = "640 root www-data" ] || fail "htpasswd is $(stat -c '%a %U %G' $ht)"

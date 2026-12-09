@@ -98,6 +98,7 @@ Pass `--answers <file>` (or environment variables) for non-interactive runs. The
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `filebrowser`, `filezilla`, `jdownloader` | Seedbox and media web apps | Docker |
 | `rtorrent` | rTorrent + ruTorrent (`crazymax/rtorrent-rutorrent`, peers on `61963/tcp`) | Docker |
 | `jellyfin` | Media server *(optional, off by default)* | Docker |
+| `website` | Isolated web server (nginx + PHP-FPM + SQLite) serving `~/website` at `/` *(optional, off by default)* | Docker |
 
 ### Connecting apps together
 
@@ -186,9 +187,9 @@ python3 src/dashboard/sbox_dash.py --config src/dashboard/config.example.toml --
 
 Then open `http://127.0.0.1:8333/panel/`.
 
-## Static site hosting
+## Hosting your own website
 
-Paths not claimed by an app (`https://<host>/`, `/about/`, …) serve static files from `/srv/www` (owned by `<master>:www-data`, mode `2750`). It starts empty (returning `404` everywhere) and is never modified or deleted by sbox-pack. See [website.md](website.md) for private sub-folders, directory listings, and extra domains.
+By default, unclaimed paths (`https://<host>/`, `/about/`, …) return `404`. To host HTML or PHP pages safely isolated from the host, install the optional **`website`** Docker app (`sudo sbox install website`), which runs nginx + PHP-FPM + SQLite on its own isolated Docker network and serves files from `~/website`. See [website.md](website.md).
 
 ## Config files and local edits
 
@@ -201,7 +202,7 @@ Installed checksums are tracked in `/var/lib/sbox-pack/files.sha256`. Before an 
 - **Sudo:** the master user's `sudo` always prompts for a password. The only `NOPASSWD` rule sbox-pack writes is the exact-command whitelist for `sboxdash`.
 - **SSH:** root login disabled; `AllowUsers` limited to the master user; `ftponly` group explicitly denied.
 - **FTP-only users:** `/usr/sbin/nologin` shell, chrooted to their home directory, no SSH, no sudo, no web login.
-- **Containers:** web ports bind strictly to `127.0.0.1`, isolated across five Docker networks ([apps/network.md](apps/network.md)). Only explicit P2P/sync ports are published publicly ([apps/ports.md](apps/ports.md)).
+- **Containers:** web ports bind strictly to `127.0.0.1`, isolated across six Docker networks ([apps/network.md](apps/network.md)). Only explicit P2P/sync ports are published publicly ([apps/ports.md](apps/ports.md)).
 - **IPv6:** if the host has a public IPv6 address and default route, Docker networks enable IPv6 automatically (`SBOX_DOCKER_IPV6=yes` in `/etc/sbox-pack/sbox.conf`).
 - **Firewall:** nftables lives in its own `table inet sbox`, never runs `flush ruleset` (preserving Docker and fail2ban rules), and applies changes with a timed auto-revert.
 - **No secrets in repo or logs:** passwords travel only over stdin (`chpasswd`, `htpasswd -i`), never in CLI arguments, logs, or answers files.

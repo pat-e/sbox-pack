@@ -26,7 +26,7 @@ The master user is added to group `docker` so `docker` and `docker compose` work
 | `<app>/<file>` (from `seed/<app>/`) | Per-app install script (first run only) | Initial settings needed before first start (e.g. SABnzbd `url_base`, FileBrowser `config.yaml`, rTorrent `.rtorrent.rc`). Owned by the app afterwards |
 
 - **Profiles:** each service defines `profiles: ["<app>"]`. `sbox install <app>` adds `<app>` to `COMPOSE_PROFILES` and brings it up; `sbox remove <app>` stops/removes the container and drops the profile while preserving `~/docker/<app>/` unless `--purge` is passed. Download and media directories are never deleted.
-- **Networks:** containers are split across five networks (`default`, `flaresolverr`, `browser`, `syncthing`, `jellyfin`) to keep SSO-only apps unreachable from untrusted containers ([docs/apps/network.md](../../docs/apps/network.md)).
+- **Networks:** containers are split across six networks (`default`, `flaresolverr`, `browser`, `syncthing`, `jellyfin`, `website`) to keep SSO-only apps unreachable from untrusted containers ([docs/apps/network.md](../../docs/apps/network.md)).
 - **IPv6:** if the host has a public IPv6 address and default route at install time, `SBOX_DOCKER_IPV6=yes` is written to `/etc/sbox-pack/sbox.conf` and `sbox-compose` adds `enable_ipv6: true` to every network (Docker assigns a private ULA `/64`, NATs outbound IPv6, and exposes P2P ports on IPv6 too). When the uplink uses SLAAC (`accept_ra=1`), sbox-pack writes `/etc/sysctl.d/90-sbox-ipv6-ra.conf` (`accept_ra = 2`) so enabling forwarding does not drop the default route. Toggle `SBOX_DOCKER_IPV6` in `sbox.conf` and run `sudo sbox update` to switch later.
 - **Updates:** `scripts/update-docker.sh` (invoked by `sbox update`) checks remote image digests with `docker buildx imagetools inspect` without downloading unchanged layers, pulls only updated images, backs up each changed app's `~/docker/<app>` to `~/backup/docker/<app>-before-update.7z`, recreates only those containers, and prunes dangling images.
 
@@ -70,6 +70,7 @@ Image preference: **linuxserver.io** where available, otherwise the Saltbox or o
 | `filezilla` | `jlesage/filezilla` | `127.0.0.1:5800` → `/ftp/` |
 | `jdownloader` | `jlesage/jdownloader-2` | `127.0.0.1:5801` → `/jdown/` |
 | `jellyfin` *(optional)* | `lscr.io/linuxserver/jellyfin` | `127.0.0.1:8096` → `/jellyfin/` |
+| `website` *(optional)* | `lscr.io/linuxserver/nginx` | `127.0.0.1:8088` → `/` ([docs/website.md](../../docs/website.md)) |
 
 ### Per-app first-run defaults
 

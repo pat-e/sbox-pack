@@ -1,0 +1,25 @@
+# Website (lscr.io/linuxserver/nginx: nginx + PHP-FPM + SQLite), optional and
+# off by default. Serves files from ~/website (mounted at /config/www; the
+# image creates a default welcome index.html when no index.* exists).
+# Host nginx terminates TLS and proxies `location /` to 127.0.0.1:8088.
+# Isolated on its own Docker network: cannot reach any other container
+# (docs/apps/network.md).
+services:
+  website:
+    image: lscr.io/linuxserver/nginx:latest
+    container_name: website
+    hostname: ${SBOX_HOSTNAME}
+    profiles: ["website"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+    volumes:
+      - ./website:/config
+      - ${SBOX_HOME}/website:/config/www
+    ports:
+      - "127.0.0.1:8088:80"
+    networks:
+      - website

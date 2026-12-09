@@ -3518,7 +3518,7 @@ SBOX_SSH_RESULT=none
 
 # Ports other sbox-pack apps use by default (docs/apps/ports.md and local
 # 127.0.0.1 app ports); sshd must not take one of them.
-SBOX_RESERVED_PORTS="21 80 443 5800 5801 8080 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 61963 65080"
+SBOX_RESERVED_PORTS="21 80 443 5800 5801 8080 8088 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 61963 65080"
 
 sbox_ssh_current_port() {
   local port
@@ -4096,6 +4096,7 @@ rtorrent|/rutorrent/|ruTorrent|rtorrent
 sabnzbd|/sabnzbd/|SABnzbd|sabnzbd
 sonarr|/sonarr/|Sonarr|sonarr
 syncthing|/syncthing/|Syncthing|syncthing
+website|/|Website|website
 EOF
 }
 
@@ -4315,29 +4316,17 @@ sbox_nginx_drop_placeholders() {
 # Render the site for a host and enable it. IPv6 listeners only where the
 # kernel has IPv6; nginx refuses to start on [::] otherwise.
 sbox_nginx_render_site() {
-  local host=$1 v6_80="# no IPv6 on this host" v6_443="# no IPv6 on this host"
+  local host=$1 v6_80="# no IPv6 on this host" v6_443="# no IPv6 on this host" root_action="return 404;"
   if [[ -e /proc/net/if_inet6 ]]; then
     v6_80="listen [::]:80 default_server;"
     v6_443="listen [::]:443 ssl default_server;"
   fi
+  if [[ "${SBOX_WEBSITE_REMOVING:-0}" != 1 ]] && { sbox_marker_installed website || [[ "${SBOX_WEBSITE_INSTALLING:-0}" == 1 ]]; } && [[ -f /etc/nginx/snippets/website.conf ]]; then
+    root_action="include snippets/website.conf;"
+  fi
   sbox_render_template "${SBOX_ROOT}/nginx/sites/sbox.conf" /etc/nginx/sites-available/sbox.conf 0644 \
-    "HOST=${host}" "LISTEN6_80=${v6_80}" "LISTEN6_443=${v6_443}"
+    "HOST=${host}" "LISTEN6_80=${v6_80}" "LISTEN6_443=${v6_443}" "ROOT_ACTION=${root_action}"
   sbox_run ln -sfn /etc/nginx/sites-available/sbox.conf /etc/nginx/sites-enabled/sbox.conf
-  sbox_www_dir
-}
-
-# /srv/www: the root of your own web page at https://<host>/ (the site's
-# `location /`, docs/website.md). Created once, empty: an existing folder
-# and everything in it are left alone, and no remove (not even --purge)
-# deletes it, because it holds the user's own files.
-#   owner the master: scp, FTP and the master's shell write there
-#   group www-data + setgid (2750): every file and folder created inside
-#     gets group www-data, so nginx can read it, also an FTP upload, which
-#     vsftpd's local_umask=007 makes 0660. Other users cannot read it.
-SBOX_WWW=/srv/www
-sbox_www_dir() {
-  [[ -d "${SBOX_WWW}" ]] && return 0
-  sbox_run install -d -m 2750 -o "$(master_user)" -g www-data "${SBOX_WWW}"
 }
 
 # nginx -t, then reload (or start) nginx. Without systemd (the test
