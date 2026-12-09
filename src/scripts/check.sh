@@ -138,7 +138,7 @@ bad_endings=$(awk '
 ' "${SCRIPTS[@]}")
 [[ -z "${bad_endings}" ]] || die "functions ending in a bare && test (they fail under set -e):"$'\n'"${bad_endings}"
 
-# Python (sbox-alert, sbox-health, later the dashboard): byte-compile, ruff
+# Python (sbox-alert, sbox-health, dashboard, applogin): byte-compile, ruff
 # when it is installed, and the unit tests. Bytecode goes to a scratch dir.
 PYTHON=()
 for f in "${PUBLIC[@]}"; do
@@ -176,6 +176,7 @@ if command -v node >/dev/null 2>&1; then
     src/dashboard/static/index.html >"${js}"
   node --check "${js}" || { rm -f "${js}"; die "src/dashboard/static/index.html: the script does not parse"; }
   rm -f "${js}"
+  node --check src/dashboard/login/login.js || die "src/dashboard/login/login.js: the script does not parse"
 else
   printf '  node is not installed; skipped\n'
 fi

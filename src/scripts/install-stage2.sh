@@ -163,6 +163,7 @@ summary() {
     kept) sbox_note "SSH: only ${user} may log in now, on port $(sbox_conf_get SBOX_SSH_PORT || true); root login is off. sudo asks for the password." ;;
     staged) sbox_note "SSH was not changed yet; the new settings are staged in ${SBOX_PENDING}. Log in as ${user}; sudo asks for the password." ;;
     reverted) sbox_note "SSH is back to its previous settings (the change was undone). Log in as ${user}; sudo asks for the password." ;;
+    unchanged) sbox_note "SSH already matched the configured settings (port $(sbox_conf_get SBOX_SSH_PORT || true)); nothing changed." ;;
     *) sbox_note "SSH was not changed. Log in as ${user} with the provider image's sshd; sudo asks for the password." ;;
   esac
   for app in "${skipped[@]+"${skipped[@]}"}"; do
@@ -190,11 +191,9 @@ summary() {
   fi
 }
 
-# The last question (maintainer's wish, 2026-11-30): a fresh boot starts
-# every service with its final settings (and a new kernel, if the upgrade
-# brought one; the docker group only counts after a new login anyway).
-# Asked on the terminal, not in a dialog, so the summary above stays
-# readable. Unattended: only with SBOX_REBOOT=yes in the answers file.
+# Offer a reboot at the end so every service starts with its final settings
+# (and any new kernel, plus the docker group taking effect). Asked directly on
+# the terminal so the summary above stays visible. Unattended: SBOX_REBOOT=yes.
 offer_reboot() {
   local user=$1 answer="" port
   if sbox_dry_run; then

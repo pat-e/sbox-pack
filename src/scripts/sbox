@@ -87,7 +87,7 @@ sbox update brings this server up to date, in this order:
      in /opt/sbox-pack.prev, so `sudo sbox rollback` goes back.
   2. the release's migrations (changes to sbox-pack's own config), once
   3. Debian packages (apt-get full-upgrade; changed config files are kept)
-  4. apps with an update hook of their own (rclone)
+  4. apps with an update hook of their own (rclone, syncthing)
   5. the Docker apps (all :latest): the image servers are asked which apps
      have a new image, and only those images are downloaded; only an app
      with a new image is stopped, saved as
@@ -125,8 +125,8 @@ Set the logins of the installed apps as a fresh install does: one login for
 everything, the web login, which the browser keeps for the whole site.
   Sonarr, Prowlarr, Syncthing, qBittorrent (in the browser):
     no login of their own (single sign-on)
-  FileBrowser (outside the web login, for its share links), qui, Jellyfin,
-  and qBittorrent for qui and Sonarr:
+  FileBrowser (admin behind the web login; share links public), qui,
+  Jellyfin, and qBittorrent (for Sonarr and Prowlarr):
     the master user and the master password
 Without apps: all of them that are installed. Asks for the master password
 (checked against the web login) only when one of the second group is set.
@@ -139,7 +139,7 @@ EOF
 
 usage_adduser() {
   cat <<'EOF'
-Usage: sbox adduser <name> [--uid N] [--dirs DIR,DIR] [--password-stdin]
+Usage: sbox adduser <name> [--uid N] [--dirs DIR,DIR] [--password-stdin] [--dry-run]
 
 Create an FTP-only account (unlike Swizzin's adduser, not a login user).
 The account gets shell /usr/sbin/nologin, its own group, group ftponly
@@ -303,7 +303,7 @@ cmd_logins() {
   for app in "${apps[@]}"; do
     sbox_app_login "${app}"
   done
-  log "Done: ${apps[*]}. One web login for all of them; FileBrowser, qui and Jellyfin (and qBittorrent for qui and Sonarr) use the master user ($(master_user)) and password."
+  log "Done: ${apps[*]}. One web login for all of them; FileBrowser, qui, Jellyfin, and qBittorrent (for Sonarr and Prowlarr) use the master user ($(master_user)) and password."
 }
 
 cmd_remove() {
@@ -354,21 +354,33 @@ cmd_wg() {
 
 cmd_update() {
   local check=0 to="" cont=0
-  # sbox update <docker-app>...: step 5 for these apps (cmd_update_docker_apps).
-  # sbox update <app> [options] for another app: that app's own update
-  # script, for apps that follow their creators' releases (rclone). It
-  # works on a local copy too, and its options (--check, ...) are its own.
-  if [[ $# -gt 0 && "$1" != -* ]]; then
-    local app=$1
+  # Dispatch `sbox update <app>...` regardless of flag order (e.g. --check sonarr).
+  local arg first_app=""
+  for arg in "$@"; do
+    case "${arg}" in
+      --to) break ;;
+      -*) ;;
+      *) first_app=${arg}; break ;;
+    esac
+  done
+  if [[ -n "${first_app}" ]]; then
+    local app=${first_app}
     sbox_app_known "${app}" || usage_error "unknown app: ${app}"
     if [[ "${app}" != docker && "$(sbox_app_field "${app}" type)" == docker ]]; then
       cmd_update_docker_apps "$@"
     fi
-    shift
+    local -a pass=()
+    for arg in "$@"; do
+      if [[ "${arg}" == "${app}" && -n "${first_app}" ]]; then
+        first_app=""
+        continue
+      fi
+      pass+=("${arg}")
+    done
     local script="${SBOX_ROOT}/scripts/update/${app}.sh"
     [[ -f "${script}" ]] || die "${app} has no update of its own: sudo sbox update updates it with the Debian packages."
     sbox_marker_installed "${app}" || die "${app} is not installed."
-    exec bash "${script}" "$@"
+    exec bash "${script}" "${pass[@]+"${pass[@]}"}"
   fi
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -514,17 +526,26 @@ cmd_rollback() {
   done
   sbox_require_root "sbox rollback"
   sbox_assert_supported_os
-  if [[ ! -d /opt/sbox-pack.prev/scripts ]]; then
-    die "no previous copy at /opt/sbox-pack.prev. Nothing was changed."
+  local root prev tmp
+  root=$(sbox_root)
+  prev="${root}.prev"
+  if [[ ! -d "${prev}/scripts" ]]; then
+    die "no previous copy at ${prev}. Nothing was changed."
   fi
   if sbox_dry_run; then
-    log "Would swap /opt/sbox-pack with /opt/sbox-pack.prev."
+    log "Would swap ${root} with ${prev}."
     return 0
   fi
-  mv /opt/sbox-pack /opt/sbox-pack.rollback-tmp
-  mv /opt/sbox-pack.prev /opt/sbox-pack
-  mv /opt/sbox-pack.rollback-tmp /opt/sbox-pack.prev
-  ln -sfn /opt/sbox-pack/scripts/sbox /usr/local/sbin/sbox
+  sbox_update_lock
+  tmp="${root}.rollback-tmp"
+  rm -rf -- "${tmp}"
+  mv -- "${root}" "${tmp}"
+  if ! mv -- "${prev}" "${root}"; then
+    mv -- "${tmp}" "${root}" || true
+    die "could not move ${prev} into place; kept ${root} unchanged."
+  fi
+  mv -- "${tmp}" "${prev}"
+  ln -sfn "${root}/scripts/sbox" /usr/local/sbin/sbox
   log "Rolled back to $(sbox_installed_tag). Package and container upgrades were not undone. Another rollback swaps these two copies again."
 }
 
@@ -533,7 +554,7 @@ usage_ftp() {
     adduser) usage_adduser ;;
     deluser)
       cat <<'EOF'
-Usage: sbox deluser <name> [--keep-home] [--yes]
+Usage: sbox deluser <name> [--keep-home] [--yes] [--dry-run]
 
 Delete an FTP-only account: lock it, end its FTP sessions, take the master
 user out of its group, delete the account and its group. The home is
@@ -552,7 +573,7 @@ The master user (like Swizzin's box chpasswd): the new password everywhere
 sbox-pack set the master password:
   - the Linux login (SSH, sudo, FTP) and the web login (nginx, ruTorrent)
   - the logins of FileBrowser, qui, Jellyfin (until its first-start wizard
-    is done) and qBittorrent (for qui and Sonarr)
+    is done) and qBittorrent (for Sonarr and Prowlarr)
   - Sonarr's and Prowlarr's download clients that log in to qBittorrent or
     rTorrent as the master user
 What is left to change by hand is listed at the end. The current password
@@ -571,7 +592,7 @@ EOF
       ;;
     fixperms)
       cat <<'EOF'
-Usage: sbox fixperms <name>
+Usage: sbox fixperms <name> [--dry-run]
 
 Give everything in an FTP-only account's home back to that account:
 owner <name>:<name>, directories 2770, files 660. Use it after moving or
@@ -702,10 +723,14 @@ cmd_tui() {
     done
   fi
   if ((${#to_install[@]} > 0)); then
+    sbox_notes_begin "sbox install ${to_install[*]}"
+    hold_password_for_logins "${to_install[@]}"
     sbox_install_apps "${to_install[@]}"
-    sbox_finish
   else
     log "No new apps to install."
+  fi
+  if ((${#to_remove[@]} > 0 || ${#to_install[@]} > 0)); then
+    sbox_finish
   fi
 }
 
@@ -770,15 +795,10 @@ main() {
   esac
 }
 
-# Runtime (maintainer's wish 2026-12-02): every command that does work ends
-# with "sbox <command>: done in 1 min 05 s." (or "stopped after ..."), to see
-# at a glance when a step takes longer than usual. The command runs as a
-# child process of this one, so its exec hand-overs (sbox update <app>,
-# sbox wg, the self-update) and its own EXIT traps stay as they are, and the
-# line comes after everything it printed. SBOX_TIMED keeps nested sbox calls
-# untimed. Not for help, list and users (instant). Ctrl+C stops the child;
-# the ':' handler only lets this process print the line first (a handled
-# signal is reset to the default in the child, unlike an ignored one).
+# Print elapsed runtime at the end of every work command ("sbox <cmd>: done
+# in 1 min 05 s." or "stopped after ...") so slow steps stand out. Runs the
+# command as a child process so exec hand-overs and EXIT traps keep working.
+# SBOX_TIMED prevents nested sbox calls from printing duplicate timings.
 sbox_timed() {
   [[ -z "${SBOX_TIMED:-}" ]] || return 1
   case "${1:-}" in

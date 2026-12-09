@@ -1,8 +1,6 @@
-# Sonarr (linuxserver.io). Image: latest (maintainer's decision, 2026-11-30): `sudo sbox update`
-# saves ~/docker first; pin a version in docker-compose.override.yml.
-# The master's home is
-# mounted at the same path, so paths from SABnzbd and the native rTorrent
-# are valid inside the container and imports into ~/tv can be hardlinks.
+# Sonarr (linuxserver.io). The master's home is mounted at the identical path
+# so download paths from SABnzbd, qBittorrent, and rTorrent resolve inside the
+# container and imports into ~/tv can hardlink.
 services:
   sonarr:
     image: lscr.io/linuxserver/sonarr:latest

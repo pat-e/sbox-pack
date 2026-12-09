@@ -383,7 +383,11 @@ def wireguard(state_dir: Path, iface: str = "wg1000") -> dict[str, Any] | None:
         return None
     names: dict[str, tuple[str, str]] = {}
     for peer in sorted((state_dir / "peers").glob("*.peer")):
-        kv = dict(line.split("=", 1) for line in peer.read_text().splitlines() if "=" in line and not line.startswith("#"))
+        try:
+            text = peer.read_text()
+        except OSError:
+            continue
+        kv = dict(line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#"))
         if "PUBLIC_KEY" in kv:
             names[kv["PUBLIC_KEY"]] = (peer.stem, kv.get("ADDRESS", "?"))
     res = run(["wg", "show", iface, "dump"], timeout=10)
@@ -545,6 +549,6 @@ def main(env: Mapping[str, str]) -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main(os.environ))
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"sbox-health: {exc}", file=sys.stderr)
         sys.exit(1)

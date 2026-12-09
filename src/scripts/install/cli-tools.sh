@@ -58,8 +58,7 @@ else
   warn "eza and PowerShell come from amd64-only repositories; skipped on $(dpkg --print-architecture)."
 fi
 
-# ll (maintainer's wish, 2026-11-30) and fastfetch at SSH login (2026-12-02)
-# in the master's ~/.bashrc.
+# Add ll alias and SSH-login fastfetch block to the master user's ~/.bashrc.
 sbox_bashrc_block cli-tools "${SBOX_ROOT}/cli-tools/bashrc"
 sbox_note "cli-tools app done: glances, btop, htop, fastfetch$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
 sbox_note "New shells have the alias ll (eza -laah --group-directories-first); an SSH login shows fastfetch."

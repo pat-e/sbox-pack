@@ -233,7 +233,7 @@ function iec(n) {
 // line tops out near 112 MiB/s.
 function rate(bps) { return bps == null || isNaN(bps) ? "?" : iec(bps) + "/s"; }
 function dur(s) {
-  if (s == null) return "?";
+  if (s == null || !Number.isFinite(s) || s < 0) return "?";
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${Math.floor(s)}s`;
 }
@@ -379,10 +379,12 @@ function busyLabel(action) { return el("span", { class: "muted", text: (BUSY_WOR
 function refreshSoon() { for (const ms of [2000, 5000, 10000, 20000, 40000]) setTimeout(overview, ms); }
 async function act(unit, action, btn) {
   if ((action === "stop" || action === "disable") && !confirm(`${action} ${unit}?`)) return;
-  btn.disabled = true;
+  const row = btn.closest("tr");
+  const all = row ? [...row.querySelectorAll("button")] : [btn];
+  for (const b of all) b.disabled = true;
   try { await post("api/action", { unit, action }); toast(`${action} ${unit}: done`); await overview(); refreshSoon(); }
   catch (e) { toast(`${action} ${unit}: ${e.message}`); }
-  finally { btn.disabled = false; }
+  finally { for (const b of all) b.disabled = false; }
 }
 // One short row per service, as in Swizzin's "Service Info": a status dot,
 // the buttons that make sense now (running: restart, stop; else start), and
@@ -401,11 +403,15 @@ function renderServices(o) {
     const button = (a, label) => { const b = el("button", { text: label || a }); b.addEventListener("click", () => act(s.unit, a, b)); return b; };
     const busy = ((o.busy || {}).units || {})[s.unit];
     const btns = busy ? [busyLabel(busy)]
-      : running ? [can("reload") && !can("stop") ? button("reload") : null, can("restart") ? button("restart") : null, can("stop") ? button("stop") : null]
+      : running ? [can("reload") ? button("reload") : null, can("restart") ? button("restart") : null, can("stop") ? button("stop") : null]
       : [can("start") ? button("start") : can("restart") ? button("restart") : null];
     const boot = enabled ? (can("disable") ? button("disable", "enabled") : el("span", { class: "muted", text: "enabled" }))
       : (can("enable") ? button("enable", "disabled") : el("span", { class: "muted", text: s.UnitFileState || "?" }));
-    if (boot.tagName === "BUTTON") { boot.className = "boot " + (enabled ? "on" : "off"); boot.title = enabled ? "starts at boot; click to disable" : "does not start at boot; click to enable"; }
+    if (boot.tagName === "BUTTON") {
+      boot.className = "boot " + (enabled ? "on" : "off");
+      boot.title = enabled ? "starts at boot; click to disable" : "does not start at boot; click to enable";
+      if (busy) boot.disabled = true;
+    }
     rows.push(el("tr", {}, el("td", { title: s.unit }, stateDot(state, state + (s.SubState ? " / " + s.SubState : "")), s.label),
       el("td", { class: "acts" }, btns), el("td", { class: "num" }, boot)));
   }
@@ -431,7 +437,7 @@ function alertRow(a) {
 }
 function renderAlerts(o) {
   const openList = o.alerts.filter((a) => !a.acked), open = openList.length;
-  // Overview: only open alerts, and only while there are any. Security: all.
+  // Overview: only open alerts, and only while there are any. Health: all.
   fill($("openalerts"), openList.map(alertRow));
   setEmpty("openalerts", open === 0);
   $("alertcount").textContent = open; $("alertcount").hidden = open === 0;

@@ -456,9 +456,8 @@ sbox_installed_tag() {
 
 # ---------------------------------------------------------------------------
 # Files. sbox-pack installs whole files and keeps no .bak copies next to
-# them (maintainer's decision, 2026-11-30). Where a file replaces one of
-# Debian's, Debian's original settings are in it as comment lines right above
-# sbox-pack's ("#setting=value"): moving the # switches back.
+# them. Where a file replaces one of Debian's, Debian's original settings
+# stay in it as comment lines right above sbox-pack's ("#setting=value").
 #
 # Hand edits are not lost silently: /var/lib/sbox-pack/files.sha256 records
 # the checksum of every file sbox-pack installed. Before it replaces such a
@@ -535,17 +534,32 @@ sbox_keep_edits() {
     return 0
   fi
   # The backup tree belongs to the master user and only they can read it:
-  # a config file may hold something private.
+  # a config file may hold something private. Write as the master user so a
+  # symlink inside ~/backup cannot trick root into overwriting or chowning
+  # arbitrary paths.
   [[ ! -L "${d}" ]] || die "refusing ${d}: it is a symlink"
-  local sub="${d}/${day}" part parts=()
-  install -d -m 0700 -o "${user}" -g "${group}" "${d}" "${sub}"
-  IFS=/ read -ra parts <<<"$(dirname -- "${f#/}")"
-  for part in "${parts[@]}"; do
-    [[ -n "${part}" && "${part}" != . ]] || continue
-    sub="${sub}/${part}"
-    install -d -m 0700 -o "${user}" -g "${group}" "${sub}"
-  done
-  install -m 0600 -o "${user}" -g "${group}" "${f}" "${dest}"
+  if [[ "${user}" == root ]]; then
+    local sub="${d}/${day}" part parts=()
+    install -d -m 0700 -o root -g root "${d}" "${sub}"
+    IFS=/ read -ra parts <<<"$(dirname -- "${f#/}")"
+    for part in "${parts[@]}"; do
+      [[ -n "${part}" && "${part}" != . ]] || continue
+      sub="${sub}/${part}"
+      [[ ! -L "${sub}" ]] || die "refusing ${sub}: it is a symlink"
+      install -d -m 0700 -o root -g root "${sub}"
+    done
+    [[ ! -L "${dest}" ]] || die "refusing ${dest}: it is a symlink"
+    install -m 0600 -o root -g root "${f}" "${dest}"
+  else
+    # shellcheck disable=SC2016 # $1/$2 are expanded by the inner sh as the master user
+    runuser -u "${user}" -- sh -c '
+      set -eu
+      umask 077
+      mkdir -p -- "$1" "$(dirname -- "$2")"
+      chmod 0700 -- "$1"
+      cat >"$2"
+    ' sh "${d}" "${dest}" <"${f}"
+  fi
   warn "You had changed ${f}. sbox-pack replaces it with its version; yours is saved as ${dest}. Compare: diff -u ${dest} ${f}"
 }
 
@@ -1327,12 +1341,11 @@ _sbox_git_fail() {
   die "Nothing was changed. Check that the repository is reachable and carries the release tags."
 }
 
-# A release's files from the local git copy. Maintainer's wish: git, so any
-# git server works and a later fetch only brings what changed. Tag $1 is
-# fetched into /var/cache/sbox-pack/git (shallow; a dumb HTTP server, which
-# cannot do shallow fetches, gets a full fetch of the tag) and exported to
-# /var/cache/sbox-pack/releases/<tag>. The export is used only when all of
-# this holds (the same rules as install.sh's export_checked_tree):
+# Release files come from a local git copy so any git server works and
+# updates transfer only changes. Tag $1 is fetched into /var/cache/sbox-pack/git
+# (shallow, or full on a dumb HTTP server) and exported to
+# /var/cache/sbox-pack/releases/<tag>. The export is accepted only when all
+# checks pass (matching install.sh's export_checked_tree):
 #   - the tag was fetched as refs/tags/<tag>, without links or submodules;
 #   - its install.sh is pinned to the tag, and the hash of its SHA256SUMS
 #     equals that pin;
@@ -1422,7 +1435,7 @@ sbox_release_cache_prune() {
   [[ -d "${SBOX_RELEASE_CACHE}" ]] || return 0
   keep_a=$(sbox_installed_tag)
   keep_b=$(head -n 1 "$(sbox_root).prev/VERSION" 2>/dev/null | tr -d '[:space:]' || true)
-  for d in "${SBOX_RELEASE_CACHE}"/v* "${SBOX_RELEASE_CACHE}"/.v*.failed; do
+  for d in "${SBOX_RELEASE_CACHE}"/v* "${SBOX_RELEASE_CACHE}"/.new.*; do
     [[ -e "${d}" ]] || continue
     case "$(basename "${d}")" in
       "${keep_a}" | "${keep_b}") ;;
@@ -1469,7 +1482,10 @@ sbox_fetch() {
     rm -f "${tmp}"
     exit 1
   }
-  sbox_verify_sha256 "${rel}" "${tmp}" "${root}/SHA256SUMS"
+  if ! sbox_verify_sha256 "${rel}" "${tmp}" "${root}/SHA256SUMS"; then
+    rm -f -- "${tmp}"
+    exit 1
+  fi
   if sbox_dry_run; then
     rm -f "${tmp}"
     log "Would install ${rel}."
@@ -1495,7 +1511,7 @@ sbox_verify_sha256() {
   [[ -n "${expected}" ]] || die "SHA256SUMS has no entry for ${rel}"
   [[ "${expected}" =~ ^[0-9a-fA-F]{64}$ ]] || die "SHA256SUMS entry for ${rel} is not a sha256 hex digest"
   actual=$(sha256sum "${file}" | awk '{ print $1 }')
-  if [[ "${actual}" != "${expected}" ]]; then
+  if [[ "${actual,,}" != "${expected,,}" ]]; then
     die "checksum mismatch for ${rel}"
   fi
 }
@@ -1745,13 +1761,10 @@ sbox_docker_wait_dns_install() {
   fi
 }
 
-# The hostname every container gets (SBOX_HOSTNAME in ~/docker/.env,
-# maintainer's decision 2026-11-30): the server's SHORT name, the first label
-# of the name the install recorded (sbox-test of sbox-test.example.com),
-# else hostname -s (maintainer's wish 2026-12-02: Syncthing's device name
-# shows it). The short name also keeps the server's full name pointing at the
-# server inside a container: a container resolves its own hostname to
-# itself. (/etc/sbox-pack/sbox.conf's SBOX_HOSTNAME stays the full web name.)
+# Container hostname (SBOX_HOSTNAME in ~/docker/.env): uses the server's
+# short name (first label of SBOX_HOSTNAME, else hostname -s) so Syncthing
+# displays a clean device name and the full FQDN still resolves to the host
+# rather than the container itself. (/etc/sbox-pack/sbox.conf keeps the FQDN.)
 sbox_container_hostname() {
   local name
   name=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null || true)
@@ -1894,6 +1907,15 @@ sbox_master_dir() {
   sbox_run install -d -m "${mode}" -o "${user}" -g "${group}" "${dir}"
 }
 
+# Read-only docker compose query (runs even under --dry-run, without logging).
+sbox_compose_query() {
+  local user dir
+  user=$(master_user)
+  dir=$(sbox_docker_dir)
+  [[ -d "${dir}" ]] || return 1
+  (cd "${dir}" && runuser -u "${user}" -- docker compose "$@")
+}
+
 # docker compose in ~/docker, as the master user. Running it from that
 # directory (not with -f) makes Compose read .env and, when the admin has
 # written one, docker-compose.override.yml.
@@ -1993,24 +2015,16 @@ sbox_bashrc_block() {
 }
 
 # ---------------------------------------------------------------------------
-# App logins (maintainer's decisions, 2026-11-30): one login for everything,
-# nginx's web login (the browser keeps it for the whole site), wherever an
-# app can trust it ("single sign-on"):
-#   Sonarr, Prowlarr   "External" authentication (their API still needs the
-#                      API key)
+# App logins: single sign-on behind nginx wherever an app can trust the proxy:
+#   Sonarr, Prowlarr   "External" authentication (APIs still require API keys)
 #   Syncthing          no GUI login of its own
-#   qBittorrent        login bypass only for the Docker gateway, where nginx's
-#                      requests arrive (other containers, like qui and Sonarr,
-#                      still log in: the master user and password)
-# Apps that cannot trust a proxy keep a login of their own with the master
-# user and password: qui, Jellyfin (and qBittorrent for the other apps), and
-# FileBrowser: it stays outside the web login so its share links work for
-# anyone (maintainer, 2026-11-30, after trying it behind the web login).
-# Only hashes are written; the password travels on stdin, never as an
-# argument. The per-app work is in scripts/lib/applogin.py, run as the master
-# user. Install scripts call sbox_app_login <app> fresh after the first
-# start; `sudo sbox logins` re-applies it; migration 0005 brings servers
-# from before to single sign-on (sbox_app_sso needs no password).
+#   qBittorrent        login bypass only for the Docker gateway (nginx); other
+#                      containers (Sonarr, Prowlarr) still use the master login
+# Apps that require their own auth use the master user and password: qui,
+# Jellyfin, qBittorrent (for internal clients), and FileBrowser Quantum (admin
+# behind nginx basic auth + its own login; public share links under
+# /filebrowser/public/). Only password hashes are stored; passwords travel on
+# stdin. Per-app helpers live in scripts/lib/applogin.py (run as master user).
 # ---------------------------------------------------------------------------
 
 SBOX_LOGIN_APPS="filebrowser jellyfin prowlarr qbittorrent qui sonarr syncthing"
@@ -2081,11 +2095,6 @@ _sbox_wait_url() {
   return 1
 }
 
-_sbox_bcrypt() {
-  local -n _pwb=$1
-  printf '%s\n' "${_pwb}" | htpasswd -niB -C 10 "$(master_user)" | cut -d: -f2- | head -n 1
-}
-
 # qBittorrent's default save path: ~/torrents/qbittorrent as a full path
 # (the folder is mounted at the same path; qBittorrent does not expand "~").
 # Only replaces the image's defaults or a "~" path, never the user's choice.
@@ -2138,10 +2147,9 @@ sbox_syncthing_setup() {
 }
 
 # Syncthing's initial settings (sbox_syncthing_setup first), once per marker:
-# ~/docker/syncthing/adjusted.txt says they were set. While it exists nothing
-# sets them again, so the user's own changes stay; deleting it resets them on
-# the next `sudo sbox update` (or `sudo sbox update syncthing`), maintainer's
-# design 2026-12-01. Run by install/syncthing.sh and update/syncthing.sh.
+# ~/docker/syncthing/adjusted.txt marks initial settings as applied so user
+# changes are preserved; delete it and run `sudo sbox update syncthing` to
+# reset them. Run by install/syncthing.sh and update/syncthing.sh.
 sbox_syncthing_initial() {
   local marker home
   marker="$(sbox_docker_dir)/syncthing/adjusted.txt"
@@ -2282,16 +2290,10 @@ sbox_docker_ipv6_decide() {
   fi
 }
 
-# With IPv6 on and an uplink that takes its route from router advertisements
-# (accept_ra=1), keep accepting them once Docker turns on forwarding
-# (docker/90-sbox-ipv6-ra.conf explains). accept_ra 0 (static, or a network
-# manager that handles them itself) and 2 need nothing. An installed file is
-# kept up to date (the uplink may have been renamed).
-# TCP congestion control BBR (base app, migration 0016; maintainer's decision
-# 2026-12-03): sysctl/60-sbox-tcp-bbr.conf says why. The file is installed
-# always; the running value is set through systemd-sysctl with that one key,
-# so a later file of the user's (99-*.conf, /etc/sysctl.conf) still wins.
-# Without systemd (a container) sysctl -w is tried, which may be read-only.
+# TCP congestion control BBR (base app, migration 0016; see
+# sysctl/60-sbox-tcp-bbr.conf). Applied via systemd-sysctl for that one key so
+# a later user file (99-*.conf, /etc/sysctl.conf) still wins. Without systemd
+# (e.g. a container), falls back to sysctl -w.
 SBOX_BBR_CONF=/etc/sysctl.d/60-sbox-tcp-bbr.conf
 
 sbox_tcp_bbr() {
@@ -2317,12 +2319,10 @@ sbox_tcp_bbr() {
   fi
 }
 
-# Socket buffers and fq (base app; maintainer's wish 2026-12-06):
-# sysctl/61-sbox-net-buffers.conf says why, for 1 and 10 Gbit/s alike. The
-# file is installed always; `sysctl --system` applies every sysctl file in
-# order, so a later file of the user's still wins. Only on a host with
-# systemd: net.core.* is not per network namespace, so a container (the
-# tests run privileged) would change its host's values.
+# Socket buffers and fq (base app, migration 0026; see
+# sysctl/61-sbox-net-buffers.conf). Applied via `sysctl --system` on systemd
+# hosts so later user files still win; skipped in containers since net.core.*
+# is global.
 SBOX_NETBUF_CONF=/etc/sysctl.d/61-sbox-net-buffers.conf
 
 sbox_net_buffers() {
@@ -2497,7 +2497,7 @@ sbox_docker_networks_apply() {
 # "<service> <network> [<network>...]" per enabled service, the Docker names
 # of its networks (sbox_<name>) sorted, from the rendered compose file.
 _sbox_compose_service_networks() {
-  { sbox_compose config --format json 2>/dev/null || true; } | python3 -I -c '
+  { sbox_compose_query config --format json 2>/dev/null || true; } | python3 -I -c '
 import json, sys
 raw = sys.stdin.read()
 cfg = json.loads(raw) if raw.strip() else {}
@@ -2535,7 +2535,7 @@ sbox_docker_networks_prune() {
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
 # (migration 0005 runs it). No-op for apps without single sign-on.
 sbox_app_sso() {
-  local app=$1 dir user label gw
+  local app=$1 dir label gw
   case " ${SBOX_SSO_APPS} " in *" ${app} "*) ;; *) return 0 ;; esac
   label=$(sbox_app_field "${app}" label)
   if sbox_dry_run; then
@@ -2543,7 +2543,6 @@ sbox_app_sso() {
     return 0
   fi
   dir=$(sbox_docker_dir)
-  user=$(master_user)
   case "${app}" in
     sonarr | prowlarr)
       local port=8989 ver=v3
@@ -2649,10 +2648,16 @@ sbox_filebrowser_seed() {
   dir=$(sbox_docker_dir)
   sbox_master_dir "${dir}/filebrowser"
   sbox_master_dir "${dir}/filebrowser/data"
+  if sbox_dry_run; then
+    [[ -f "${dir}/filebrowser/data/config.yaml" ]] || log "Would seed ${dir}/filebrowser/data/config.yaml."
+    return 0
+  fi
   work=$(mktemp -d)
-  SBOX_FILE_TRACK=0 sbox_render_template "$(sbox_root)/docker/seed/filebrowser/config.yaml" "${work}/config.yaml" 0644 \
-    "MASTER=$(master_user)"
-  sbox_master_seed "${work}/config.yaml" "${dir}/filebrowser/data/config.yaml"
+  if ! SBOX_FILE_TRACK=0 sbox_render_template "$(sbox_root)/docker/seed/filebrowser/config.yaml" "${work}/config.yaml" 0644 \
+    "MASTER=$(master_user)" || ! sbox_master_seed "${work}/config.yaml" "${dir}/filebrowser/data/config.yaml"; then
+    rm -rf -- "${work}"
+    return 1
+  fi
   rm -rf -- "${work}"
 }
 
@@ -2674,7 +2679,7 @@ _sbox_filebrowser_user_set() {
 # sign-on where it can (sbox_app_sso), else the master user and password.
 # fresh: right after the first start.
 sbox_app_login() {
-  local app=$1 mode=${2:-update} pw="" user dir label
+  local app=$1 pw="" user dir label
   sbox_app_has_login "${app}" || return 0
   label=$(sbox_app_field "${app}" label)
   if ! sbox_app_needs_password "${app}"; then
@@ -2736,10 +2741,10 @@ sbox_app_login() {
       sbox_compose stop qui
       out=$(printf '%s\n%s\n' "${pw}" "${pw}" | sbox_compose run --rm --no-deps -T qui create-user --config-dir /config --username "${user}" 2>&1) || status=$?
       if [[ "${out}" == *"already exists"* ]]; then
+        status=0
         out=$(printf '%s\n%s\n' "${pw}" "${pw}" | sbox_compose run --rm --no-deps -T qui change-password --config-dir /config --username "${user}" 2>&1) || status=$?
         if [[ "${out}" == *"not found"* ]]; then
           warn "qui already has an account with another name (it allows only one). Its login was not changed; change it in qui."
-          status=0
           sbox_compose start qui
           pw=""
           return 0
@@ -2801,12 +2806,9 @@ sbox_arr_clients_password() {
   esac
 }
 
-# sudo sbox passwd <master> (maintainer's wish 2026-12-03, like Swizzin's
-# box chpasswd): a new master password everywhere sbox-pack set it, e.g.
-# after it leaked. In order: the Linux login (chpasswd: SSH, sudo, FTP via
-# PAM), the web login (htpasswd, which nginx reads on every request: no
-# reload) and ruTorrent's copies of it, then the apps with the master login
-# (sbox_app_login, the same as sbox logins) and Sonarr's/Prowlarr's
+# sudo sbox passwd <master>: rotate the master password everywhere sbox-pack
+# set it (Linux login via chpasswd, nginx/ruTorrent htpasswd, app logins via
+# sbox_app_login, and Sonarr/Prowlarr download clients).
 # download clients. An app that fails does not stop the others; the run
 # then ends with an error. The current password again skips the two logins
 # and re-applies it to the apps. The password travels on stdin only.
@@ -3185,12 +3187,10 @@ sbox_update_run() {
   exec bash "${root}/scripts/sbox" update --continue
 }
 
-# Docker app updates, one app at a time (maintainer's wish, 2026-11-30: no
-# big backup, nothing stopped without a reason). All images follow :latest.
-#   0. The image check (sbox_docker_image_states): only images whose digest
-#      on the image server differs from the local one are pulled
-#      (maintainer's wish, 2026-12-04: a pull of 11 unchanged images took
-#      75 s each on a server whose disk was busy).
+# Docker app updates, one app at a time (only changed apps are backed up and
+# restarted).
+#   0. Digest check (sbox_docker_image_states): compares remote vs local digest
+#      before pulling, avoiding slow no-op pulls on busy disks.
 #   1. docker compose pull: new images are downloaded; containers keep running.
 #   2. For each enabled app, the image its container runs is compared with
 #      the image the compose file names now (pulled, or changed by a pin in
@@ -3207,9 +3207,11 @@ sbox_update_run() {
 
 # The enabled apps and the image each should run: "app image" per line.
 _sbox_compose_images() {
-  sbox_compose config --format json 2>/dev/null |
-    python3 -c 'import json, sys
-for name, svc in sorted(json.load(sys.stdin).get("services", {}).items()):
+  { sbox_compose_query config --format json 2>/dev/null || true; } |
+    python3 -I -c 'import json, sys
+raw = sys.stdin.read()
+cfg = json.loads(raw) if raw.strip() else {}
+for name, svc in sorted((cfg.get("services") or {}).items()):
     if svc.get("image"):
         print(name, svc["image"])'
 }
@@ -3236,7 +3238,7 @@ sbox_docker_image_state() {
   home=$(sbox_master_home)
   remote=$(cd / && timeout 60 runuser -u "${user}" -- env HOME="${home}" \
     docker buildx imagetools inspect --format '{{json .Manifest}}' "${image}" 2>/dev/null |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])' 2>/dev/null) || remote=""
+    python3 -I -c 'import json, sys; print(json.load(sys.stdin)["digest"])' 2>/dev/null) || remote=""
   if [[ ! "${remote}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     printf 'unknown\n'
   elif [[ " ${digests} " == *"@${remote} "* ]]; then
@@ -3304,32 +3306,42 @@ sbox_docker_check_report() {
 # Save ~/docker/<app> as ~/backup/docker/<app>-before-update.7z (the app is
 # stopped by the caller).
 sbox_docker_app_backup() {
-  local app=$1 user group home dest tmp
+  local app=$1 user home dest tmp
   user=$(master_user)
-  group=$(id -gn "${user}")
   home=$(sbox_master_home)
   [[ -d "$(sbox_docker_dir)/${app}" ]] || return 0
   dest="${home}/backup/docker/${app}-before-update.7z"
   tmp="${home}/backup/docker/.${app}-before-update.7z.new"
   command -v 7z >/dev/null 2>&1 || pkg_install 7zip >&2 || return 1
-  install -d -m 0700 -o "${user}" -g "${group}" "${home}/backup" "${home}/backup/docker"
-  rm -f -- "${tmp}"
+  # Run 7z as the master user so symlinks inside ~/docker or ~/backup cannot
+  # make root read or overwrite files outside the master user's privileges.
   # Jellyfin's cache and transcodes are rebuilt by Jellyfin; logs are not needed.
-  if ! (cd "${home}" && 7z a -t7z -mx=5 -bd -bso0 -bsp0 \
-    -x'!docker/jellyfin/cache' -x'!docker/jellyfin/transcodes' -xr'!logs' -xr'!*.log' \
-    "${tmp}" "docker/${app}"); then
-    rm -f -- "${tmp}"
+  # shellcheck disable=SC2016 # $1..$4 are expanded by the inner sh as the master user
+  if ! runuser -u "${user}" -- sh -c '
+    set -eu
+    umask 077
+    home=$1; app=$2; tmp=$3; dest=$4
+    mkdir -p -- "$home/backup/docker"
+    chmod 0700 -- "$home/backup" "$home/backup/docker"
+    rm -f -- "$tmp"
+    cd "$home"
+    if ! 7z a -t7z -mx=5 -bd -bso0 -bsp0 \
+      -x"!docker/jellyfin/cache" -x"!docker/jellyfin/transcodes" -xr"!logs" -xr"!*.log" \
+      "$tmp" "docker/$app"; then
+      rm -f -- "$tmp"
+      exit 1
+    fi
+    chmod 0600 -- "$tmp"
+    mv -f -- "$tmp" "$dest"
+  ' sh "${home}" "${app}" "${tmp}" "${dest}"; then
     return 1
   fi
-  chown "${user}:${group}" "${tmp}"
-  chmod 0600 "${tmp}"
-  mv -f -- "${tmp}" "${dest}"
   log "Saved ~/docker/${app} as ${dest} ($(du -h "${dest}" | cut -f1))."
 }
 
 # Steps 2-4 above, after the pull. Prints nothing on stdout.
 sbox_docker_update_apps() {
-  local app image cur new
+  local app image cur new was_running
   local -a same_apps=() new_apps=() held_apps=()
   while read -r app image; do
     [[ -n "${app}" ]] || continue
@@ -3352,12 +3364,16 @@ sbox_docker_update_apps() {
     log "${app}: new image (${image})."
     if sbox_dry_run; then
       log "Would stop ${app}, save ~/docker/${app} and start it on the new image."
+      new_apps+=("${app}")
       continue
     fi
+    was_running=$(docker inspect -f '{{.State.Running}}' "${app}" 2>/dev/null) || was_running=false
     sbox_compose stop "${app}"
     if [[ "${SBOX_UPDATE_NO_BACKUP:-0}" != 1 ]] && ! sbox_docker_app_backup "${app}"; then
-      warn "Saving ~/docker/${app} failed, so ${app} stays on its old image (it runs as before). Free some space, then: sudo sbox update"
-      sbox_compose start "${app}"
+      warn "Saving ~/docker/${app} failed, so ${app} stays on its old image. Free some space, then: sudo sbox update"
+      if [[ "${was_running}" == true ]]; then
+        sbox_compose start "${app}"
+      fi
       held_apps+=("${app}")
       continue
     fi
@@ -3369,7 +3385,13 @@ sbox_docker_update_apps() {
     sbox_compose up -d "${same_apps[@]}"
   fi
   if ((${#new_apps[@]})); then
-    sbox_note "Updated Docker apps: ${new_apps[*]}. Their settings from before are in ~/backup/docker/<app>-before-update.7z."
+    if sbox_dry_run; then
+      log "Would update Docker apps: ${new_apps[*]}."
+    elif [[ "${SBOX_UPDATE_NO_BACKUP:-0}" == 1 ]]; then
+      sbox_note "Updated Docker apps: ${new_apps[*]} (--no-backup: skipped config backups)."
+    else
+      sbox_note "Updated Docker apps: ${new_apps[*]}. Their settings from before are in ~/backup/docker/<app>-before-update.7z."
+    fi
   else
     log "No Docker app has a new image."
   fi
@@ -3451,21 +3473,30 @@ sbox_render_template() {
   local src=$1 dest=$2 mode=$3
   shift 3
   [[ -f "${src}" ]] || die "template not found: ${src}"
-  local content pair key value tmp
+  local content pair key value rep tmp
   content=$(<"${src}")
   for pair in "$@"; do
     key=${pair%%=*}
     value=${pair#*=}
     [[ "${key}" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "bad template key: ${key}"
     [[ "${value}" != *$'\n'* && "${value}" != *@* ]] || die "bad template value for ${key}"
-    content=${content//@${key}@/${value}}
+    rep=${value}
+    if shopt -q patsub_replacement 2>/dev/null; then
+      # Bash 5.2+ treats & and \ specially in ${var//pat/rep}; escape them.
+      rep=${rep//\\/\\\\}
+      rep=${rep//&/\\&}
+    fi
+    content=${content//@${key}@/${rep}}
   done
   if [[ "${content}" =~ @[A-Z][A-Z0-9_]*@ ]]; then
     die "${src}: placeholder ${BASH_REMATCH[0]} has no value"
   fi
   tmp=$(mktemp)
   printf '%s\n' "${content}" >"${tmp}"
-  sbox_install_file "${tmp}" "${dest}" "${mode}"
+  if ! sbox_install_file "${tmp}" "${dest}" "${mode}"; then
+    rm -f -- "${tmp}"
+    return 1
+  fi
   rm -f -- "${tmp}"
 }
 
@@ -3485,9 +3516,9 @@ SBOX_SSH_REVERT_UNIT=sbox-sshd-revert
 # What sbox_ssh_apply_pending did: none, unchanged, staged, kept, reverted.
 SBOX_SSH_RESULT=none
 
-# Ports other sbox-pack apps use by default (the brief's firewall table and
-# the 127.0.0.1 app ports); sshd must not take one of them.
-SBOX_RESERVED_PORTS="21 80 443 3000 5800 5801 8080 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 61963 65080"
+# Ports other sbox-pack apps use by default (docs/apps/ports.md and local
+# 127.0.0.1 app ports); sshd must not take one of them.
+SBOX_RESERVED_PORTS="21 80 443 5800 5801 8080 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 61963 65080"
 
 sbox_ssh_current_port() {
   local port
@@ -3611,6 +3642,7 @@ sbox_ssh_apply_pending() {
   fi
   log "Reloading sshd: port ${port}, only ${master} may log in, no root login. Your current session stays open."
   if ! systemctl reload ssh.service; then
+    systemctl stop "${SBOX_SSH_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
     systemctl start "${SBOX_SSH_REVERT_UNIT}.service" || true
     die "reloading ssh.service failed; the old settings were put back."
   fi
@@ -3626,14 +3658,13 @@ sbox_ssh_apply_pending() {
     sleep 1
   done
 
-  local keep=0
+  local keep=0 ip="" host=""
+  ip=$(sbox_primary_ipv4)
+  host=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null || hostname -f 2>/dev/null || hostname)
   if sbox_noninteractive; then
     log "sshd answers on port ${port}. SBOX_SSH_CONFIRM=yes: keeping the change without a dialog."
     keep=1
   else
-    local ip host
-    ip=$(sbox_primary_ipv4)
-    host=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null || hostname -f 2>/dev/null || hostname)
     if whiptail --title "sbox-pack: confirm SSH" --yes-button "Keep" --no-button "Undo" --yesno \
       "The new SSH settings are active: port ${port}, only ${master} may log in, root login is off.
 
@@ -3655,7 +3686,7 @@ Choose Keep only if that login worked. Undo, or no answer within ${SBOX_SSH_REVE
     systemctl stop "${SBOX_SSH_REVERT_UNIT}.timer"
     rm -f -- "${staged}" "${prev}"
     sbox_conf_set SBOX_SSH_PORT "${port}"
-    log "Kept the SSH settings. Log in with: ssh -p ${port} ${master}@${ip:-<host>}"
+    log "Kept the SSH settings. Log in with: ssh -p ${port} ${master}@${ip:-${host}}"
     SBOX_SSH_RESULT=kept
     sbox_file_record "${target}"
   else
@@ -3692,9 +3723,8 @@ sbox_finish() {
 }
 
 # ---------------------------------------------------------------------------
-# ~/step_by_step_guide.txt (maintainer's wish 2026-12-03): how to connect the
-# installed apps to each other, with the exact values (container names,
-# ports, URL bases, where each API key is). Rewritten whole by every
+# ~/step_by_step_guide.txt: exact connection instructions for the installed
+# apps (container names, ports, URL bases, commands to print API keys). Rewritten whole by every
 # sbox_finish (install, sbox install/remove, sbox update), so it always fits
 # the installed apps; ~/install_log.txt keeps the per-run notes. Like the
 # notes, it never contains a secret, only the command that prints one.
@@ -3951,7 +3981,7 @@ _sbox_github_api() {
 sbox_github_latest_tag() {
   local repo=$1 json tag
   json=$(_sbox_github_api "repos/${repo}/releases/latest") || die "could not ask GitHub for the latest release of ${repo}."
-  tag=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' <<<"${json}") ||
+  tag=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])' <<<"${json}") ||
     die "GitHub's answer for ${repo} has no tag_name."
   sbox_github_tag_ok "${tag}" || die "the latest release of ${repo} is '${tag}', which does not look like vX.Y.Z."
   printf '%s\n' "${tag}"
@@ -3962,7 +3992,7 @@ sbox_github_latest_tag() {
 sbox_github_fetch_asset() {
   local repo=$1 tag=$2 name=$3 dest=$4 json want got url
   json=$(_sbox_github_api "repos/${repo}/releases/tags/${tag}") || die "could not read the release ${tag} of ${repo}."
-  read -r want url < <(NAME="${name}" python3 -c '
+  read -r want url < <(NAME="${name}" python3 -I -c '
 import json, os, sys
 for a in json.load(sys.stdin).get("assets", []):
     if a.get("name") == os.environ["NAME"]:
@@ -4077,7 +4107,9 @@ EOF
 SBOX_CONTAINER_ACTIONS="start stop restart"
 sbox_dash_containers() {
   local app
-  sbox_marker_installed dashboard || return 0
+  if ! sbox_marker_installed dashboard && [[ "${SBOX_DASH_INSTALLING:-0}" != 1 ]]; then
+    return 0
+  fi
   while IFS= read -r app; do
     [[ "${app}" != docker && "$(sbox_app_field "${app}" type)" == docker ]] || continue
     printf '%s\n' "${app}"
@@ -4339,7 +4371,9 @@ SBOX_VSFTPD_CONF="${SBOX_VSFTPD_CONF:-/etc/vsftpd.conf}"
 # listen_ipv6 also takes IPv4, and vsftpd refuses to start on [::] without.
 sbox_vsftpd_render() {
   local host=$1 listen=YES listen6=NO
-  if [[ -s /proc/net/if_inet6 ]]; then
+  # /proc/net/if_inet6 is a virtual file (st_size is always 0), so read it
+  # rather than testing -s.
+  if [[ -r /proc/net/if_inet6 ]] && grep -q . /proc/net/if_inet6 2>/dev/null; then
     listen=NO
     listen6=YES
   fi

@@ -33,7 +33,7 @@ done
 sbox_require_root "removing the dashboard"
 sbox_run rm -f -- "${SBOX_DASH_SUDOERS}"
 sbox_systemctl disable --now sbox-dash.service sbox-docker-status.timer
-if [[ -f /etc/nginx/apps/panel.conf ]]; then
+if [[ -f /etc/nginx/apps/panel.conf || -f /etc/nginx/apps/panel-login.conf || -f /etc/nginx/apps/panel-logout.conf || -f /etc/nginx/apps/panel-redirect.conf || -f /etc/nginx/conf.d/sbox-panel.conf ]]; then
   # The map in conf.d goes last: panel.conf uses it until it is gone.
   sbox_run rm -f -- /etc/nginx/apps/panel.conf /etc/nginx/apps/panel-login.conf /etc/nginx/apps/panel-logout.conf \
     /etc/nginx/apps/panel-redirect.conf /etc/nginx/conf.d/sbox-panel.conf

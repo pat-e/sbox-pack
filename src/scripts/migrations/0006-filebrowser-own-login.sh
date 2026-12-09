@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# 0006-filebrowser-own-login.sh — FileBrowser leaves the web login again
-# (maintainer, 2026-11-30): behind it, its public share links asked for the
-# web login. Since FileBrowser Quantum (v0.1.31, migration 0025) the admin
+# 0006-filebrowser-own-login.sh — moves original FileBrowser outside basic
+# auth so public share links don't prompt for nginx auth. Since FileBrowser Quantum (v0.1.31, migration 0025) the admin
 # part is behind the web login again and only the share links are public,
 # so this now installs the current nginx files: rc.20's
 # filebrowser-share.conf goes first, the tree's files (with today's

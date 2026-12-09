@@ -1,28 +1,29 @@
-# sbox-pack documentation
+# Documentation
 
-Start with the [README](../README.md) for a short overview and the install command.
+Start with the root [README](../README.md) for the quick overview and install command.
 
-## Using sbox-pack
+## Guides
 
-| Document | What it explains |
+| Document | Covers |
 |---|---|
-| [guide.md](guide.md) | **The full guide.** Requirements, what the installer does and asks, the master user and single sign-on, every app, every `sbox` command, how updates and rollbacks work, the dashboard, your own config edits, security notes |
-| [../src/docker/README.md](../src/docker/README.md) | **The Docker apps.** The engine and what group `docker` means, the Compose project in `~/docker`, pinning one app to a version, each app's image, ports and first-run settings (Syncthing's initial settings and how to reset them, qBittorrent, rTorrent, …), restoring an app from its update backup |
-| [website.md](website.md) | **Your own web page.** A home page at `https://<host>/` from `/srv/www`, sub-folders (public or behind the web login), download folders with a file list (one or several in one file), why no PHP, uploading files, a second domain with its own certificate |
-| [apps/filebrowser.md](apps/filebrowser.md) | **FileBrowser.** Why FileBrowser Quantum, its two logins, share links (time-limited or permanent, direct links for MPV or a Chromecast), exactly which paths are public and why, what changed for servers that had the original FileBrowser |
-| [apps/wireguard.md](apps/wireguard.md) | **WireGuard.** The exit node, adding and removing peers, client files and QR codes, importing an existing server |
+| [guide.md](guide.md) | Requirements, installer flow, master user & SSO, `sbox` CLI, updates & rollbacks, dashboard, editing configs, security notes |
+| [../src/docker/README.md](../src/docker/README.md) | Docker Engine setup, `docker` group caveat, `~/docker` Compose project, pinning versions, per-app defaults, restoring update backups |
+| [website.md](website.md) | Serving static sites from `/srv/www`, private sub-folders, directory listings, permissions, adding a second domain |
+| [apps/filebrowser.md](apps/filebrowser.md) | FileBrowser Quantum auth split, public read-only share links, direct links for media players, migrating from original FileBrowser |
+| [apps/wireguard.md](apps/wireguard.md) | WireGuard exit node, peer management, client configs & QR codes, nftables forwarding, importing an existing setup |
 
 ## Reference
 
-| Document | What it explains |
+| Document | Covers |
 |---|---|
-| [apps/nginx.md](apps/nginx.md) | Every web location (`/sonarr/`, `/panel/`, …), and which few skip the web login, and why |
-| [apps/ports.md](apps/ports.md) | Every public port the firewall opens, and for which app |
-| [apps/network.md](apps/network.md) | The Docker networks: which apps can reach which, and why that replaces a second login |
-| [../src/speedtest/README.md](../src/speedtest/README.md) | How OpenSpeedTest is fetched, pinned and served |
+| [apps/nginx.md](apps/nginx.md) | App locations (`/sonarr/`, `/panel/`, …) and basic-auth exceptions |
+| [apps/ports.md](apps/ports.md) | Public ports opened by nftables or published by Docker |
+| [apps/network.md](apps/network.md) | Docker network isolation between container groups |
+| [../src/speedtest/README.md](../src/speedtest/README.md) | OpenSpeedTest commit pin, nginx locations, HTTP/2 upload handling |
 
-## Working on sbox-pack
+## Development
 
-| Document | What it explains |
+| Document | Covers |
 |---|---|
-| [development.md](development.md) | The repository layout (`src/` and why a release has it at the top), the checks, running the dashboard with fake data, cutting a release |
+| [development.md](development.md) | Repo layout (`src/` vs release tags), checks, local dashboard testing, mirroring/forking, cutting releases |
+| [../src/scripts/migrations/README.md](../src/scripts/migrations/README.md) | Writing and running config migrations between releases |

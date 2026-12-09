@@ -1,111 +1,91 @@
-# Development: how the repository is laid out, tested and released
+# Development, Mirrors, and Releases
 
-## Layout
+## Repository layout
 
 ```
 sbox-pack/
-├── README.md        short overview (start here)
+├── README.md        concise overview and install command
 ├── LICENSE          MIT
-├── install.sh       the installer; https://raw.githubusercontent.com/pat-e/sbox-pack/main/install.sh points here
-├── docs/            documentation (index: docs/README.md)
-└── src/             the program: everything a server gets in /opt/sbox-pack
-    ├── scripts/         the sbox command, install/remove/update scripts per app, migrations, the shared library, tests
-    ├── dashboard/       the dashboard (Python server, one HTML page, sample data)
-    ├── docker/          Compose fragments (one per app), daemon.json, .env.example
-    ├── nginx/           the site, snippets and one location file per app
-    ├── nftables/, fail2ban/, vsftpd/, ssh/, wireguard/, letsencrypt/, mdadm/, systemd/, ...
-    └── bootstrap/, cli-tools/, rclone/, speedtest/
+├── install.sh       stage-1 installer (main picks the newest release tag)
+├── docs/            user and reference documentation (index: docs/README.md)
+└── src/             runtime payload installed to /opt/sbox-pack
+    ├── scripts/         sbox CLI, per-app install/remove/update scripts, migrations, common.sh, tests
+    ├── dashboard/       Python dashboard server, UI, login form, sample data, unit tests
+    ├── docker/          Compose fragments (compose.d/), seeds, daemon.json, .env.example
+    ├── nginx/           site config, snippets, conf.d maps/zones, per-app locations
+    ├── nftables/, fail2ban/, vsftpd/, ssh/, wireguard/, letsencrypt/, mdadm/, systemd/, sysctl/, vnstat/
+    └── bootstrap/, cli-tools/, health/, rclone/, speedtest/
 ```
 
-### Why src/ is not in a release
+### Why `src/` is flattened in release tags
 
-On `main` the program lives in `src/`. A release tag has it **at the top** instead
-(`scripts/…`, `nginx/…`), next to `install.sh`: `src/scripts/release.sh` moves
-`src/*` up in the release commit. That is the layout every release has had, and
-what `install.sh`, `sbox update` (also the copy on servers installed with an
-older release) and `/opt/sbox-pack` read. So `src/<path>` in the repository is
-`/opt/sbox-pack/<path>` on a server, and the repository's layout can change
-without breaking any installed server.
+On `main`, the runtime files live under `src/` to keep the repository root clean. When cutting a release tag, `src/scripts/release.sh` moves `src/*` to the top level of the detached release commit so `/opt/sbox-pack/<path>` matches the release tree directly (and keeps `sbox update` compatible with older releases). `install.sh --local` copies a working checkout the same way.
 
-`install.sh --local` (a test install from a checkout) copies the same way:
-`src/<path>` becomes `/opt/sbox-pack/<path>`.
-
-## Checks
+## Running checks
 
 ```bash
-src/scripts/check.sh                     # shellcheck, unit tests, registry, release, container dry runs, scans
-SBOX_CHECK_FULL=1 src/scripts/check.sh   # + a real install; install and sbox update with git (scratch releases, v0.1.33, another git server over HTTPS, a fork, tampered mirrors); the apps' logins
+src/scripts/check.sh                     # bash -n, shellcheck -x, Python unit tests, compose/registry/ssh/firewall/release/container dry-runs, secret & private-data scans
+SBOX_CHECK_FULL=1 src/scripts/check.sh   # adds a real non-interactive container install, git update tests, and real-image app login tests
 ```
 
-Every pull request runs the full check first. The scans make sure no secret and
-no private name (patterns in the git-ignored `private/scan-patterns.txt`) is in a
-public file.
+The scans verify that no secrets (keys, password hashes, tokens) and no entries from the gitignored `private/scan-patterns.txt` appear in any tracked or untracked public file.
 
-The dashboard runs locally with fake data:
+To test the dashboard locally with sample data:
 
 ```bash
 python3 src/dashboard/sbox_dash.py --config src/dashboard/config.example.toml --sample-data src/dashboard/sample-data
 ```
 
-then open http://127.0.0.1:8333/panel/.
+Open `http://127.0.0.1:8333/panel/`.
 
-## Releases
-
-```bash
-src/scripts/release.sh v0.1.0       # release commit on a detached HEAD + annotated tag (runs the check first)
-git push origin v0.1.0
-```
-
-The release commit adds `VERSION`, `REPOSITORY` and `SHA256SUMS` and pins
-`install.sh` to the tag and to the hash of `SHA256SUMS`; `main` keeps the
-placeholders. Tags are never moved: a fix is a new release.
-
-### How install.sh is pinned
-
-The top of `install.sh` holds three values:
+## Cutting a release
 
 ```bash
-SBOX_REPO_URL="https://github.com/pat-e/sbox-pack.git"   # any git server works
-SBOX_REF_PINNED="__SBOX_REF__"            # release.sh: the tag, e.g. "v1.0.0"
-SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"    # release.sh: sha256 of that tag's SHA256SUMS
+src/scripts/release.sh v0.1.37    # runs check.sh, builds detached release commit + annotated tag
+git push origin v0.1.37
 ```
 
-(The real pin lines carry no comment: older releases' `sbox update` reads them
-with an exact pattern.)
+`release.sh` requires a clean working tree, creates `VERSION`, `REPOSITORY`, and `SHA256SUMS`, pins the tag and `SHA256SUMS` hash into the release commit's `install.sh`, verifies the exported tag with `install.sh`'s own checks, and leaves `main` unpinned. Tags are never moved — fixes ship as a new tag.
 
-- `SHA256SUMS` lists every file of the release **except `install.sh`** (and
-  itself). `install.sh` carries the hash of `SHA256SUMS`, so it cannot be
-  listed there; the chain is `install.sh` → `SHA256SUMS` → every other file,
-  with no circle.
-- `REPOSITORY` holds `SBOX_REPO_URL` as it was at release time. It is listed in
-  `SHA256SUMS`, and `sbox_git_url` falls back to it on a server whose
-  `sbox.conf` has no `SBOX_GIT_URL` line yet (migration 0027 writes the line).
-- `release.sh` refuses to run on a dirty tree, verifies the result with
-  `install.sh`'s own functions, and leaves `main` unpinned.
+### How `install.sh` verification works
 
-Install and update use only `git ls-remote` and `git fetch` of one tag (shallow;
-a dumb HTTP server gets a full fetch of the tag), into
-`/var/cache/sbox-pack/git`, then `git archive` into
-`/var/cache/sbox-pack/releases/<tag>`. The export is used only when the tag
-has no links or submodules, `SHA256SUMS` matches the pin, every file matches
-`SHA256SUMS` and nothing unlisted is in the tree (`export_checked_tree` in
-`install.sh`, `sbox_release_tree` in `common.sh`; `test-release.sh` checks
-both against a tampered mirror).
-
-What the pins protect: a fresh install is anchored to the `install.sh` the
-user downloaded. `sbox update` is anchored to the configured git server (over
-HTTPS): a release whose files, `SHA256SUMS` and `install.sh` were all replaced
-consistently looks like a real new release. Signed tags would close that; they
-are not used yet.
-
-### Forking or moving to another git server
+The top of `install.sh` carries three values (kept unpinned on `main`, filled in by `release.sh` on tags):
 
 ```bash
-src/scripts/release.sh --repo-url https://git.example.com/you/sbox-pack.git v1.0.0
-git push origin main v1.0.0
+SBOX_REPO_URL="https://github.com/pat-e/sbox-pack.git"
+SBOX_REF_PINNED="__SBOX_REF__"
+SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
 ```
 
-`--repo-url` sets `SBOX_REPO_URL` in `install.sh` and commits it on the current
-branch (once; afterwards a plain `release.sh <tag>` keeps it). Nothing else in
-the scripts names a server. The README's "Using another git server" section
-covers servers that are already installed (`SBOX_GIT_URL` in `sbox.conf`).
+*(Keep the pin lines free of inline comments — older releases' `sbox update` parses them with an exact pattern.)*
+
+- `SHA256SUMS` hashes every file in the release except `install.sh` and `SHA256SUMS` itself. `install.sh` pins the hash of `SHA256SUMS`, giving an acyclic chain: `install.sh` → `SHA256SUMS` → all release files.
+- `REPOSITORY` records `SBOX_REPO_URL` at release time as a fallback for servers whose `/etc/sbox-pack/sbox.conf` does not yet contain `SBOX_GIT_URL`.
+- Install and update use only `git ls-remote`, `git fetch` of the single tag into `/var/cache/sbox-pack/git`, and `git archive` into `/var/cache/sbox-pack/releases/<tag>`. The export is accepted only if it has no symlinks or submodules, `SHA256SUMS` matches the pin, every file matches `SHA256SUMS`, and no extra files exist (`export_checked_tree` in `install.sh`, `sbox_release_tree` in `common.sh`).
+
+Fresh installs are anchored to the downloaded `install.sh`; `sbox update` trusts the configured HTTPS git remote (signed tags are not enforced yet).
+
+## Using another git server or forking
+
+sbox-pack installs and updates using standard `git` over HTTPS — no GitHub API, raw URLs, or release archives are required. Any git host (Forgejo, Gitea, GitLab, GitHub, or a bare HTTPS repo) works.
+
+### Mirroring an existing release
+
+- **Fresh install:** edit `SBOX_REPO_URL` at the top of `install.sh` (or export `SBOX_REPO_URL=...` for a single run). Leave the pins intact so checksums are still verified against the release.
+- **Installed servers:** update `SBOX_GIT_URL=...` in `/etc/sbox-pack/sbox.conf` for future `sbox update` runs.
+- **Push tags:** mirrors must include release tags (`git push --mirror` or `git push <remote> --tags`).
+
+If the remote is unreachable or fails checksum verification, the installer and `sbox update` abort without modifying the server and never fall back to another host.
+
+### Forking and cutting your own releases
+
+1. Push your fork to your git server.
+2. Cut your first release with `--repo-url`:
+   ```bash
+   src/scripts/release.sh --repo-url https://git.example.com/you/sbox-pack.git v1.0.0
+   ```
+   This commits `SBOX_REPO_URL` into `install.sh` on your branch once (subsequent `release.sh <tag>` runs keep it), then builds the tagged release commit.
+3. Push the branch and tag:
+   ```bash
+   git push origin main v1.0.0
+   ```

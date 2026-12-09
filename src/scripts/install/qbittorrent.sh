@@ -8,7 +8,7 @@
 #     same path in the container)
 #   - the container: web UI on 127.0.0.1:10767, peers on 42181 tcp/udp (public,
 #     published by Docker; docs/apps/ports.md)
-#   - nginx: /qbittorrent/ (basic auth, plus qBittorrent's own login)
+#   - nginx: /qbittorrent/ (basic auth; SSO via AuthSubnetWhitelist for nginx)
 #   - on a new config only: seeding settings as in Saltbox's image (Torrent
 #     Queueing off, no limit on connections and upload slots, ...;
 #     applogin.py QBT_SEEDING)

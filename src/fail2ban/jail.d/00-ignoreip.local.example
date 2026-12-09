@@ -1,6 +1,6 @@
 # /etc/fail2ban/jail.d/00-ignoreip.local is written by sbox-f2b-ignore on
 # the server; it is never in git. This is what it looks like (documentation
-# addresses only). Use `sudo /opt/sbox-pack/scripts/sbox-f2b-ignore add ...`
+# addresses only). Use `sudo sbox-f2b-ignore add ...`
 # instead of editing it.
 #
 # entry: 192.0.2.10 home

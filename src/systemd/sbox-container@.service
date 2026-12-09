@@ -16,5 +16,5 @@ After=docker.service
 [Service]
 Type=oneshot
 ExecStart=/opt/sbox-pack/scripts/sbox-container --instance %i
-# A stop waits up to 10 s per container, a restart twice that; leave room.
-TimeoutStartSec=150
+# rTorrent has a 2-minute stop grace period; match sbox_dash.py's 180 s timeout.
+TimeoutStartSec=180

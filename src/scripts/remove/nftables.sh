@@ -23,7 +23,7 @@ for arg in "$@"; do
     --purge) purge=1 ;;
     --dry-run) export SBOX_DRY_RUN=1 ;;
     -h | --help)
-      sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) usage_error "unknown argument: ${arg}" ;;

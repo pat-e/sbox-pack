@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# 0005-single-sign-on.sh — one login for everything (maintainer's decision,
-# 2026-11-30): the installed apps that can trust nginx's web login stop
-# asking for a second one. Sonarr and Prowlarr switch to "External" (their
+# 0005-single-sign-on.sh — single sign-on behind nginx: installed apps that
+# can trust nginx's web login stop asking for a second one. Sonarr and Prowlarr switch to "External" (their
 # API keeps its key), Syncthing drops its GUI login, qBittorrent lets the
 # Docker gateway (nginx's requests) in without a login. FileBrowser, qui and
 # Jellyfin keep their own logins (FileBrowser: see migration 0006). Needs no password (sbox_app_sso). Each app is restarted

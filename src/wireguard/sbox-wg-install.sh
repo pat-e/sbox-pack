@@ -371,14 +371,10 @@ wg_endpoint_ip() {
   fi
 }
 
-# The master user's own copies of the client files (maintainer's wish,
-# 2026-11-30, as Swizzin keeps them): ~/.wireguard/<peer>.conf and
-# <peer>.vpn-client.env, 0600 in a 0700 directory, owned by the master, so
-# `~/.wireguard/qr.sh <peer>` or copying a config off
-# the server needs no sudo. Unlike Swizzin, the server's private key never
-# goes there: it stays in /etc/wireguard (root). The root copies in
-# /etc/sbox-pack/wireguard stay the source. Written as the master user, so a
-# link planted in the home cannot make root write anywhere else.
+# Master user's copies of peer client files (~/.wireguard/<peer>.conf and
+# <peer>.vpn-client.env, 0600 in a 0700 directory) so ~/.wireguard/qr.sh or
+# SCP/SFTP downloads need no sudo. Unlike Swizzin, the server private key
+# stays in /etc/wireguard (root only). Written via runuser as the master user.
 wg_user_dir() {
   printf '%s/.wireguard\n' "$(sbox_master_home)"
 }
@@ -443,6 +439,7 @@ wg_user_extras() {
       set -eu
       umask 077
       mkdir -p "$1"
+      chmod 0700 "$1"
       cat >"$1/.README.txt.tmp"
       mv -f "$1/.README.txt.tmp" "$1/README.txt"
     ' sh "${dir}"
@@ -489,6 +486,7 @@ peer_add() {
     return 0
   fi
   ckey="${WG_PEERS}/.${name}.key"
+  trap 'rm -f -- "${ckey}"' RETURN
   wg_genkey "${ckey}"
   pub=$(wg_pubkey_of "${ckey}")
   (umask 077 && wg genpsk >"${WG_PEERS}/${name}.psk")
@@ -500,10 +498,9 @@ peer_add() {
   conf="${WG_STATE}/${name}.conf"
   env="${WG_STATE}/${name}.vpn-client.env"
   {
-    # Commented like Swizzin's client files (maintainer's wish 2026-12-04):
-    # the lines a user may change say what they do. No BlockDNS line: only
-    # the old TunSafe client knew it; wg-quick and the official apps refuse
-    # a file with it, even though it looks harmless.
+    # Commented in Swizzin's client style so editable fields are obvious.
+    # No BlockDNS line: only the old TunSafe client knew it; wg-quick and
+    # official WireGuard apps reject files containing it.
     printf '%s\n' \
       "# WireGuard client config for ${name}, from sbox-pack." \
       "# It holds this device's private key: keep the file private." \
@@ -549,6 +546,7 @@ peer_add() {
       "WIREGUARD_ADDRESSES=${addr}/32"
   } | wg_write_secret "${env}"
   rm -f -- "${ckey}"
+  trap - RETURN
   wg_user_copy "${name}"
 
   wg_render_conf

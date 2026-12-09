@@ -14,8 +14,6 @@ form.addEventListener("submit", (ev) => {
   button.disabled = true;
   msg.textContent = "";
   const xhr = new XMLHttpRequest();
-  xhr.open("GET", panel, true, form.username.value, form.password.value);
-  xhr.setRequestHeader("X-Sbox-Login", "1");
   xhr.onload = () => {
     if (xhr.status === 200) {
       window.location.replace(panel);
@@ -33,5 +31,12 @@ form.addEventListener("submit", (ev) => {
     button.disabled = false;
     msg.textContent = "No answer from the server (blocked by fail2ban after too many wrong passwords?).";
   };
-  xhr.send();
+  try {
+    xhr.open("GET", panel, true, form.username.value, form.password.value);
+    xhr.setRequestHeader("X-Sbox-Login", "1");
+    xhr.send();
+  } catch (e) {
+    button.disabled = false;
+    msg.textContent = "Could not send login request.";
+  }
 });

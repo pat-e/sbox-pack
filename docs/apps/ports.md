@@ -1,32 +1,22 @@
-# Public ports
+# Public Ports
 
-The firewall (`nftables` app) opens only these ports on the host, and only
-for apps that are installed. A new public port needs a line here and the
-maintainer's OK.
+The `nftables` app opens only the ports below, and only for apps that are installed.
 
-| Port | Proto | App | Notes |
+| Port | Protocol | App | Notes |
 |---|---|---|---|
-| SSH port (`SBOX_SSH_PORT`) | tcp | base | the port sshd uses now, plus the one being switched to |
-| 80, 443 | tcp | nginx | 80 only serves the ACME challenge and redirects |
-| 21, 40000–40100 | tcp | vsftpd | control and passive range |
-| 51000 (`SBOX_WG_PORT`) | udp | wireguard | |
-| 61963 | tcp | rtorrent | peers; published by Docker, not through this firewall's input chain. Above Linux's ephemeral range (32768–60999). No UDP: DHT is on only for public torrents ("auto") and works outbound only |
-| 42181 | tcp, udp | qbittorrent | published by Docker, not through this firewall's input chain |
-| 22000 | tcp, udp | syncthing | published by Docker, as above |
-| ICMP, ICMPv6 | – | – | ping, path MTU, IPv6 neighbour discovery |
+| `SBOX_SSH_PORT` | TCP | `base` | Current SSH port (plus pending port during a switch) |
+| `80`, `443` | TCP | `nginx` | Port 80 serves ACME challenges and redirects to HTTPS |
+| `21`, `40000–40100` | TCP | `vsftpd` | FTP control and passive data range |
+| `51000` (`SBOX_WG_PORT`) | UDP | `wireguard` | WireGuard tunnel endpoint |
+| `61963` | TCP | `rtorrent` | Peer port; published by Docker (above Linux ephemeral range `32768–60999`; DHT outbound-only) |
+| `42181` | TCP, UDP | `qbittorrent` | Peer port; published by Docker |
+| `22000` | TCP, UDP | `syncthing` | Sync port; published by Docker |
+| ICMP, ICMPv6 | — | `nftables` | Echo/MTU/unreachable (IPv4) and ICMPv6 (neighbour discovery, PMTU) |
 
-Not opened: Jellyfin 7359/udp, Syncthing 21027/udp (LAN discovery), and every
-service bound to 127.0.0.1.
+Intentionally closed: Jellyfin `7359/udp`, Syncthing `21027/udp` (LAN discovery), and all services bound to `127.0.0.1`.
 
-Docker-published ports are DNAT'd before the input hook and pass Docker's
-own forward chains; that is why every container port except the P2P/sync
-ports binds to 127.0.0.1. Between the containers, Docker networks decide
-who reaches whom ([network.md](network.md)); that changes none of the ports
-here.
+## Docker DNAT & IPv6
 
-**IPv6.** On a server with a public IPv6 address the containers use IPv6
-too (`SBOX_DOCKER_IPV6=yes` in `/etc/sbox-pack/sbox.conf`, decided at the
-docker app's install or by migration 0014; maintainer's OK 2026-12-03). The
-three Docker rows above (61963, 42181, 22000) are then reachable over IPv6
-as well, by the same Docker rules; nothing else changes: ports bound to
-127.0.0.1 have no IPv6 side. Without `yes` they are IPv4-only.
+Docker publishes container ports via DNAT rules that run before the host's `input` hook, bypassing host input filtering. That is why every container UI binds strictly to `127.0.0.1`, leaving only the three P2P/sync ports above exposed publicly. Container-to-container traffic is controlled separately by Docker networks ([network.md](network.md)).
+
+When the host has a public IPv6 address and default route, `SBOX_DOCKER_IPV6=yes` is recorded in `/etc/sbox-pack/sbox.conf`. Docker then enables IPv6 on the Compose networks and exposes those same three P2P/sync ports (`61963`, `42181`, `22000`) over IPv6 as well. Ports bound to `127.0.0.1` remain IPv4-loopback only.

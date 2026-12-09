@@ -29,7 +29,7 @@
 # Usage: src/scripts/release.sh [--dry-run] [--skip-check] [--repo-url URL] vX.Y.Z
 #   --dry-run       build and verify the release tree, print the pins, then
 #                   throw it away: no commit, no tag
-#   --skip-check    do not run scripts/check.sh first (the release test uses it)
+#   --skip-check    do not run src/scripts/check.sh first (the release test uses it)
 #   --repo-url URL  first set SBOX_REPO_URL in install.sh to URL and commit
 #                   that on the current branch (a fork does this once)
 #
@@ -146,23 +146,27 @@ url_ok() {
 if [[ -n "${REPO_URL}" ]]; then
   url_ok "${REPO_URL}" || usage_error "not a git URL this script accepts: ${REPO_URL}"
   if [[ "$(repo_url_of install.sh)" != "${REPO_URL}" ]]; then
-    rest=$(repo_url_line install.sh | sed -E 's/^SBOX_REPO_URL="[^"]*"//')
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-      if [[ "${line}" =~ ^SBOX_REPO_URL=\"[^\"]*\" ]]; then
-        printf 'SBOX_REPO_URL="%s"%s\n' "${REPO_URL}" "${rest}"
-      else
-        printf '%s\n' "${line}"
-      fi
-    done <install.sh >install.sh.new
-    chmod --reference=install.sh install.sh.new
-    mv -f install.sh.new install.sh
-    git add install.sh
-    git commit --quiet -m "install.sh: releases come from ${REPO_URL}" \
-      -m "SBOX_REPO_URL, set by src/scripts/release.sh --repo-url before ${TAG}."
-    log "Committed SBOX_REPO_URL=${REPO_URL} in install.sh on $(git rev-parse --abbrev-ref HEAD)."
+    if [[ "${RELEASE_DRY}" == 1 ]]; then
+      log "Dry run: would commit SBOX_REPO_URL=${REPO_URL} in install.sh on $(git rev-parse --abbrev-ref HEAD)."
+    else
+      rest=$(repo_url_line install.sh | sed -E 's/^SBOX_REPO_URL="[^"]*"//')
+      while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${line}" =~ ^SBOX_REPO_URL=\"[^\"]*\" ]]; then
+          printf 'SBOX_REPO_URL="%s"%s\n' "${REPO_URL}" "${rest}"
+        else
+          printf '%s\n' "${line}"
+        fi
+      done <install.sh >install.sh.new
+      chmod --reference=install.sh install.sh.new
+      mv -f install.sh.new install.sh
+      git add install.sh
+      git commit --quiet -m "install.sh: releases come from ${REPO_URL}" \
+        -m "SBOX_REPO_URL, set by src/scripts/release.sh --repo-url before ${TAG}."
+      log "Committed SBOX_REPO_URL=${REPO_URL} in install.sh on $(git rev-parse --abbrev-ref HEAD)."
+    fi
   fi
 fi
-RELEASE_URL=$(repo_url_of install.sh)
+RELEASE_URL=${REPO_URL:-$(repo_url_of install.sh)}
 url_ok "${RELEASE_URL}" || die "SBOX_REPO_URL in install.sh is not a git URL this script accepts: ${RELEASE_URL}"
 # Only a hint: a release made for one server but pushed to another still
 # installs, from the server its install.sh names.
@@ -211,6 +215,7 @@ printf '%s\n' "${RELEASE_URL}" >REPOSITORY
 mapfile -t FILES < <({ git ls-files; printf '%s\n' VERSION REPOSITORY; } | LC_ALL=C sort -u | grep -vx -e install.sh -e SHA256SUMS)
 for f in "${FILES[@]}"; do
   [[ "${f}" =~ ^[A-Za-z0-9._@/-]+$ ]] || die "file name not allowed in a release: ${f}"
+  [[ ! -L "${f}" ]] || die "symlinks are not allowed in a release: ${f}"
   [[ -f "${f}" ]] || die "listed but missing: ${f}"
 done
 sha256sum -- "${FILES[@]}" >SHA256SUMS

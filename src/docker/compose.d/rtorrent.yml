@@ -1,9 +1,7 @@
-# rTorrent + ruTorrent: crazy-max/docker-rtorrent-rutorrent (maintainer's
-# choice, 2026-11-30, over the native build). One image with rTorrent,
-# ruTorrent, its own nginx and php-fpm, and what the plugins need (sox,
-# ffmpeg, mediainfo, unrar, mktorrent, dumptorrent, cloudscraper, GeoIP).
-# Image: latest (maintainer's decision, 2026-11-30): `sudo sbox update`
-# saves ~/docker first; pin a version in docker-compose.override.yml.
+# rTorrent + ruTorrent (crazy-max/docker-rtorrent-rutorrent): single image
+# bundling rTorrent, ruTorrent, nginx, php-fpm, and plugin tools (sox, ffmpeg,
+# mediainfo, unrar, mktorrent, dumptorrent, cloudscraper, GeoIP). Pin a fixed
+# tag in docker-compose.override.yml if needed.
 #
 # Ports:
 #   61963/tcp  peers. Public, published by Docker (so it bypasses nftables'

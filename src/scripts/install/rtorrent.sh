@@ -62,14 +62,18 @@ done
 
 # The seeds are rendered into a scratch directory, then copied only where no
 # file exists yet: they are the user's from the first start on.
-work=$(mktemp -d)
-trap 'rm -rf -- "${work}"' EXIT
-SBOX_FILE_TRACK=0 sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/rtorrent.rc" "${work}/rtorrent.rc" 0644 \
-  "HOME=${home}" "PIECES_MEM=${pieces}"
-SBOX_FILE_TRACK=0 sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/user-config.php" "${work}/config.php" 0644 \
-  "HOME=${home}" "MASTER=${user}"
-sbox_master_seed "${work}/rtorrent.rc" "${dir}/rtorrent/data/rtorrent/.rtorrent.rc"
-sbox_master_seed "${work}/config.php" "${dir}/rtorrent/data/rutorrent/conf/users/${user}/config.php"
+if sbox_dry_run; then
+  log "Would seed ${dir}/rtorrent/data/rtorrent/.rtorrent.rc and ruTorrent user config if missing."
+else
+  work=$(mktemp -d)
+  trap 'rm -rf -- "${work}"' EXIT
+  SBOX_FILE_TRACK=0 sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/rtorrent.rc" "${work}/rtorrent.rc" 0644 \
+    "HOME=${home}" "PIECES_MEM=${pieces}"
+  SBOX_FILE_TRACK=0 sbox_render_template "${SBOX_ROOT}/docker/seed/rtorrent/user-config.php" "${work}/config.php" 0644 \
+    "HOME=${home}" "MASTER=${user}"
+  sbox_master_seed "${work}/rtorrent.rc" "${dir}/rtorrent/data/rtorrent/.rtorrent.rc"
+  sbox_master_seed "${work}/config.php" "${dir}/rtorrent/data/rutorrent/conf/users/${user}/config.php"
+fi
 
 SBOX_RT_INSTALLING=1 sbox_rtorrent_passwd_refresh
 # The map rtorrent.conf uses must exist before nginx loads the location.

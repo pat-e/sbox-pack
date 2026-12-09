@@ -144,7 +144,9 @@ sbox_ftp_adduser() {
     die "${SBOX_VSFTPD_CONF} does not set local_umask=007; the master could not change uploads. Reinstall the vsftpd app."
 
   local password=""
-  _sbox_ftp_read_password "${from_stdin}" password
+  if ! sbox_dry_run; then
+    _sbox_ftp_read_password "${from_stdin}" password
+  fi
 
   local home="${SBOX_FTP_HOME_BASE}/${name}"
   [[ ! -e "${home}" && ! -L "${home}" ]] || die "${home} already exists. Move it away or pick another name."
@@ -241,7 +243,9 @@ sbox_ftp_passwd() {
   _sbox_ftp_assert_account "${name}"
   # shellcheck disable=SC2034 # filled and read through namerefs
   local password=""
-  _sbox_ftp_read_password "${from_stdin}" password
+  if ! sbox_dry_run; then
+    _sbox_ftp_read_password "${from_stdin}" password
+  fi
   _sbox_ftp_set_password "${name}" password
   unset password
   log "Changed the password of ${name}."
@@ -251,6 +255,10 @@ sbox_ftp_passwd() {
 # so only with sudo or for group adm).
 _sbox_ftp_last_login() {
   local name=$1 log_file=/var/log/vsftpd.log line
+  if [[ ! -e "${log_file}" ]]; then
+    printf '%s' "never (this log)"
+    return 0
+  fi
   if [[ ! -r "${log_file}" ]]; then
     printf '%s' "(sudo shows it)"
     return 0

@@ -26,6 +26,8 @@ Exit codes: 0 ok, 1 error, 2 usage.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import ipaddress
 import os
 import re
@@ -33,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 FILE = Path(os.environ.get("SBOX_F2B_IGNORE_FILE", "/etc/fail2ban/jail.d/00-ignoreip.local"))
@@ -42,7 +45,7 @@ ENTRY = re.compile(r"^# entry: (\S+)(?: (.*))?$")
 
 HEADER = """\
 # /etc/fail2ban/jail.d/00-ignoreip.local, managed by sbox-f2b-ignore.
-# Change it with: sudo /opt/sbox-pack/scripts/sbox-f2b-ignore add|remove ...
+# Change it with: sudo sbox-f2b-ignore add|remove ...
 # The only file that sets [DEFAULT] ignoreip (the last one fail2ban reads wins).
 """
 
@@ -53,7 +56,7 @@ def parse_network(text: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
     except ValueError as exc:
         raise SystemExit(f"sbox-f2b-ignore: {text} is not an IP address or network ({exc})") from None
     if net.prefixlen < MIN_PREFIX[net.version]:
-        raise SystemExit(f"sbox-f2b-ignore: {net} is too wide (narrower than /{MIN_PREFIX[net.version]} only).")
+        raise SystemExit(f"sbox-f2b-ignore: {net} is too wide (/{MIN_PREFIX[net.version]} or narrower only).")
     return net
 
 
@@ -83,31 +86,52 @@ def render(entries: list[tuple[str, str]]) -> str:
     return "".join(body)
 
 
+def _atomic_write(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".ignoreip.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def file_lock() -> Iterator[None]:
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(FILE.with_name(FILE.name + ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def fail2ban(*args: str) -> subprocess.CompletedProcess[str] | None:
     if not shutil.which("fail2ban-client"):
         return None
-    return subprocess.run(["fail2ban-client", *args], capture_output=True, text=True, timeout=60, check=False)
+    try:
+        return subprocess.run(["fail2ban-client", *args], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(["fail2ban-client", *args], 1, "", str(exc))
 
 
 def write(entries: list[tuple[str, str]]) -> None:
     FILE.parent.mkdir(parents=True, exist_ok=True)
     old = FILE.read_text() if FILE.exists() else None
-    fd, tmp = tempfile.mkstemp(prefix=".ignoreip.", dir=FILE.parent)
-    with os.fdopen(fd, "w") as handle:
-        handle.write(render(entries))
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, FILE)
+    _atomic_write(FILE, render(entries))
     test = fail2ban("-t")
     if test is not None and test.returncode != 0:
         if old is None:
-            FILE.unlink()
+            FILE.unlink(missing_ok=True)
         else:
-            FILE.write_text(old)
+            _atomic_write(FILE, old)
         raise SystemExit("sbox-f2b-ignore: fail2ban-client -t rejected the change, the old file is back:\n"
                          f"{test.stdout}{test.stderr}")
     ping = fail2ban("ping")
     if ping is not None and ping.returncode == 0:
-        fail2ban("reload")
+        rel = fail2ban("reload")
+        if rel is not None and rel.returncode != 0:
+            raise SystemExit(f"sbox-f2b-ignore: fail2ban-client reload failed:\n{rel.stdout}{rel.stderr}")
 
 
 def main(argv: list[str]) -> int:
@@ -115,35 +139,39 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 0 if len(argv) >= 2 else 2
     cmd, args = argv[1], argv[2:]
-    entries = read_entries(FILE)
-    if cmd == "init" and not args:
-        if not FILE.exists():
-            write([])
-        return 0
     if cmd == "list" and not args:
         print("always: " + " ".join(BASE))
-        for addr, comment in entries:
+        for addr, comment in read_entries(FILE):
             print(f"{addr:<40} {comment}".rstrip())
+        return 0
+    if cmd == "init" and not args:
+        with file_lock():
+            if not FILE.exists():
+                write([])
         return 0
     if cmd == "add" and args:
         addr = canonical(parse_network(args[0]))
         comment = re.sub(r"\s+", " ", " ".join(args[1:])).strip()
-        if any(addr == a for a, _ in entries) or addr in BASE:
-            print(f"{addr} is already ignored.")
-            return 0
-        entries.append((addr, comment))
-        write(entries)
+        with file_lock():
+            entries = read_entries(FILE)
+            if any(addr == a for a, _ in entries) or addr in BASE:
+                print(f"{addr} is already ignored.")
+                return 0
+            entries.append((addr, comment))
+            write(entries)
         if "/" not in addr:
             fail2ban("unban", addr)
         print(f"fail2ban now ignores {addr}.")
         return 0
     if cmd == "remove" and len(args) == 1:
         addr = canonical(parse_network(args[0]))
-        kept = [(a, c) for a, c in entries if a != addr]
-        if len(kept) == len(entries):
-            print(f"sbox-f2b-ignore: {addr} is not in the list.", file=sys.stderr)
-            return 1
-        write(kept)
+        with file_lock():
+            entries = read_entries(FILE)
+            kept = [(a, c) for a, c in entries if a != addr]
+            if len(kept) == len(entries):
+                print(f"sbox-f2b-ignore: {addr} is not in the list.", file=sys.stderr)
+                return 1
+            write(kept)
         print(f"fail2ban no longer ignores {addr}.")
         return 0
     print(__doc__, file=sys.stderr)

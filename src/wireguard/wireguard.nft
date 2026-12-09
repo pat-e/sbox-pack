@@ -22,10 +22,12 @@ table inet sbox {
         iifname "@IF@" tcp flags syn / syn,rst tcp option maxseg size set rt mtu
         oifname "@IF@" tcp flags syn / syn,rst tcp option maxseg size set rt mtu
 
-        # Peers to the internet, and nothing else: not peer to peer, and not
-        # to a container (the Docker rules below would accept that).
+        # Peers to the internet, and nothing else: not peer to peer, not peer
+        # to container, and not container to peer (return traffic for
+        # peer-initiated flows is already accepted by established,related above).
         iifname "@IF@" oifname "@WAN@" ip saddr @SUBNET@ accept
         iifname "@IF@" drop
+        oifname "@IF@" drop
 
         # Docker's bridges (docker0 and Compose's br-<id>): published ports
         # and the containers' own traffic. Docker's chains filter these.

@@ -30,7 +30,7 @@ for arg in "$@"; do
     --purge) purge=1 ;;
     --dry-run) export SBOX_DRY_RUN=1 ;;
     -h | --help)
-      sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) usage_error "unknown argument: ${arg}" ;;
@@ -52,5 +52,6 @@ if ((purge)); then
   sbox_run rm -f -- /etc/docker/daemon.json /etc/apt/sources.list.d/sbox-docker.sources "${SBOX_DOCKER_DROPIN}" "${SBOX_IPV6_RA_CONF}" \
     /etc/apt/keyrings/docker.gpg /usr/local/sbin/sbox-compose \
     "${dir}/docker-compose.yml" "${dir}/.env"
+  sbox_systemctl daemon-reload
 fi
 log "Docker stopped; ${user} left group docker.$( ((purge)) || printf ' Packages, images and ~/docker stay; --purge removes the sbox-pack config.')"

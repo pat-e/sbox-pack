@@ -605,7 +605,7 @@ verify_core_file() {
   [[ -n "${expected}" ]] || die "SHA256SUMS has no entry for ${rel}"
   [[ "${expected}" =~ ^[0-9a-fA-F]{64}$ ]] || die "SHA256SUMS entry for ${rel} is not a sha256 hex digest"
   actual=$(sha256sum "${file}" | awk '{ print $1 }')
-  [[ "${actual}" == "${expected}" ]] || die "checksum mismatch for ${rel}"
+  [[ "${actual,,}" == "${expected,,}" ]] || die "checksum mismatch for ${rel}"
 }
 
 # git and the CA certificates for https://. Installed only when missing,
@@ -852,7 +852,7 @@ follow_newest() {
     die "${tag} has no install.sh at its top; it is not an sbox-pack release. Nothing was changed."
   # Not a security check (the tag's copy does those), just a clear error
   # instead of a confusing one if the file is not a release's install.sh.
-  grep -qx "SBOX_REF_PINNED=\"${tag}\"" "${dir}/install.sh" ||
+  grep -qxF "SBOX_REF_PINNED=\"${tag}\"" "${dir}/install.sh" ||
     die "the install.sh of ${tag} is not pinned to ${tag}. Nothing was changed."
   chmod 0755 "${dir}" "${dir}/install.sh"
   log "Running the install.sh of release ${tag}. It checks every file of that release."
@@ -930,6 +930,9 @@ update_existing() {
     local) die "sbox-pack was installed from a checkout. Refresh it from there: sudo ./install.sh --local" ;;
   esac
   ref_valid "${installed}" || die "sbox-pack is already installed (version '${installed}'). Use sbox to manage it. Nothing was changed."
+  if [[ "$(printf '%s\n%s\n' "${installed}" "${SBOX_REF_PINNED}" | newest_tag)" != "${SBOX_REF_PINNED}" ]]; then
+    die "${SBOX_REF_PINNED} is not newer than the installed ${installed}. Nothing was changed."
+  fi
   if [[ "${DRY}" != 1 && "${SBOX_UPDATE:-}" != yes ]]; then
     if [[ ! -t 0 ]]; then
       die "sbox-pack ${installed} is installed. To update it to ${SBOX_REF_PINNED}, run this in a terminal and confirm (or set SBOX_UPDATE=yes). Nothing was changed."
@@ -957,7 +960,7 @@ reexec_root() {
   fi
   command -v sudo >/dev/null 2>&1 || die "install.sh needs root, and sudo is not installed. Log in as root (su -) and run it again."
   # Answer keys and the password-file path cross sudo; the password does not.
-  local keep="SBOX_NONINTERACTIVE,SBOX_DRY_RUN,SBOX_MASTER_PASSWORD_FILE,SBOX_REPO_URL,${ANSWERS_KEYS// /,}"
+  local keep="SBOX_NONINTERACTIVE,SBOX_DRY_RUN,SBOX_MASTER_PASSWORD_FILE,SBOX_REPO_URL,SBOX_UPDATE,SBOX_START_TS,${ANSWERS_KEYS// /,}"
   exec sudo --preserve-env="${keep}" bash "${SCRIPT_FILE}" "$@"
 }
 

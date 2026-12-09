@@ -5,10 +5,8 @@ if command -v eza >/dev/null 2>&1; then
 else
   alias ll='ls -lAh --group-directories-first'
 fi
-# fastfetch: a system summary when you log in over SSH (maintainer's wish,
-# 2026-12-02). Only in the login shell of an SSH session with a terminal:
-# not for scp/rsync/sftp (no terminal, and this file stops early for
-# non-interactive shells), not in a nested bash, not in tmux/screen windows.
+# fastfetch: system summary on interactive SSH login shells only (skipped for
+# scp/rsync/sftp, nested bash, and tmux/screen windows).
 if [[ -n "${SSH_TTY:-}" && -z "${TMUX:-}${STY:-}" ]] && shopt -q login_shell && command -v fastfetch >/dev/null 2>&1; then
   fastfetch
 fi

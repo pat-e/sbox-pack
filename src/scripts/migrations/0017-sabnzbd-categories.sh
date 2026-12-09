@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# 0017-sabnzbd-categories.sh — the SABnzbd categories sonarr and prowlarr
-# (the maintainer's names, used by ~/step_by_step_guide.txt for Sonarr's and
-# Prowlarr's SABnzbd client), created through SABnzbd's API as a fresh
-# sabnzbd install now does. Categories already there stay. A stopped
+# 0017-sabnzbd-categories.sh — creates the sonarr and prowlarr categories
+# (used by ~/step_by_step_guide.txt) through SABnzbd's API, leaving existing A stopped
 # SABnzbd is skipped with a note (sbox_sabnzbd_arr --if-running).
 # No-op without the sabnzbd app.
 set -Eeuo pipefail

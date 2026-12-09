@@ -16,7 +16,7 @@
 # Maximum and minimum number of peers to connect to per torrent
 #throttle.min_peers.normal.set = 1
 #throttle.max_peers.normal.set = 100
-# sbox-pack: a seedbox provider's values (maintainer's choice, 2026-12-06).
+# sbox-pack defaults: high peer ceiling for seedbox use.
 # Minimum 1 (as the image): below the minimum rTorrent asks the tracker for
 # more peers between its regular announces, which private trackers dislike.
 # Up to 300 peers per torrent. The total is capped by rTorrent's open-socket
@@ -65,8 +65,7 @@ protocol.pex.set = no
 # Check hash for finished torrents. Might be useful until the bug is
 # fixed that causes lack of diskspace not to be properly reported
 #pieces.hash.on_completion.set = yes
-# sbox-pack: off (maintainer's choice, 2026-12-07; rTorrent's own default is
-# on, so the line has to stay). Every piece is already checked against its
+# sbox-pack: off (rTorrent's own default is on, so this line is needed). Every piece is already checked against its
 # hash when it arrives. The check on completion reads the whole torrent from
 # the disk once more, and while it runs rTorrent answers nothing else: ruTorrent
 # hangs, no torrent can be added, started or stopped, and Sonarr/Prowlarr

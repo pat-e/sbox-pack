@@ -62,7 +62,7 @@ case "${1:-}" in
     exec certbot renew --dry-run
     ;;
   -h | --help)
-    sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *) usage_error "unknown argument: $1" ;;

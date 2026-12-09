@@ -96,16 +96,6 @@ class QbittorrentSeedingTest(unittest.TestCase):
 
 
 class OtherAppsTest(unittest.TestCase):
-    def test_syncthing_gui_user(self) -> None:
-        xml = '<configuration version="51"><gui enabled="true"><address>0.0.0.0:8384</address>' \
-              '<user>old</user></gui><options/></configuration>'
-        out = applogin.syncthing_conf(xml, "seed", "$2y$10$abc")
-        self.assertIn("<user>seed</user>", out)
-        self.assertIn("<password>$2y$10$abc</password>", out)
-        self.assertIn("<address>0.0.0.0:8384</address>", out)
-        with self.assertRaises(SystemExit):
-            applogin.syncthing_conf("<configuration/>", "seed", "x")
-
     def test_syncthing_setup(self) -> None:
         xml = '<configuration version="51"><gui enabled="true"><address>0.0.0.0:8384</address>' \
               '<user>old</user><password>$2a$x</password><insecureAdminAccess>false</insecureAdminAccess></gui>' \

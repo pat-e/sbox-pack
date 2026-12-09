@@ -1,104 +1,63 @@
-# Your own web page
+# Static Website Hosting (`/srv/www`)
 
-nginx serves the apps under their own paths (`/sonarr/`, `/panel/`, …). Every
-other path, including the start page `https://<your host>/`, comes from the
-folder **`/srv/www`**:
+Paths not claimed by an installed app (`https://<host>/`, `/about/`, …) are served from **`/srv/www`**:
 
-- The nginx app creates it **empty**. While it is empty, every such path
-  answers **404 Not Found**, so nobody learns anything about the server
-  from it.
-- Put files there and they are your **public** web page, with the same HTTPS
-  certificate as the apps. No login is asked for.
-- sbox-pack never changes or deletes what is in `/srv/www`, not on update,
-  not on `sbox remove nginx --purge`.
+- Created empty by the `nginx` app. While empty, unclaimed paths return `404` so scanners learn nothing from `/`.
+- Files placed in `/srv/www` are served **publicly** over HTTPS using the server's certificate, with no login.
+- sbox-pack never modifies or deletes `/srv/www`, including during updates or `sbox remove nginx --purge`.
 
-The examples use `box.example.com` as the server's host name and `you` as the
-master user. Use your own names.
+Examples below use `box.example.com` as the hostname and `you` as the master user.
 
-## What it can serve
+## Supported content and path mapping
 
-**Static files only**: HTML, CSS, JavaScript, images, videos, PDFs, the output
-of a static site generator (Hugo, Jekyll, Eleventy, …). There is no PHP and no
-database. A WordPress or another program that runs on the server would be a
-Docker app of its own.
+**Static files only** (HTML, CSS, JS, images, media, PDFs, or output from static site generators like Hugo/Eleventy). PHP is intentionally omitted: a public PHP script running through nginx as `www-data` would have read access to `/etc/htpasswd.d/htpasswd.<master>`. Dynamic apps belong in isolated Docker containers behind their own nginx location.
 
-**Why no PHP here:** a PHP page is a program that strangers on the internet
-start on your server. Through nginx it would run as `www-data`. That user can
-read the web login's password file, and the web login's password is also
-your Linux and `sudo` password. One bug in a public PHP script could leak it.
-A program that needs PHP belongs in its own Docker container, which cannot see
-the host's files, behind its own nginx location.
-
-How paths map to files:
-
-| Address | File |
+| URL | Result |
 |---|---|
 | `https://box.example.com/` | `/srv/www/index.html` |
 | `https://box.example.com/photos.html` | `/srv/www/photos.html` |
 | `https://box.example.com/blog/` | `/srv/www/blog/index.html` |
 | `https://box.example.com/blog` | redirects to `/blog/` |
-| a folder without `index.html` | 404, unless you turn on its file list ([Download folders](#download-folders-with-a-file-list)) |
-| anything starting with a dot (`/.git/`, `.env`) | 404 (only `/.well-known/` is served) |
+| Directory without `index.html` | `404` (unless `autoindex` is enabled below) |
+| Dotfiles / dotdirs (`.git/`, `.env`) | `404` (only `/.well-known/` is allowed) |
 
-**The apps win.** `/sonarr/`, `/panel/` and every other app path are never
-read from `/srv/www`, even if a folder there has the same name.
+App locations (`/sonarr/`, `/panel/`, …) always take precedence over folders with the same name in `/srv/www`.
 
-## Your first page
+## Uploading files
 
-As the master user on the server (no `sudo` needed, the folder is yours):
+`/srv/www` is owned by `<master>:www-data` with mode `2750` (setgid), so files uploaded as the master user inherit group `www-data` and are readable by nginx without `sudo`:
+
+- **scp:**
+  ```bash
+  scp -P <ssh-port> -r ./site/. you@box.example.com:/srv/www/
+  ```
+- **rsync** (use `-rlt`, not `-a`, so your local machine's group doesn't overwrite `www-data`):
+  ```bash
+  rsync -rlt --delete -e 'ssh -p <ssh-port>' ./site/ you@box.example.com:/srv/www/
+  ```
+- **FTPS (e.g. FileZilla):** log in as the master user (not chrooted) and upload directly to `/srv/www`. FTP-only accounts are jailed to their home directory and cannot reach `/srv/www`.
+
+If a page returns `403` or `404` after copying files with `sudo cp` or `rsync -a`, reset permissions:
 
 ```bash
-cat > /srv/www/index.html <<'HTML'
-<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<title>Hello</title>
-<h1>Hello from my server</h1>
-HTML
+sudo chown -R you:www-data /srv/www
+sudo chmod -R g+rX,g-w,o-rwx /srv/www
+sudo find /srv/www -type d -exec chmod g+s {} +
 ```
 
-Open `https://box.example.com/`: it shows your page. Delete the file and the
-start page is a 404 again.
+## Custom locations
 
-## Uploading a site
+Name custom files in `/etc/nginx/apps/` with a `my-` prefix (e.g. `my-private.conf`). Removing an app deletes `<app>.conf` and `<app>-*.conf`, so `my-*.conf` files are never touched.
 
-Any of these works. Each writes the files as the master user, which is what
-nginx needs (see [Permissions](#permissions)).
+Rules for custom locations:
+- Never use `return` inside a block that includes `snippets/auth.conf` (`return` runs in nginx's rewrite phase before `auth_basic`, bypassing authentication).
+- Always validate with `sudo nginx -t` before reloading nginx.
 
-- **scp** from your computer (the SSH port is the one you chose at install):
-
-  ```bash
-  scp -P <ssh port> -r ./site/. you@box.example.com:/srv/www/
-  ```
-
-- **rsync** from your computer, which also deletes files you removed locally.
-  Use `-rlt`, not `-a`: `-a` would copy your computer's file group, and nginx
-  could not read the files.
-
-  ```bash
-  rsync -rlt --delete -e 'ssh -p <ssh port>' ./site/ you@box.example.com:/srv/www/
-  ```
-
-- **FTP over TLS** (FileZilla on your computer), logged in as the master user:
-  change to `/srv/www` and upload. The master user is not locked into its home
-  folder, FTP-only users are, so they cannot reach `/srv/www`.
-
-## Sub-folders
-
-### Public sub-folder
-
-Make a folder in `/srv/www`. That is all: `/srv/www/blog/index.html` is
-`https://box.example.com/blog/`.
-
-### Private sub-folder, behind the web login
-
-A page only you should see, with the same login as the apps. Add a small
-location file to nginx. Name it `my-<something>.conf`: removing an app deletes
-`/etc/nginx/apps/<app>.conf` and `<app>-*.conf`, and no app is called `my`.
+### Private sub-folder (behind the web login)
 
 ```bash
 sudo tee /etc/nginx/apps/my-private.conf >/dev/null <<'NGINX'
-# Authenticated: yes, the web login (my private pages in /srv/www/private/)
+# Authenticated: yes, master web login (/srv/www/private/)
 location /private/ {
     include snippets/auth.conf;
     root /srv/www;
@@ -108,110 +67,44 @@ NGINX
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-Now `/srv/www/private/` asks for the web login. Everything else in `/srv/www`
-stays public.
+### Directory listings (download folders)
 
-Two rules for your own location files:
-
-- Don't use `return` in a location that includes `snippets/auth.conf`. nginx
-  runs `return` before it checks the login, so the login would be skipped.
-- Always run `sudo nginx -t` before the reload. It finds typos while the old
-  config is still running.
-
-### Download folders with a file list
-
-Every file in `/srv/www` can be downloaded by its exact address, with no
-extra setup: `/srv/www/tools/edgesetup.exe` is
-`https://box.example.com/tools/edgesetup.exe`. Only the folder itself,
-`https://box.example.com/tools/`, is a 404. Someone needs the full link.
-
-To let a folder also show nginx's plain file list (click a file to download
-it), name it in a location file of your own. One file can hold one folder or
-several. Call it `my-website.conf` (or any `my-<name>.conf`), so no app's
-remove ever deletes it.
-
-**Example 1: one folder.** `/srv/www/tools` gets a public file list:
+Direct file URLs in `/srv/www` work out of the box, while directories return `404`. To enable nginx `autoindex` for specific folders (public or authenticated), put one `location` block per folder in `/etc/nginx/apps/my-website.conf`:
 
 ```bash
 sudo tee /etc/nginx/apps/my-website.conf >/dev/null <<'NGINX'
-# Authenticated: no, public on purpose (tools for colleagues)
-location /tools/ {
-    root /srv/www;
-    autoindex on;              # list the folder (and its sub-folders)
-    autoindex_exact_size off;  # sizes as 12K, 3M, 1G
-    autoindex_localtime on;    # times in the server's time zone
-
-    # Hidden files are not listed by autoindex; this also refuses them
-    # when someone types their name.
-    location ~ /\. {
-        return 404;
-    }
-}
-NGINX
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-**Example 2: several folders in the same file.** One block per folder.
-Here `/srv/www/tools` stays public, and `/srv/www/transfer` asks for the web
-login (`include snippets/auth.conf;` as the first line of its block):
-
-```bash
-sudo tee /etc/nginx/apps/my-website.conf >/dev/null <<'NGINX'
-# Authenticated: no, public on purpose (tools for colleagues)
+# Authenticated: no, public directory listing
 location /tools/ {
     root /srv/www;
     autoindex on;
     autoindex_exact_size off;
     autoindex_localtime on;
-    location ~ /\. {
-        return 404;
-    }
+    location ~ /\. { return 404; }
 }
 
-# Authenticated: yes, the web login (my own transfers)
+# Authenticated: yes, master web login
 location /transfer/ {
     include snippets/auth.conf;
     root /srv/www;
     autoindex on;
     autoindex_exact_size off;
     autoindex_localtime on;
-    location ~ /\. {
-        return 404;
-    }
+    location ~ /\. { return 404; }
 }
 NGINX
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-A third folder is one more block of the same shape. Change both the path
-after `location` and the comment.
+Use hard-to-guess names for public download folders (scanners probe `/files/`, `/download/`, etc.). For expiring or password-protected shares, use FileBrowser share links instead ([apps/filebrowser.md](apps/filebrowser.md)).
 
-What visitors get with example 2:
+### Folder outside `/srv/www`
 
-| Address | Answer |
-|---|---|
-| `https://box.example.com/` | 404 (no `index.html` in `/srv/www`) |
-| `https://box.example.com/tools/` | the file list |
-| `https://box.example.com/tools/.env` | 404 (hidden file) |
-| `https://box.example.com/transfer/` and its files | the web login first, then the list or the file |
-| `https://box.example.com/other/` | 404 (not named in the file) |
-| `https://box.example.com/other/file.txt` | the file (a direct link always works) |
-
-A public list shows everything in that folder to anyone who has the address,
-and scanners try common names like `/files/` or `/download/`. Pick a name that
-is hard to guess for a public folder, and keep only what may be public in it.
-For one-off private transfers, FileBrowser's share links can expire and have a
-password of their own.
-
-### A sub-folder from somewhere else
-
-Files that live outside `/srv/www`, for example `/srv/docs`, use `alias` (both
-paths end with `/`):
+Use `alias` (both paths ending with `/`):
 
 ```bash
 sudo install -d -m 2750 -o you -g www-data /srv/docs
 sudo tee /etc/nginx/apps/my-docs.conf >/dev/null <<'NGINX'
-# Authenticated: no, public on purpose (my documentation)
+# Authenticated: no, public documentation
 location /docs/ {
     alias /srv/docs/;
     index index.html;
@@ -220,48 +113,31 @@ NGINX
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-Add `include snippets/auth.conf;` inside the braces to put it behind the web
-login.
+Add `include snippets/auth.conf;` inside the block to require the web login.
 
-## A second domain
+## Hosting a second domain
 
-To serve a site under its own name, such as `www.example.com`, next to the
-apps on `box.example.com`:
+To serve a separate domain (e.g. `www.example.com`) alongside your apps without exposing apps on that domain:
 
-1. **DNS:** point `www.example.com` at the server (the same A/AAAA record as
-   `box.example.com`). Ports 80 and 443 are already open.
-
-2. **A folder for it:**
-
+1. Point `www.example.com` A/AAAA records to the server.
+2. Create its web root:
    ```bash
    sudo install -d -m 2750 -o you -g www-data /srv/www.example.com
    ```
-
-3. **A certificate.** sbox-pack's port 80 answers Let's Encrypt's check for
-   every name, so ask certbot for one with the same webroot. Then copy it into
-   place once with sbox-pack's deploy hook. certbot runs the hook by itself on
-   every renewal, but not after this first `certonly`.
-
+3. Issue a certificate using sbox-pack's ACME webroot and run the deploy hook once (certbot runs the hook automatically on renewals, not on initial `certonly`):
    ```bash
    sudo certbot certonly --webroot -w /var/www/acme --key-type ecdsa \
      -d www.example.com --cert-name www.example.com
    sudo RENEWED_LINEAGE=/etc/letsencrypt/live/www.example.com RENEWED_DOMAINS=www.example.com \
      /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy
    ```
-
-   The certificate now sits in `/etc/nginx/ssl/www.example.com/`. The
-   dashboard's Health page lists it, and it warns before it expires.
-
-4. **A site for it** in its own file. sbox-pack never touches other files in
-   `sites-available/`:
-
+   The cert lands in `/etc/nginx/ssl/www.example.com/` and is monitored automatically by the dashboard's Health page.
+4. Add a dedicated site config (sbox-pack ignores other files in `sites-available/`):
    ```bash
    sudo tee /etc/nginx/sites-available/www.example.com.conf >/dev/null <<'NGINX'
-   # Public site for www.example.com, files in /srv/www.example.com.
-   # http:// is redirected to https:// by sbox-pack's port 80 server.
    server {
        listen 443 ssl;
-       listen [::]:443 ssl;   # remove this line if the server has no IPv6
+       listen [::]:443 ssl;   # remove if the server has no IPv6
        http2 on;
        server_name www.example.com;
        server_tokens off;
@@ -282,42 +158,9 @@ apps on `box.example.com`:
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
-The apps stay on `box.example.com` only. `www.example.com/sonarr/` is a 404.
+To remove the second domain later, delete the symlink in `sites-enabled/`, reload nginx, and run `sudo certbot delete --cert-name www.example.com && sudo rm -r /etc/nginx/ssl/www.example.com`.
 
-To take the domain down again: remove the link in `sites-enabled/`, reload
-nginx, and delete the certificate with
-`sudo certbot delete --cert-name www.example.com` and
-`sudo rm -r /etc/nginx/ssl/www.example.com`.
+## Security notes
 
-## Permissions
-
-`/srv/www` belongs to the master user, with group `www-data` (the group nginx
-runs as) and mode `2750`. The `2` (setgid) makes every new file and folder
-inside get group `www-data` too, so nginx can read it, even an FTP upload
-(FTP creates files as `0660`). Other users on the server cannot read the
-folder.
-
-If a page shows **403 Forbidden** or **404**, check the file:
-
-```bash
-ls -l /srv/www/index.html     # group must be www-data, and it must be readable for the group
-```
-
-Files copied with `sudo cp` belong to root, and `rsync -a` copies keep the
-group from your computer. Fix both with:
-
-```bash
-sudo chown -R you:www-data /srv/www
-sudo chmod -R g+rX,g-w,o-rwx /srv/www
-sudo find /srv/www -type d -exec chmod g+s {} +
-```
-
-## Security
-
-- Everything in `/srv/www` is **public**. Don't put backups, `.env` files,
-  keys or passwords there. Hidden files are refused, but a `backup.zip` is
-  not.
-- Search engines and scanners will find a page at `/`. fail2ban keeps
-  banning the scanners that probe for `.env`, `.git/`, `wp-login.php` and the
-  like, whether or not you have a page.
-- The apps stay behind the web login. Your page doesn't change that.
+- Everything in `/srv/www` is public unless protected by a custom `auth.conf` location. Do not drop backups, keys, or `.env` files there.
+- fail2ban continues to ban scanners probing `.env`, `.git/`, `wp-login.php`, etc. regardless of whether `/srv/www` is populated.

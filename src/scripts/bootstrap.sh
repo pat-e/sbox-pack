@@ -9,9 +9,9 @@
 # Usage: bootstrap.sh [--dry-run] [--only base-tools|sources|unattended-upgrades]
 #
 # Order when --only is omitted:
-#   1. base-tools: apt-get update, then ca-certificates, curl and gnupg (to
-#      fetch and check repository keys), whiptail (the dialogs) and sudo (the
-#      master user's group). A minimal Debian 13 may have none of them.
+#   1. base-tools: apt-get update, then ca-certificates, curl, gnupg (to
+#      fetch and verify repository keys), git, whiptail (TUI dialogs), and
+#      sudo (for the master user). A minimal Debian 13 may lack some of these.
 #   2. sources: the eza and PowerShell repositories as deb822 .sources files,
 #      keys in /etc/apt/keyrings/. Their packages come later, with cli-tools.
 #   3. unattended-upgrades: Debian's security updates install themselves daily.

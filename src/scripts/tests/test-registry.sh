@@ -228,7 +228,7 @@ fi
 unset SBOX_MASTER SBOX_APPS
 ok "answers"
 
-# The brief's own example quotes values; a Windows editor adds a CR.
+# Quoted values and Windows CRLF line endings must parse cleanly.
 printf '%s\n' 'SBOX_MASTER="seed"' "SBOX_APPS='nginx sonarr'" $'SBOX_HOSTNAME=host.example.com\r' >"${answers}"
 sbox_load_answers "${answers}"
 [[ "${SBOX_MASTER}" == seed ]] || fail "double quotes were not removed: ${SBOX_MASTER}"
@@ -526,7 +526,7 @@ for want in "Step 8. qui: connect qBittorrent" "Step 5. Prowlarr: download clien
 done
 underlines=$(grep -c '^Step ' <<<"${out}")
 [[ "${underlines}" -eq 8 ]] || fail "guide has ${underlines} steps, not 8"
-[[ "${out}" != *"Ratio Rules"* ]] || fail "guide: the ratio rules step is back (the maintainer's own taste, dropped 2026-12-04)"
+[[ "${out}" != *"Ratio Rules"* ]] || fail "guide: unexpected Ratio Rules section in generated guide"
 # Every heading is underlined to its own length.
 awk '/^Step [0-9]+\. / { h = length($0); getline; if (length($0) != h || $0 !~ /^-+$/) bad = 1 } END { exit bad }' <<<"${out}" || fail "guide headings not underlined"
 ! grep -Eq '[0-9a-f]{32}' <<<"${out}" || fail "the guide contains something like a key"

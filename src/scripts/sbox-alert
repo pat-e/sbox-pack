@@ -108,17 +108,20 @@ def empty_store() -> dict[str, Any]:
     return {"version": 1, "alerts": [], "history": []}
 
 
-def load(path: Path) -> dict[str, Any]:
+def load(path: Path, *, repair: bool = True) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text())
     except FileNotFoundError:
         return empty_store()
     except (OSError, ValueError) as exc:
-        # A damaged store must not stop new alerts. Keep it for inspection.
-        aside = path.with_name(f"{path.name}.corrupt-{datetime.datetime.now():%Y%m%d%H%M%S}")
-        with contextlib.suppress(OSError):
-            path.replace(aside)
-        print(f"sbox-alert: {path} was unreadable ({exc}); moved aside to {aside}", file=sys.stderr)
+        if repair:
+            # A damaged store must not stop new alerts. Keep it for inspection.
+            aside = path.with_name(f"{path.name}.corrupt-{datetime.datetime.now():%Y%m%d%H%M%S}")
+            with contextlib.suppress(OSError):
+                path.replace(aside)
+            print(f"sbox-alert: {path} was unreadable ({exc}); moved aside to {aside}", file=sys.stderr)
+        else:
+            print(f"sbox-alert: {path} is unreadable ({exc})", file=sys.stderr)
         return empty_store()
     if not isinstance(data, dict) or not isinstance(data.get("alerts"), list):
         return empty_store()
@@ -313,8 +316,8 @@ def mdadm_boot_noise(event: str, md_device: str, mdstat: str) -> bool:
     """The pair mdadm's monitor reports at every start on servers whose arrays
     have no /dev/md/mdN name (see mdadm_alert): DeviceDisappeared, then
     NewArray, for an array /proc/mdstat lists as active the whole time.
-    Recorded straight into the history, so a reboot leaves nothing to ack
-    (maintainer's wish, 2026-12-05). Anything else stays an open alert."""
+    Recorded straight into the history so a reboot leaves nothing to ack;
+    anything else stays an open alert."""
     return event in ("DeviceDisappeared", "NewArray") and md_active(md_device, mdstat)
 
 
@@ -359,13 +362,13 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         print(f"sbox-alert: {severity}: {message}", file=sys.stderr)
         return 0
     if args and args[0] == "list":
-        for alert in load(store)["alerts"]:
+        for alert in load(store, repair=False)["alerts"]:
             state = "resolved" if alert.get("resolved") else ("acked" if alert.get("acked") else "open")
             print(f"{alert['last_seen']}  {state:8}  {alert['severity']:8}  x{alert['count']:<4} "
                   f"{alert['id']}  {alert['message']}")
         return 0
     if args and args[0] == "history":
-        for ep in load(store)["history"]:
+        for ep in load(store, repair=False)["history"]:
             print(f"{ep.get('opened')} .. {ep.get('resolved')}  {ep.get('severity')!s:8}  x{ep.get('seen')!s:<4} "
                   f"{ep.get('id')}  {ep.get('message')}")
         return 0
@@ -378,15 +381,26 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         print(f"sbox-alert: {gone} history entries deleted.")
         return 0
     if len(args) == 2 and args[0] == "ack":
-        with locked_store(store) as data:
+        found = False
+        closed = False
+        store.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        with open(store.with_name(store.name + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = load(store)
             for alert in data["alerts"]:
                 if alert.get("id") == args[1]:
+                    found = True
                     alert["acked"] = True
-                    if close_acked(data, {}):
-                        print(f"sbox-alert: {args[1]} closed (moved to the history).")
-                    return 0
-        print(f"sbox-alert: no alert with id {args[1]}", file=sys.stderr)
-        return 1
+                    if not alert.get("resolved") and alert.get("source") in EVENT_SOURCES:
+                        closed = resolve(data, args[1])
+                    save(store, data)
+                    break
+        if not found:
+            print(f"sbox-alert: no alert with id {args[1]}", file=sys.stderr)
+            return 1
+        if closed:
+            print(f"sbox-alert: {args[1]} closed (moved to the history).")
+        return 0
     if args and args[0] == "close-acked" and len(args) <= 2:
         acks = read_acks(Path(args[1] if len(args) == 2 else env.get("SBOX_DASH_ACKS", ACKS_DEFAULT)))
         with locked_store(store) as data:
@@ -400,8 +414,8 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         except ValueError as exc:
             print(f"sbox-alert: sync expects a JSON list on stdin: {exc}", file=sys.stderr)
             return 2
-        if not isinstance(conditions, list):
-            print("sbox-alert: sync expects a JSON list on stdin", file=sys.stderr)
+        if not isinstance(conditions, list) or any(not isinstance(c, dict) or not c.get("id") for c in conditions):
+            print("sbox-alert: sync expects a JSON list of objects with 'id' on stdin", file=sys.stderr)
             return 2
         with locked_store(store) as data:
             sync(data, args[1], conditions)

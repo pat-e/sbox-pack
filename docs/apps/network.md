@@ -1,56 +1,28 @@
-# Docker networks
+# Docker Networks
 
-All Docker apps run in one Compose project (`~/docker`), but not on one
-network. Docker lets a container reach only the containers that share one of
-its networks; containers on different networks cannot reach each other,
-neither by name nor by address.
+All Docker apps run in one Compose project (`~/docker`), segmented across five networks. Docker only routes container-to-container traffic between services that share a network.
 
-| Network (Docker name) | Apps | Why |
+| Compose network (Docker name) | Services | Purpose |
 |---|---|---|
-| `default` (`sbox_default`) | Sonarr, Prowlarr, SABnzbd, rTorrent, qBittorrent, qui, Jellyfin | the apps that talk to each other: Sonarr to Prowlarr, SABnzbd, qBittorrent and rTorrent; Prowlarr to Sonarr; qui to qBittorrent |
-| `flaresolverr` (`sbox_flaresolverr`) | FlareSolverr, Prowlarr | Prowlarr uses FlareSolverr as `http://flaresolverr:8191`; nothing else may |
-| `browser` (`sbox_browser`) | JDownloader, FileZilla, FileBrowser | apps that fetch or show outside content; they reach the internet but none of the other apps |
-| `syncthing` (`sbox_syncthing`) | Syncthing, alone | its GUI can share any folder of the home with another device |
+| `default` (`sbox_default`) | Sonarr, Prowlarr, SABnzbd, rTorrent, qBittorrent, qui | Media automation and download stack (`sonarr` ↔ `prowlarr`/download clients, `qui` → `qbittorrent`) |
+| `flaresolverr` (`sbox_flaresolverr`) | FlareSolverr, Prowlarr | Lets Prowlarr reach `http://flaresolverr:8191` without exposing other apps to FlareSolverr |
+| `browser` (`sbox_browser`) | JDownloader, FileZilla, FileBrowser | Containers that handle external web/file content; internet access only, isolated from the rest of the stack |
+| `syncthing` (`sbox_syncthing`) | Syncthing | Isolated alone because its GUI can share any directory in the master user's home |
+| `jellyfin` (`sbox_jellyfin`) | Jellyfin | Isolated alone because it has no nginx basic auth and does not talk to the automation stack |
 
-Every network reaches the internet. nginx reaches every app the same way as
-before: through the app's port on 127.0.0.1 (`docs/apps/nginx.md`), which
-does not depend on these networks. The public P2P ports (Syncthing's 22000,
-qBittorrent's and rTorrent's peer ports, [ports.md](ports.md)) are unchanged.
+Every network has outbound internet access. Host nginx still reaches each container via its `127.0.0.1` published port ([nginx.md](nginx.md)), and public P2P ports (`61963`, `42181`, `22000`) are unaffected ([ports.md](ports.md)).
 
-## Why networks and not a second login
+## Why segment networks
 
-The web login in front of every app (nginx, the master user) is the one
-login; Sonarr, Prowlarr, SABnzbd and Syncthing trust it and have no login of
-their own (single sign-on, [guide.md](../guide.md)). That login only guards
-the way in from outside. Inside Docker, every container on the same network
-could talk to those apps directly: before this split, a FlareSolverr browser
-on a hostile page, or JDownloader, could have opened Syncthing's GUI and
-shared `~/.ssh` with a device of the attacker's. Separate networks close that
-path without a second password to type.
+nginx basic auth protects external traffic, while Sonarr, Prowlarr, SABnzbd, and Syncthing rely on single sign-on with no second internal login ([guide.md](../guide.md)). Without network segmentation, a compromised headless browser in FlareSolverr or a bug in JDownloader could hit Syncthing's unauthenticated GUI over the Docker bridge and expose `~/.ssh` or other home files.
 
-What is left, on purpose:
+Accepted trade-offs:
+- **FlareSolverr ↔ Prowlarr:** share `flaresolverr` because Prowlarr must call FlareSolverr; this is the smallest group that keeps that integration working.
+- **`default` group:** Sonarr, Prowlarr, SABnzbd, rTorrent, qBittorrent, and qui need to talk to one another.
+- **`browser` group:** JDownloader, FileZilla, and FileBrowser already have read/write access to the home directory; FileBrowser's admin UI also requires its own login behind basic auth ([filebrowser.md](filebrowser.md)).
 
-- FlareSolverr and Prowlarr share a network, so FlareSolverr can reach
-  Prowlarr (Prowlarr's web UI has no login of its own). That is the smallest
-  group that keeps Prowlarr's link to FlareSolverr.
-- The apps on `default` still reach each other; they need to.
-- JDownloader, FileZilla and FileBrowser share `browser`. Each of them can
-  read and write the home already. FileBrowser's admin part needs its own
-  login (behind the web login); its share links are public
-  ([filebrowser.md](filebrowser.md)).
+## Updates and overrides
 
-## Updates and your own changes
+`sudo sbox update` re-renders `~/docker/docker-compose.yml` from `docker/compose.d/*.yml` and recreates any container whose attached networks changed (`sbox_docker_networks_apply`). Running containers restart; stopped ones stay stopped; config dirs under `~/docker/<app>/` are untouched. Unused project networks are pruned without touching unrelated Docker projects.
 
-`sudo sbox update` re-renders `~/docker/docker-compose.yml` from the
-fragments in `docker/compose.d/` and then re-creates every container whose
-networks differ from that file (`sbox_docker_networks_apply`): a running
-app is started again, a stopped one stays stopped; its settings and data in
-`~/docker/<app>` stay as they are. Networks of the project that no container
-uses any more, running or stopped, are removed; other projects' networks are
-never touched.
-
-Your own changes belong in `~/docker/docker-compose.override.yml` (sbox-pack
-never touches it); the update step then takes the networks the merged
-configuration names.
-
-With IPv6 on (`SBOX_DOCKER_IPV6=yes`), every network gets IPv6.
+Custom network or service overrides belong in `~/docker/docker-compose.override.yml`, which sbox-pack never modifies. When `SBOX_DOCKER_IPV6=yes` is set, all five networks get `enable_ipv6: true`.

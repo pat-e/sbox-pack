@@ -42,7 +42,7 @@ case "${1:-}" in
   "") ;;
   --dry-run) export SBOX_DRY_RUN=1 ;;
   -h | --help)
-    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *) usage_error "unknown argument: $1" ;;
@@ -63,7 +63,7 @@ ask_ssh_port() {
     while true; do
       ask port "SSH port. sshd listens on ${current} now. Another port keeps most scanners away; the firewall app opens whatever you choose." "${port}"
       if ! sbox_ssh_port_valid "${port}"; then
-        sbox_msgbox "Port ${port} is not usable: use 1-65535, and not a port another sbox-pack app uses (21, 80, 443, 40000-40100, 4196-5696, 22000, 42181, 51000 and the local app ports)."
+        sbox_msgbox "Port ${port} is not usable: use 1-65535, and not a port another sbox-pack app uses (21, 80, 443, 40000-40100, 22000, 42181, 51000, 61963 and the local app ports)."
         continue
       fi
       break

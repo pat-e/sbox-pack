@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# 0008-fastfetch.sh — the cli-tools app gained fastfetch (maintainer's wish,
-# 2026-12-02): install the package and renew the cli-tools block in the
-# master's ~/.bashrc, which now runs fastfetch when the master logs in over
-# SSH. The block is replaced in place between its marker lines; the rest of
+# 0008-fastfetch.sh — installs fastfetch for cli-tools and updates the
+# cli-tools block in the master's ~/.bashrc to show fastfetch on SSH login. The block is replaced in place between its marker lines; the rest of
 # ~/.bashrc is not touched. No-op without the cli-tools app.
 set -Eeuo pipefail
 SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"

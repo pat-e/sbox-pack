@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install/qui.sh — the qui app: qui (ghcr.io/autobrr/qui, pinned), a web UI for qBittorrent.
+# install/qui.sh — the qui app: qui (ghcr.io/autobrr/qui), a web UI for qBittorrent.
 # A Docker app: one service in the master user's ~/docker project
 # (docker/compose.d/qui.yml), started with profile "qui".
 #

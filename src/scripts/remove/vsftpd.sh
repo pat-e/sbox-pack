@@ -32,7 +32,7 @@ done
 
 sbox_require_root "removing vsftpd"
 sbox_systemctl disable --now vsftpd.service
-members=$(getent group ftponly | cut -d: -f4)
+members=$(getent group ftponly | cut -d: -f4 || true)
 if [[ -n "${members}" ]]; then
   warn "FTP-only accounts stay: ${members//,/ }. They cannot log in while vsftpd is stopped; sbox deluser removes them."
 fi

@@ -1,5 +1,4 @@
-# FileZilla (jlesage/filezilla, the maintainer's choice). The GUI runs in a
-# browser (noVNC). SECURE_CONNECTION=1 serves it over HTTPS inside the
+# FileZilla (jlesage/filezilla). The GUI runs in a browser (noVNC). SECURE_CONNECTION=1 serves it over HTTPS inside the
 # container, so nginx proxies to https://127.0.0.1:5800/. There is no login
 # of its own: only nginx's basic auth guards /ftp/.
 # Network "browser" (docs/apps/network.md): it reaches the internet, but

@@ -56,8 +56,10 @@ import http.server
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -76,10 +78,10 @@ ACTION_ARGS: dict[str, tuple[str, ...]] = {
     "disable": ("disable", "--now"),
 }
 SYSTEMCTL = "/usr/bin/systemctl"
-# The System box's facts, from fastfetch (cli-tools app; maintainer's wish
-# 2026-12-02): text only, no logo, no user config. Uptime, memory and disk
-# are left out (the page shows them already), and so are shell, terminal,
-# display and locale (they describe a login session, not the server).
+# The System box's facts, from fastfetch (cli-tools app): text only, no logo,
+# no user config. Uptime, memory and disk are left out (the page shows them
+# already), and so are shell, terminal, display and locale (they describe a
+# login session, not the server).
 FASTFETCH = "/usr/bin/fastfetch"
 FASTFETCH_MODULES = "OS:Host:Kernel:Packages:CPU:GPU:Swap:LocalIp"
 # Container buttons: what the page may ask for. Each runs the root oneshot
@@ -565,11 +567,19 @@ class Adapter:
         data = self.read_json(self.acks)
         return data if isinstance(data, dict) else {}
 
+    def _write_json_atomic(self, path: Path, payload: Mapping[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                json.dump(payload, handle, indent=1)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
     def save_acks(self, acks: Mapping[str, str]) -> None:
-        self.acks.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.acks.with_suffix(".tmp")
-        tmp.write_text(json.dumps(acks, indent=1))
-        os.replace(tmp, self.acks)
+        self._write_json_atomic(self.acks, acks)
 
     def load_cutoff(self) -> str | None:
         data = self.read_json(self.history_state)
@@ -577,10 +587,7 @@ class Adapter:
         return cutoff if isinstance(cutoff, str) else None
 
     def save_cutoff(self, cutoff: str) -> None:
-        self.history_state.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.history_state.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"cutoff": cutoff}, indent=1))
-        os.replace(tmp, self.history_state)
+        self._write_json_atomic(self.history_state, {"cutoff": cutoff})
 
 
 class SampleAdapter(Adapter):
@@ -704,6 +711,7 @@ class Dashboard:
         # meantime, shows "stopping…" and reads again until they are done.
         self.busy: dict[str, dict[str, str]] = {"containers": {}, "units": {}}
         self.busy_lock = threading.Lock()
+        self.state_lock = threading.Lock()
         self.cpu_prev: tuple[int, int] | None = None
         self.iowait: float | None = None
         self.net_prev: tuple[float, int, int] | None = None
@@ -772,14 +780,15 @@ class Dashboard:
         load = parse_loadavg(a.read_proc("loadavg"))
         btime = parse_btime(stat)
         health = a.read_json(a.health) or {}
-        acks = a.load_acks()
-        store = a.read_json(a.alerts)
-        # Forget acks of alerts that were resolved (or pruned), so a new
-        # occurrence shows up again.
-        live_ids = {x.get("id") for x in (store or {}).get("alerts", []) if not x.get("resolved")}
-        if any(k not in live_ids for k in acks):
-            acks = {k: v for k, v in acks.items() if k in live_ids}
-            a.save_acks(acks)
+        with self.state_lock:
+            acks = a.load_acks()
+            store = a.read_json(a.alerts)
+            # Forget acks of alerts that were resolved (or pruned), so a new
+            # occurrence shows up again.
+            live_ids = {x.get("id") for x in (store or {}).get("alerts", []) if not x.get("resolved")}
+            if any(k not in live_ids for k in acks):
+                acks = {k: v for k, v in acks.items() if k in live_ids}
+                a.save_acks(acks)
         units = a.units(list(self.whitelist))
         disks = health.get("disks") or []
         for d in disks:
@@ -842,6 +851,9 @@ class Dashboard:
 
     def _run_busy(self, kind: str, name: str, action: str, run: Any) -> tuple[bool, str]:
         with self.busy_lock:
+            current = self.busy[kind].get(name)
+            if current is not None:
+                return False, f"{name} is already busy ({current})"
             self.busy[kind][name] = action
         try:
             result: tuple[bool, str] = run(name, action)
@@ -883,20 +895,22 @@ class Dashboard:
         return text.encode(), f"sbox-alerts-{safe}-{today:%Y-%m-%d}.txt"
 
     def purge(self, choice: int | str, user: str) -> str:
-        cutoff = purge_cutoff(choice, self.adapter.load_cutoff(), datetime.datetime.now(datetime.UTC))
-        self.adapter.save_cutoff(cutoff)
+        with self.state_lock:
+            cutoff = purge_cutoff(choice, self.adapter.load_cutoff(), datetime.datetime.now(datetime.UTC))
+            self.adapter.save_cutoff(cutoff)
         what = "all" if choice == "all" else f"older than {choice} days"
         print(f"sbox-dash: {user or '-'} purged the alert history ({what}): hidden before {cutoff}",
               file=sys.stderr, flush=True)
         return cutoff
 
     def ack(self, alert_id: str) -> bool:
-        store = self.adapter.read_json(self.adapter.alerts) or {}
-        if alert_id not in {x.get("id") for x in store.get("alerts", [])}:
-            return False
-        acks = self.adapter.load_acks()
-        acks[alert_id] = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat()
-        self.adapter.save_acks(acks)
+        with self.state_lock:
+            store = self.adapter.read_json(self.adapter.alerts) or {}
+            if alert_id not in {x.get("id") for x in store.get("alerts", [])}:
+                return False
+            acks = self.adapter.load_acks()
+            acks[alert_id] = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat()
+            self.adapter.save_acks(acks)
         return True
 
 
@@ -973,6 +987,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           {"Content-Disposition": f'attachment; filename="{name}"'})
             else:
                 self.send_json(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except (OSError, ValueError) as exc:
             self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
@@ -1000,34 +1016,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json(400, {"error": "the body is not JSON"})
             return
         user = self.headers.get("X-Remote-User", "")
-        if sub == "/api/ack":
-            if not isinstance(body, dict) or set(body) != {"id"} or not isinstance(body["id"], str):
-                self.send_json(400, {"error": "the body must be exactly {\"id\": ...}"})
+        try:
+            if sub == "/api/ack":
+                if not isinstance(body, dict) or set(body) != {"id"} or not isinstance(body["id"], str):
+                    self.send_json(400, {"error": "the body must be exactly {\"id\": ...}"})
+                    return
+                ok = self.dash.ack(body["id"])
+                self.send_json(200 if ok else 404, {"ok": ok})
                 return
-            ok = self.dash.ack(body["id"])
-            self.send_json(200 if ok else 404, {"ok": ok})
-            return
-        if sub == "/api/purge":
-            choice = validate_purge(body)
-            if choice is None:
-                self.send_json(400, {"error": "the body must be exactly {\"older_than\": 30|60|90|\"all\"}"})
+            if sub == "/api/purge":
+                choice = validate_purge(body)
+                if choice is None:
+                    self.send_json(400, {"error": "the body must be exactly {\"older_than\": 30|60|90|\"all\"}"})
+                    return
+                self.send_json(200, {"ok": True, "cutoff": self.dash.purge(choice, user)})
                 return
-            self.send_json(200, {"ok": True, "cutoff": self.dash.purge(choice, user)})
-            return
-        if sub == "/api/container":
-            picked = validate_container_action(body, self.dash.containers)
-            if isinstance(picked, str):
-                self.send_json(403, {"error": picked})
+            if sub == "/api/container":
+                picked = validate_container_action(body, self.dash.containers)
+                if isinstance(picked, str):
+                    self.send_json(403, {"error": picked})
+                    return
+                ok, out = self.dash.container_action(*picked, user=user)
+                self.send_json(200 if ok else 502, {"ok": ok, "output": out})
                 return
-            ok, out = self.dash.container_action(*picked, user=user)
+            checked = validate_action(body, self.dash.whitelist)
+            if isinstance(checked, str):
+                self.send_json(403, {"error": checked})
+                return
+            ok, out = self.dash.action(*checked, user=user)
             self.send_json(200 if ok else 502, {"ok": ok, "output": out})
+        except (BrokenPipeError, ConnectionResetError):
             return
-        checked = validate_action(body, self.dash.whitelist)
-        if isinstance(checked, str):
-            self.send_json(403, {"error": checked})
-            return
-        ok, out = self.dash.action(*checked, user=user)
-        self.send_json(200 if ok else 502, {"ok": ok, "output": out})
+        except (OSError, ValueError) as exc:
+            self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
     def do_PUT(self) -> None:  # noqa: N802 (stdlib name)
         self.send_json(405, {"error": "method not allowed"})
@@ -1075,7 +1096,11 @@ def main(argv: list[str]) -> int:
         print("sbox-dash: refusing to listen on anything but the loopback address", file=sys.stderr)
         return 2
     Handler.dash = dash
-    httpd = http.server.ThreadingHTTPServer((listen, port), Handler)
+
+    class _Server(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if ":" in listen else socket.AF_INET
+
+    httpd = _Server((listen, port), Handler)
     httpd.daemon_threads = True
     stop = threading.Event()
     threading.Thread(target=samplers, args=(dash, stop), daemon=True).start()

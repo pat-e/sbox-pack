@@ -83,6 +83,7 @@ fragment_body() {
 fragment_networks() {
   awk '
     function indent(s) { match(s, /^ */); return RLENGTH }
+    FNR == 1 { in_nets = 0 }
     /^[[:space:]]*(#.*)?$/ { next }
     in_nets && indent($0) <= 4 { in_nets = 0 }
     in_nets {
@@ -176,7 +177,9 @@ cmd_install() {
     log "Unchanged: ${target}"
     return 0
   fi
-  diff -u --label "${target}" --label "${target} (new)" "${target}" "${tmp}" >&2 2>/dev/null || true
+  local old="${target}"
+  [[ -f "${old}" ]] || old=/dev/null
+  diff -u --label "${target}" --label "${target} (new)" "${old}" "${tmp}" >&2 2>/dev/null || true
   if sbox_dry_run; then
     rm -f -- "${tmp}"
     log "Would write ${target}."
@@ -202,7 +205,10 @@ case "${cmd}" in
   diff)
     current="$(sbox_docker_dir)/docker-compose.yml"
     [[ -f "${current}" ]] || current=/dev/null
-    diff -u --label "${current}" --label "rendered" "${current}" <(render) || true
+    tmp=$(mktemp)
+    trap 'rm -f -- "${tmp}"' EXIT
+    render >"${tmp}"
+    diff -u --label "${current}" --label "rendered" "${current}" "${tmp}" || true
     ;;
   install) cmd_install ;;
 esac

@@ -22,13 +22,13 @@ case "${1:-}" in
   "") ;;
   --show)
     tmp=$(mktemp)
-    SBOX_LOG="" sbox_firewall_render "${tmp}" >/dev/null 2>&1
+    trap 'rm -f -- "${tmp}"' EXIT
+    SBOX_LOG="" sbox_firewall_render "${tmp}" >/dev/null
     cat "${tmp}"
-    rm -f -- "${tmp}"
     exit 0
     ;;
   -h | --help)
-    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *) usage_error "unknown argument: $1" ;;

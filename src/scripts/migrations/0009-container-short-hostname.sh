@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 0009-container-short-hostname.sh — containers get the server's short name
-# (sbox-test, not sbox-test.example.com; maintainer's wish 2026-12-02).
+# 0009-container-short-hostname.sh — switches containers to the server's short
+# hostname (e.g. sbox-test instead of sbox-test.example.com).
 # SBOX_HOSTNAME in ~/docker/.env is changed only while it still holds the
 # full name sbox-pack wrote there (a name the user set stays). The update's
 # next step, docker compose up -d, then recreates each container once with

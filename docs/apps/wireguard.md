@@ -1,84 +1,60 @@
-# WireGuard: the server as an internet exit
+# WireGuard Exit Node
 
-The `wireguard` app makes this server an exit node: a peer (for example
-another server, a VPN client container, or a phone) sends all its traffic through the tunnel, and
-the server forwards it to the internet under its own address.
+The `wireguard` app configures the host as an IPv4 WireGuard exit node (`wg-quick@wg1000.service`), forwarding and masquerading peer traffic out the server's WAN interface.
 
-| Default | Value | Override (answers file or environment) |
+| Setting | Default | Override (answers / env) |
 |---|---|---|
-| Interface, unit | `wg1000`, `wg-quick@wg1000.service` | fixed |
-| Port | 51000/udp | `SBOX_WG_PORT` |
-| Subnet | `10.100.0.0/24`, server `10.100.0.1`, first peer `10.100.0.2` | `SBOX_WG_SUBNET` |
-| WAN interface | the one `ip route get 1.1.1.1` uses | `SBOX_WG_WAN` |
-| Endpoint (what peers connect to) | the WAN interface's IPv4 address | `SBOX_WG_ENDPOINT` |
-| DNS in new client configs | `1.1.1.1` | `SBOX_WG_DNS`, or `peer add --dns` |
+| Interface & unit | `wg1000` / `wg-quick@wg1000.service` | Fixed |
+| Listen port | `51000/udp` | `SBOX_WG_PORT` |
+| Tunnel subnet | `10.100.0.0/24` (server `.1`, first peer `.2`) | `SBOX_WG_SUBNET` |
+| WAN interface | Interface from `ip route get 1.1.1.1` | `SBOX_WG_WAN` |
+| Client endpoint | WAN interface's IPv4 address | `SBOX_WG_ENDPOINT` |
+| Client DNS | `1.1.1.1` | `SBOX_WG_DNS` or `peer add --dns` |
 
-The defaults use Swizzin's names, so a peer set up against a Swizzin server
-can keep its config. The exit is IPv4-only.
+The interface name and subnet match Swizzin's defaults so existing peer configs can migrate cleanly.
 
 ## Files
 
-| Path | Mode | What |
+| Path | Mode | Contents |
 |---|---|---|
-| `/etc/wireguard/wg1000.key` | 0600 root | the server's private key |
-| `/etc/wireguard/wg1000.conf` | 0600 root | written whole from the key and the peer files on every change. `SaveConfig = false`, no `PostUp`/`PostDown` |
-| `/etc/sbox-pack/wireguard/peers/<name>.peer`, `.psk` | 0600 root | a peer's public key and address; its preshared key |
-| `/etc/sbox-pack/wireguard/<name>.conf` | 0600 root | the peer's client config (holds the peer's private key) |
-| `/etc/sbox-pack/wireguard/<name>.vpn-client.env` | 0600 root | the same as environment variables for a VPN client container with a custom WireGuard provider (`VPN_SERVICE_PROVIDER=custom`, `WIREGUARD_*`) |
-| `~/.wireguard/<name>.conf`, `<name>.vpn-client.env` | 0600 master (dir 0700) | the master user's own copies of the two files above, as Swizzin keeps them (never the server key) |
-| `/etc/sbox-pack/nftables.d/wireguard.nft` | 0644 | forward chain and NAT, part of the firewall's `table inet sbox` |
-| `/etc/sysctl.d/90-sbox-forward.conf` | 0644 | `net.ipv4.ip_forward = 1` |
+| `/etc/wireguard/wg1000.key` | `0600 root` | Server private key |
+| `/etc/wireguard/wg1000.conf` | `0600 root` | Rendered whole on every change (`SaveConfig = false`, no `PostUp`/`PostDown`) |
+| `/etc/sbox-pack/wireguard/peers/<name>.peer`, `.psk` | `0600 root` | Peer public key, tunnel IP, and preshared key |
+| `/etc/sbox-pack/wireguard/<name>.conf` | `0600 root` | Full WireGuard client config (includes peer private key) |
+| `/etc/sbox-pack/wireguard/<name>.vpn-client.env` | `0600 root` | Same credentials formatted for custom WireGuard VPN containers (`VPN_SERVICE_PROVIDER=custom`, `WIREGUARD_*`) |
+| `~/.wireguard/<name>.conf`, `<name>.vpn-client.env`, `qr.sh`, `README.txt` | `0600`/`0700` master | Master user's readable copies of client configs plus QR helper (never the server key) |
+| `/etc/sbox-pack/nftables.d/wireguard.nft` | `0644` | Forward chain, MSS clamping, and NAT masquerade in `table inet sbox` |
+| `/etc/sysctl.d/90-sbox-forward.conf` | `0644` | `net.ipv4.ip_forward = 1` |
 
-No key is ever printed or passed as a command argument. Your own copies in
-`~/.wireguard/` need no sudo: copy a client config off the server (scp, SFTP),
-or show it as a QR code with `~/.wireguard/qr.sh <name>`
-(or `sudo sbox wg peer show <name> --qr`; both leave the comment lines out). The copies are written as the master
-user; `peer add`/`remove` keep them in step, `sudo sbox wg peer sync` re-creates
-them. The server's private key stays in `/etc/wireguard` (root only).
+Private keys are never printed to stdout or passed on command lines. Client copies in `~/.wireguard/` can be downloaded over SCP/SFTP without `sudo` or displayed as QR codes via `~/.wireguard/qr.sh <name>` (or `sudo sbox wg peer show <name> --qr`).
 
 ## Forwarding and NAT
 
-wg-quick only brings the interface up. Forwarding and NAT are in the firewall
-fragment, which the `nftables` app loads together with its input rules:
+`wg-quick` only manages the interface. Routing, filtering, and NAT live in `/etc/sbox-pack/nftables.d/wireguard.nft` (loaded atomically with `table inet sbox`):
 
-- a `forward` chain with policy **drop**: replies (`established,related`),
-  peers to the WAN (`iifname wg1000 oifname <wan> ip saddr <subnet>`), and
-  Docker's bridges (`docker0`, `br-*`; Docker's own chains filter those);
-- MSS clamping for tunnelled TCP;
-- `masquerade` for the subnet out of the WAN interface.
+- **`forward` chain (policy `drop`):** allows `established,related`, tunnel traffic from `<subnet>` on `wg1000` out `<wan>`, and Docker bridge traffic (`docker0`, `br-*`). Drops peer-to-peer, peer-to-container, and container-to-peer forwarding (`iifname "wg1000" drop`, `oifname "wg1000" drop`).
+- **TCP MSS clamping:** adjusts MSS to route MTU on `wg1000` so 1420-byte tunnel packets don't stall.
+- **`postrouting` NAT:** masquerades `<subnet>` leaving `<wan>`.
 
-Peers cannot reach each other or the containers. Inbound, the tunnel is
-subject to the same input rules as the internet (only the open ports).
+Inbound traffic from peers to the host itself follows the same `input` rules as the internet.
 
-**Docker:** a forwarded packet must pass every forward chain, Docker's
-`ip filter FORWARD` too. When Docker switches forwarding on itself it sets
-that chain's policy to DROP, unless `/etc/docker/daemon.json` has
-`"ip-forward-no-drop": true`. The `docker` app's `daemon.json` has it, so
-the chain above decides. `sudo sbox wg --status` warns if the policy is DROP.
+**Docker interaction:** forwarded packets must pass both nftables and Docker's `ip filter FORWARD` chain. Because `/etc/docker/daemon.json` sets `"ip-forward-no-drop": true`, Docker leaves `FORWARD` policy at `ACCEPT` so `table inet sbox` stays authoritative. `sudo sbox wg --status` warns if `FORWARD` is set to `DROP`.
 
-## Commands
+## Managing peers
 
-```
-sudo sbox wg peer add <name> [--dns IP]   # next free address, new keys + preshared key
-sudo sbox wg peer list                    # address, last handshake, transfer
-sudo sbox wg peer show <name> [--qr]      # file paths; --qr prints the client config as a QR code
-sudo sbox wg peer remove <name>           # also its copies in ~/.wireguard
-sudo sbox wg peer sync                    # re-create the copies in ~/.wireguard
-sudo sbox wg --status                     # interface, peers, forwarding, NAT, Docker
+```bash
+sudo sbox wg peer add <name> [--dns IP]   # allocate next IP, generate keypair + PSK
+sudo sbox wg peer list                    # show IPs, last handshake, transfer stats
+sudo sbox wg peer show <name> [--qr]      # print file paths (--qr displays client QR code)
+sudo sbox wg peer remove <name>           # revoke peer and delete ~/.wireguard copies
+sudo sbox wg peer sync                    # regenerate ~/.wireguard client copies
+sudo sbox wg --status                     # check interface, peers, forwarding, NAT, Docker
 ```
 
-A running interface is updated in place (`wg syncconf`), so connected peers
-stay connected.
+Changes apply live via `wg syncconf` without dropping active sessions.
 
-## Importing an existing server
+## Importing an existing config
 
-`install.sh --import <dir>` imports `<dir>/wireguard/wg1000.conf`, a copy of
-the old server's `/etc/wireguard/wg1000.conf`. sbox-pack takes from it the
-server key, `ListenPort`, the subnet (a bare `Address = 10.100.0.1` counts as
-a /24) and each `[Peer]` (public key, preshared key, its single address in
-`AllowedIPs`). `PostUp`/`PostDown` and everything else are dropped. The first
-imported peer is named after the master user. Existing peers need no change,
-as long as the endpoint address stays the same.
+`install.sh --import <dir>` reads `<dir>/wireguard/wg1000.conf` and extracts the server private key, `ListenPort`, subnet (a bare `Address = 10.100.0.1` defaults to `/24`), and each `[Peer]` section (`PublicKey`, `PresharedKey`, single `/32` `AllowedIPs`). `PostUp`/`PostDown` hooks are dropped. Peer names are taken from `# Name = ...` comments when present; otherwise the first peer defaults to the master username.
 
-A re-run, and `sbox remove wireguard` without `--purge`, keep the key and
-the peers. `--purge` deletes them.
+Re-runs and `sbox remove wireguard` preserve keys and peers; `--purge` deletes them.

@@ -1,4 +1,5 @@
 198.51.100.20 - - [29/Nov/2026:13:00:01 +0000] "POST /jellyfin/Users/AuthenticateByName HTTP/2.0" 401 0 "-" "Jellyfin-Web"
+198.51.100.20 - - [29/Nov/2026:13:00:02 +0000] "POST /jellyfin/users/authenticatebyname HTTP/2.0" 401 0 "-" "curl/8.0"
 198.51.100.21 - - [29/Nov/2026:13:00:02 +0000] "POST /filebrowser/api/auth/login?username=admin HTTP/2.0" 401 44 "-" "Mozilla/5.0"
 198.51.100.22 - - [29/Nov/2026:13:00:03 +0000] "GET /sonarr/api/v3/system/status?apikey=wrong HTTP/1.1" 401 0 "-" "python-requests"
 198.51.100.23 - - [29/Nov/2026:13:00:04 +0000] "GET /prowlarr/api/v1/indexer HTTP/1.1" 401 0 "-" "curl/8.0"

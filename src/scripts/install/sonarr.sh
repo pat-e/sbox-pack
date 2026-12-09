@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install/sonarr.sh — the sonarr app: Sonarr (lscr.io/linuxserver/sonarr, pinned).
+# install/sonarr.sh — the sonarr app: Sonarr (lscr.io/linuxserver/sonarr).
 # A Docker app: one service in the master user's ~/docker project
 # (docker/compose.d/sonarr.yml), started with profile "sonarr".
 #

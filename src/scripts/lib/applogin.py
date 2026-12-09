@@ -18,7 +18,6 @@ Subcommands (the containers that read these files are stopped meanwhile):
   qbittorrent-seeding CONF            seeding settings for a new qBittorrent
                                       (QBT_SEEDING: queueing off, no limits on
                                       connections and upload slots, ...)
-  syncthing-conf CONFIG_XML USER      <gui><user>/<password> (stdin: bcrypt)
   filebrowser-login BASE USER [--change-required]
                                       FileBrowser Quantum: test the login of
                                       USER (stdin: password); exit 4 when it
@@ -35,9 +34,6 @@ Subcommands (the containers that read these files are stopped meanwhile):
   qbittorrent-bypass CONF CIDR        login bypass for CIDR only (the gateway)
   arr-external BASE CONFIG_XML VER    Sonarr/Prowlarr trust the proxy's login
                                       (the API still needs its key)
-  arr-api BASE CONFIG_XML VER USER    Sonarr/Prowlarr: Forms login through
-                                      their API, key from config.xml (stdin:
-                                      password; the container is running)
   arr-rootfolder BASE CONFIG_XML VER PATH
                                       Sonarr: PATH as a root folder through
                                       its API, unless it has it already
@@ -68,6 +64,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -217,14 +214,11 @@ def qbittorrent_save_path(text: str, path: str) -> tuple[str, bool]:
     return "\n".join(out) + "\n", True
 
 
-# Seeding settings for a new qBittorrent (maintainer's wish 2026-12-04), as
-# Saltbox's qBittorrent image writes them at its first start: Torrent Queueing
-# off (the image has it on, 5 active torrents at most, the rest wait "Queued"
-# and do not seed), no limit on connections and upload slots, a large file
-# pool and send buffers, more connection attempts per second, files
-# preallocated, no UPnP/NAT-PMP. Not taken from Saltbox: BTProtocol=TCP (it
-# switches uTP off; sbox-pack opens the UDP peer port for it) and automatic
-# torrent management (it moves downloads into category folders).
+# Seeding settings for a new qBittorrent install, matching Saltbox's defaults:
+# Torrent Queueing off (the upstream image caps active torrents at 5), no limit
+# on connections or upload slots, large file pool and send buffers, more
+# connection attempts per second, file preallocation, no UPnP/NAT-PMP. Leaves
+# uTP enabled (UDP peer port is open) and automatic torrent management off.
 QBT_SEEDING = {
     "[BitTorrent]": {
         "Session\\QueueingSystemEnabled": "false",
@@ -277,32 +271,14 @@ def qbittorrent_seeding(text: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def syncthing_conf(text: str, user: str, bcrypt: str) -> str:
-    root = ET.fromstring(text)
-    gui = root.find("gui")
-    if gui is None:
-        raise SystemExit("applogin: config.xml has no <gui> section")
-    for tag, val in (("user", user), ("password", bcrypt)):
-        node = gui.find(tag)
-        if node is None:
-            node = ET.SubElement(gui, tag)
-        node.text = val
-    return ET.tostring(root, encoding="unicode") + "\n"
-
-
 def syncthing_setup(text: str, home: str, first: bool = False) -> tuple[str, bool]:
-    """Syncthing as sbox-pack sets it up; returns (text, changed).
+    """Configure Syncthing for sbox-pack; returns (text, changed).
 
-    Always: no GUI login of Syncthing's own; nginx's web login is the login
-    (single sign-on, maintainer's decision 2026-11-30).
+    Always removes Syncthing's own GUI login (nginx handles authentication).
 
-    first (only on the first setup; afterwards these are the user's settings
-    and nothing changes them again, maintainer's wish 2026-12-01):
-    - <insecureAdminAccess>true: no warning on every page that the GUI has
-      no password (Syncthing cannot see nginx's login in front of it).
-    - The path a new folder starts with (<defaults><folder path>): Syncthing's
-      "~" is /config inside the container, so it becomes HOME/sync as a full
-      path (the home is mounted at the same path).
+    When first=True (initial setup only, tracked by adjusted.txt):
+    - sets <insecureAdminAccess>true to hide the no-password warning;
+    - sets default folder path to HOME/sync (since ~ resolves to /config).
     """
     root = ET.fromstring(text)
     gui = root.find("gui")
@@ -380,6 +356,9 @@ def filebrowser_login(base: str, user: str, password: str, interim: str | None =
             return 4
         print(f"applogin: FileBrowser answered {exc.code}: {text[:200]}", file=sys.stderr)
         return 1
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"applogin: FileBrowser request failed: {exc}", file=sys.stderr)
+        return 1
 
 
 def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None) -> tuple[int, Any]:
@@ -389,9 +368,14 @@ def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read()
-            return resp.status, json.loads(raw) if raw.strip() else None
+            try:
+                return resp.status, json.loads(raw) if raw.strip() else None
+            except ValueError:
+                return resp.status, None
     except urllib.error.HTTPError as exc:
         return exc.code, None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 0, None
 
 
 def arr_key(config_xml: Path) -> dict[str, str]:
@@ -400,18 +384,6 @@ def arr_key(config_xml: Path) -> dict[str, str]:
     if not found:
         raise SystemExit(f"applogin: no API key in {config_xml}")
     return {"X-Api-Key": found.group(1)}
-
-
-def arr_api(base: str, config_xml: Path, ver: str, user: str, password: str) -> None:
-    key = arr_key(config_xml)
-    code, host = http("GET", f"{base}/api/{ver}/config/host", headers=key)
-    if code != 200 or not isinstance(host, dict):
-        raise SystemExit(f"applogin: GET config/host answered {code}")
-    host.update(authenticationMethod="forms", authenticationRequired="enabled",
-                username=user, password=password, passwordConfirmation=password)
-    code, new = http("PUT", f"{base}/api/{ver}/config/host/{host['id']}", host, headers=key)
-    if code not in (200, 202) or not isinstance(new, dict) or new.get("username") != user:
-        raise SystemExit(f"applogin: PUT config/host answered {code}")
 
 
 def arr_external(base: str, config_xml: Path, ver: str) -> None:
@@ -471,9 +443,8 @@ def arr_clients_password(base: str, config_xml: Path, ver: str, user: str, passw
 
 
 def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
-    """Readies SABnzbd as Sonarr's and Prowlarr's download client (host
-    sabnzbd, port 8080, categories sonarr and prowlarr: the maintainer's
-    names); 3 if it was ready already. Three things:
+    """Configure SABnzbd for Sonarr and Prowlarr (host sabnzbd:8080,
+    categories sonarr and prowlarr); returns 3 if already configured. Three steps:
     - with HOME: its folders under HOME/Downloads (incomplete, complete, and
       import as the watched folder) instead of the image's defaults under
       /config, which Sonarr cannot see ("download client SABnzbd places
@@ -601,6 +572,14 @@ def jellyfin_wizard(base: str, user: str, password: str) -> int:
     return 0
 
 
+def _valid_ipv4_host_cidr(text: str) -> bool:
+    try:
+        net = ipaddress.IPv4Network(text, strict=True)
+    except ValueError:
+        return False
+    return "/" in text and net.prefixlen == 32
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -621,9 +600,6 @@ def main(argv: list[str]) -> int:
     elif cmd == "qbittorrent-seeding" and len(args) == 1:
         conf = Path(args[0])
         write_atomic(conf, qbittorrent_seeding(conf.read_text(encoding="utf-8")))
-    elif cmd == "syncthing-conf" and len(args) == 2:
-        conf = Path(args[0])
-        write_atomic(conf, syncthing_conf(conf.read_text(encoding="utf-8"), args[1], secret_from_stdin()))
     elif cmd == "filebrowser-login" and len(args) in (2, 3) and args[2:] in ([], ["--change-required"]):
         password = secret_from_stdin()
         interim = secret_from_stdin() if args[2:] else None
@@ -635,13 +611,11 @@ def main(argv: list[str]) -> int:
             return 0 if changed else 3
         if changed:
             write_atomic(conf, new_text)
-    elif cmd == "qbittorrent-bypass" and len(args) == 2 and re.fullmatch(r"[0-9.]+/32", args[1]):
+    elif cmd == "qbittorrent-bypass" and len(args) == 2 and _valid_ipv4_host_cidr(args[1]):
         conf = Path(args[0])
         write_atomic(conf, qbittorrent_bypass(conf.read_text(encoding="utf-8"), args[1]))
     elif cmd == "arr-external" and len(args) == 3:
         arr_external(args[0], Path(args[1]), args[2])
-    elif cmd == "arr-api" and len(args) == 4:
-        arr_api(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "arr-rootfolder" and len(args) == 4 and args[3].startswith("/"):
         return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
     elif cmd == "sabnzbd-arr" and len(args) in (2, 3) and (len(args) == 2 or args[2].startswith("/")):
