@@ -39,6 +39,7 @@ sbox_master_dir "${dir}/website"
 sbox_master_dir "${dir}/website/nginx"
 sbox_master_dir "${dir}/website/nginx/site-confs"
 sbox_master_seed "${SBOX_ROOT}/docker/seed/website/default.conf" "${dir}/website/nginx/site-confs/default.conf"
+sbox_master_seed "${SBOX_ROOT}/docker/seed/website/browsing.conf" "${dir}/website/nginx/browsing.conf"
 
 sbox_docker_app_install website "${home}/website"
 sbox_install_file "${SBOX_ROOT}/nginx/snippets/website.conf" /etc/nginx/snippets/website.conf 0644

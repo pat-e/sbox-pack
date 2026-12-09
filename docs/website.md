@@ -38,9 +38,37 @@ printf '<?php echo "Hello from PHP " . PHP_VERSION; ?>\n' > ~/website/hello/inde
 
 Open `https://<host>/hello/` to verify PHP execution.
 
+## Directory listings (`browsing.conf`)
+
+Folders without an index file return `404` by default. To turn on clickable directory listings for specific folders inside `~/website`, edit **`~/docker/website/nginx/browsing.conf`** (seeded once with commented examples, never overwritten by updates, and included automatically by `default.conf`):
+
+```nginx
+# One folder (~/website/tools/ -> https://<host>/tools/)
+location /tools/ {
+    autoindex on;
+    autoindex_exact_size off;  # human sizes (12K, 3M)
+    autoindex_localtime on;    # container timezone
+}
+
+# Or several folders in one block
+location ~ ^/(?:tools|downloads)/ {
+    autoindex on;
+    autoindex_exact_size off;
+    autoindex_localtime on;
+}
+```
+
+Validate and reload nginx inside the container (instant, no container restart needed):
+
+```bash
+docker exec website nginx -t && docker exec website nginx -s reload
+```
+
+Hidden files (`.env`, `.git/`, …) remain blocked (`404`) even inside listed folders.
+
 ## Customizing container nginx / PHP
 
-The container's site config is seeded once at `~/docker/website/nginx/site-confs/default.conf` (`src/docker/seed/website/default.conf`) and owned by you afterwards. Edit it for custom rewrites, `autoindex` download folders, or PHP settings (`~/docker/website/php/www2.conf`), then restart:
+The container's main site config is seeded once at `~/docker/website/nginx/site-confs/default.conf` (`src/docker/seed/website/default.conf`) and owned by you afterwards. Edit it for custom rewrites, or edit `~/docker/website/php/www2.conf` for PHP settings, then restart:
 
 ```bash
 cd ~/docker && docker compose restart website
