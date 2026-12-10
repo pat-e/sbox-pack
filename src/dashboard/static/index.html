@@ -280,7 +280,7 @@ async function post(path, body) {
   return data;
 }
 
-// ---- live network (1 s) and IOWait (10 s, computed by the server) ----
+// ---- live network (1 s), CPU usage and IOWait (5 s, computed by the server) ----
 const hist = []; let lastLive = null;
 function drawGraph() {
   const c = $("netgraph"), g = c.getContext("2d"), w = c.width, h = c.height;
@@ -297,29 +297,38 @@ function drawGraph() {
 }
 async function live() {
   try {
+    const prevCpu = lastLive ? lastLive.cpu_pct : undefined;
+    const prevIo = lastLive ? lastLive.iowait_pct : undefined;
     const d = await get("api/live"); lastLive = d;
     $("iface").textContent = d.interface ? "(" + d.interface + ")" : "";
     $("rx").textContent = rate(d.rx_per_s); $("tx").textContent = rate(d.tx_per_s);
     hist.push({ rx: d.rx_per_s, tx: d.tx_per_s }); if (hist.length > 120) hist.shift();
     drawGraph();
+    if (lastOverview && (d.cpu_pct !== prevCpu || d.iowait_pct !== prevIo)) renderGlance(lastOverview);
   } catch (e) { $("status").textContent = e.message; }
 }
 
 // ---- overview (60 s) ----
 function renderGlance(o) {
-  const l = o.load, m = o.memory, io = lastLive ? lastLive.iowait_pct : null;
+  const m = o.memory;
+  const cpu = lastLive && lastLive.cpu_pct != null ? lastLive.cpu_pct : o.cpu_pct;
+  const io = lastLive && lastLive.iowait_pct != null ? lastLive.iowait_pct : o.iowait_pct;
+  const cpuLevel = cpu == null ? "" : cpu > 90 ? "red" : cpu > 75 ? "yellow" : "green";
   fill($("glance"), [
-    el("div", { class: "tile " + l.level }, el("div", { class: "label" }, el("span", { class: "dot" }), "Load"),
-      el("div", { class: "big", text: l.percent + " %" }), el("div", { class: "muted", text: `${l["1"]} / ${l["5"]} / ${l["15"]}` })),
+    el("div", { class: "tile" + (cpuLevel ? " " + cpuLevel : "") },
+      el("div", { class: "label" }, el("span", { class: "dot" }), "CPU"),
+      el("div", { class: "big", text: cpu == null ? "…" : cpu + " %" }),
+      bar(cpu ?? 0, cpu > 90 ? "red" : cpu > 75 ? "yellow" : "")),
     el("div", { class: "tile" }, el("div", { class: "label", text: "RAM used" }), el("div", { class: "big", text: m.used_pct + " %" }),
       bar(m.used_pct, m.used_pct > 90 ? "red" : m.used_pct > 75 ? "yellow" : "")),
-    el("div", { class: "tile" }, el("div", { class: "label", text: "IOWait" }), el("div", { class: "big", text: io == null ? "…" : io + " %" })),
+    el("div", { class: "tile" }, el("div", { class: "label", text: "IOWait" }), el("div", { class: "big", text: io == null ? "…" : io + " %" }),
+      bar(io ?? 0, io > 50 ? "red" : io > 25 ? "yellow" : "")),
     el("div", { class: "tile" }, el("div", { class: "label", text: "Uptime" }), el("div", { class: "big", text: dur(o.uptime_s) })),
   ]);
 }
 function renderSystem(o) {
   const l = o.load;
-  fill($("system"), [["Load 1 / 5 / 15", `${l["1"]} / ${l["5"]} / ${l["15"]}`], ["Percent utilized", l.percent + " %"], ["CPU cores", o.cpus]]
+  fill($("system"), [["Load 1 / 5 / 15", `${l["1"]} / ${l["5"]} / ${l["15"]}`], ["CPU cores", o.cpus]]
     .flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
   // fastfetch's text (cli-tools app); empty without it.
   fill($("sysinfo"), (o.sysinfo || []).flatMap(([k, v]) => [el("span", { class: "k", text: k }), el("span", { text: v })]));
@@ -599,7 +608,6 @@ async function network() {
 showPage(); live(); overview(); network();
 setInterval(live, 1000);
 setInterval(overview, 60000);
-setInterval(() => { if (lastOverview) renderGlance(lastOverview); }, 10000); // IOWait
 setInterval(network, 600000);
 </script>
 </body>

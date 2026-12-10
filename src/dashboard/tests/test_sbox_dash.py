@@ -33,13 +33,14 @@ class FormulaTest(unittest.TestCase):
         m = dash.parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\n")
         self.assertEqual(m, {"total": 1024000, "available": 409600, "used": 614400, "used_pct": 60.0})
 
-    def test_iowait_delta(self) -> None:
+    def test_cpu_and_iowait_delta(self) -> None:
         a = dash.parse_cpu_times("cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\n")
         b = dash.parse_cpu_times("cpu  150 0 150 850 150 0 0 0 0 0\n")
-        self.assertEqual(a, (100, 1000))
-        self.assertEqual(dash.iowait_pct(None, a), None)
-        self.assertEqual(dash.iowait_pct(a, b), 16.7)  # 50 of 300 jiffies
-        self.assertIsNone(dash.iowait_pct(b, b))
+        self.assertEqual(a, (200, 100, 1000))
+        self.assertIsNone(dash.cpu_percentages(None, a))
+        # Delta: active=100, iowait=50, idle=150, total=300 -> CPU 33.3 %, IOWait 16.7 %.
+        self.assertEqual(dash.cpu_percentages(a, b), (33.3, 16.7))
+        self.assertIsNone(dash.cpu_percentages(b, b))
 
     def test_iec_units(self) -> None:
         self.assertEqual(dash.iec(0), "0 B")

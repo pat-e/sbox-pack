@@ -161,7 +161,7 @@ Targeting specific Docker apps (`sudo sbox update sonarr qbittorrent`) runs only
 Available at `https://<host>/panel/`. Unauthenticated requests redirect to `/panel/login/`, which validates your master web credentials against nginx basic auth so the browser caches them for all apps in the session (fail2ban counts failed attempts the same way).
 
 Pages:
-- **Overview:** load, RAM, IOWait, uptime, open alerts, service & container controls, system summary (`fastfetch` + global IPv6), disk usage, live network speed, and vnStat totals.
+- **Overview:** CPU usage, RAM, IOWait, uptime, open alerts, service & container controls, system summary (`fastfetch` + global IPv6), disk usage, live network speed, and vnStat totals.
 - **Containers:** status, uptime, and image for each container, with start/stop/restart controls (`docker compose start|stop|restart` — never silently pulls/switches images).
 - **Health:** active alerts (with acknowledge support), failed systemd units, mdadm RAID, SMART, certificate expiry, systemd timers, fail2ban bans, and WireGuard peers. Empty blocks are hidden automatically.
 - **Alerts:** active alerts and resolved alert history (last 1000 episodes on disk), text export, and UI history purge filters (hard delete via `sudo sbox-alert purge <days|all>`).

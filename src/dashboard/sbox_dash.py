@@ -207,26 +207,31 @@ def parse_meminfo(text: str) -> dict[str, int]:
             "used_pct": round(100.0 * used / total, 1) if total else 0.0}
 
 
-def parse_cpu_times(text: str) -> tuple[int, int]:
-    """(iowait, total) jiffies from the aggregate 'cpu' line of /proc/stat."""
+def parse_cpu_times(text: str) -> tuple[int, int, int]:
+    """(active, iowait, total) jiffies from the aggregate 'cpu' line of /proc/stat."""
     for line in text.splitlines():
         if line.startswith("cpu "):
             fields = [int(x) for x in line.split()[1:]]
             # user nice system idle iowait irq softirq steal guest guest_nice;
             # guest time is already counted in user/nice.
             total = sum(fields[:8])
-            return fields[4], total
+            idle = fields[3]
+            iowait = fields[4]
+            active = max(total - idle - iowait, 0)
+            return active, iowait, total
     raise ValueError("no cpu line in /proc/stat")
 
 
-def iowait_pct(prev: tuple[int, int] | None, cur: tuple[int, int]) -> float | None:
-    """Delta iowait / delta total jiffies between two samples, in percent."""
+def cpu_percentages(prev: tuple[int, int, int] | None, cur: tuple[int, int, int]) -> tuple[float, float] | None:
+    """(cpu_pct, iowait_pct) between two /proc/stat samples, each clamped to 0..100."""
     if prev is None:
         return None
-    d_total = cur[1] - prev[1]
+    d_total = cur[2] - prev[2]
     if d_total <= 0:
         return None
-    return round(100.0 * (cur[0] - prev[0]) / d_total, 1)
+    cpu = min(max(100.0 * (cur[0] - prev[0]) / d_total, 0.0), 100.0)
+    io = min(max(100.0 * (cur[1] - prev[1]) / d_total, 0.0), 100.0)
+    return round(cpu, 1), round(io, 1)
 
 
 def parse_btime(text: str) -> int | None:
@@ -712,7 +717,8 @@ class Dashboard:
         self.busy: dict[str, dict[str, str]] = {"containers": {}, "units": {}}
         self.busy_lock = threading.Lock()
         self.state_lock = threading.Lock()
-        self.cpu_prev: tuple[int, int] | None = None
+        self.cpu_prev: tuple[int, int, int] | None = None
+        self.cpu_pct: float | None = None
         self.iowait: float | None = None
         self.net_prev: tuple[float, int, int] | None = None
         self.net_rate: dict[str, Any] = {"rx": 0.0, "tx": 0.0}
@@ -756,22 +762,22 @@ class Dashboard:
                                      "tx": max(tx - self.net_prev[2], 0) / dt}
             self.net_prev = (now, rx, tx)
 
-    # Called every 10 seconds.
+    # Called every 5 seconds.
     def sample_cpu(self) -> None:
         try:
             cur = parse_cpu_times(self.adapter.read_proc("stat"))
         except (OSError, ValueError):
             return
         with self.lock:
-            value = iowait_pct(self.cpu_prev, cur)
-            if value is not None:
-                self.iowait = value
+            vals = cpu_percentages(self.cpu_prev, cur)
+            if vals is not None:
+                self.cpu_pct, self.iowait = vals
             self.cpu_prev = cur
 
     def live(self) -> dict[str, Any]:
         with self.lock:
             return {"interface": self.interface(), "rx_per_s": self.net_rate["rx"], "tx_per_s": self.net_rate["tx"],
-                    "iowait_pct": self.iowait}
+                    "cpu_pct": self.cpu_pct, "iowait_pct": self.iowait}
 
     def overview(self) -> dict[str, Any]:
         a = self.adapter
@@ -799,11 +805,15 @@ class Dashboard:
         now = time.monotonic()
         if self.sysinfo_cache is None or now - self.sysinfo_cache[0] > 300:
             self.sysinfo_cache = (now, a.sysinfo())
+        with self.lock:
+            cpu_pct, iowait = self.cpu_pct, self.iowait
         return {
             "host": health.get("host"),
             "now": int(time.time()),
             "uptime_s": int(time.time() - btime) if btime else None,
             "cpus": ncpu,
+            "cpu_pct": cpu_pct,
+            "iowait_pct": iowait,
             "sysinfo": self.sysinfo_cache[1],
             "load": {"1": load[0], "5": load[1], "15": load[2], **load_status(load[0], ncpu)},
             "memory": mem | {"used_h": iec(mem["used"]), "total_h": iec(mem["total"]),
@@ -1060,7 +1070,7 @@ def samplers(dash: Dashboard, stop: threading.Event) -> None:
     tick = 0
     while not stop.is_set():
         dash.sample_net()
-        if tick % 10 == 0:
+        if tick % 5 == 0:
             dash.sample_cpu()
         tick += 1
         stop.wait(1.0)
