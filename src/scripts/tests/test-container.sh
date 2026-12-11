@@ -97,7 +97,7 @@ order() { awk '/^Install order:$/ { f = 1; next } f && /^  / { print $1; next } 
 run bash /src/install.sh --local --dry-run </dev/null
 [ "$st" -eq 0 ] || { cat /tmp/err; fail "interactive dry run: status $st"; }
 grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry run did not plan the master prompt"
-[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr filebrowser filezilla jdownloader" ] || fail "default install order: $(order)"
+[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr copyparty filezilla jdownloader" ] || fail "default install order: $(order)"
 grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
 grep -q 'Would ask: Reboot now' /tmp/err || fail "the dry run does not plan the reboot question"
 ok "interactive dry run (jellyfin off by default)"
@@ -396,51 +396,56 @@ code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Orig
 code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://moz-extension.evil.example' --data x=1 https://127.0.0.1/rutorrent/x)
 kill "$echo_pid"
 [ "$code" = 403 ] || fail "rtorrent.conf: a look-alike Origin answered $code"
-# FileBrowser: the admin part (filebrowser.conf) behind the web login, the
-# share page, its assets and the share API public (filebrowser-share.conf,
-# -static.conf, -api.conf): read only (one POST, the view token), the share
-# API rate-limited, the file transfers not. The backend echoes method and
-# Authorization header: no location may pass the master's login on.
+# copyparty: admin UI (copyparty.conf) behind the web login; static assets
+# (copyparty-static.conf) and public shares (copyparty-shares.conf) bypass
+# basic auth. Share directory listings (ending with /) are rate-limited and
+# allow POST up to 64 KB (password unlock only); files inside a share are
+# strictly GET/HEAD read-only, unbuffered and not rate-limited. No location
+# may forward the master's Authorization header upstream.
 python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
     def reply(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length: self.rfile.read(length)
         body = (self.command + " auth=" + self.headers.get("Authorization", "")).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = reply
     def log_message(self, *a): pass
-http.server.ThreadingHTTPServer(("127.0.0.1", 19754), H).serve_forever()' &
+http.server.ThreadingHTTPServer(("127.0.0.1", 3923), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-fbfail() { kill "$echo_pid"; fail "$@"; }
-fb=https://127.0.0.1/filebrowser
-for p in / /api/users "/api/resources?source=home&path=/" /api/auth/login /health /dav/home/ /public/ /public/x /publicx /swagger/; do
-  code=$(curl -sk -o /dev/null -w '%{http_code}' "${fb}${p}")
-  [ "$code" = 401 ] || fbfail "filebrowser: ${p} answers ${code} without the web login, want 401"
+cpfail() { kill "$echo_pid"; fail "$@"; }
+cp=https://127.0.0.1/copyparty
+for p in / /?h /Movies/ /Movies/clip.mkv /shares /sharesx; do
+  code=$(curl -sk -o /dev/null -w '%{http_code}' "${cp}${p}")
+  [ "$code" = 401 ] || cpfail "copyparty: ${p} answers ${code} without the web login, want 401"
 done
-[ "$(curl -sk --netrc-file /root/netrc "${fb}/api/users")" = "GET auth=" ] || fbfail "filebrowser: the admin API with the web login"
-for p in /public/share/abc123 /public/static/assets/x.js "/public/api/share/info?hash=abc123" "/public/api/resources?hash=abc123&path=/" \
-  "/public/api/resources/download?hash=abc123&path=/" "/public/api/raw?hash=abc123" "/public/api/media/stream?hash=abc123" "/public/api/resources/view?hash=abc123"; do
-  got=$(curl -sk "${fb}${p}")
-  [ "$got" = "GET auth=" ] || fbfail "filebrowser: ${p} without a login: ${got}"
-  got=$(curl -sk --netrc-file /root/netrc "${fb}${p}")
-  [ "$got" = "GET auth=" ] || fbfail "filebrowser: ${p} passed the web login on: ${got}"
+[ "$(curl -sk --netrc-file /root/netrc "${cp}/")" = "GET auth=" ] || cpfail "copyparty: admin UI with the web login"
+for p in /.cpr/w/splash.css /shares/abc123/ /shares/abc123/clip.mkv; do
+  got=$(curl -sk "${cp}${p}")
+  [ "$got" = "GET auth=" ] || cpfail "copyparty: ${p} without a login: ${got}"
+  got=$(curl -sk --netrc-file /root/netrc "${cp}${p}")
+  [ "$got" = "GET auth=" ] || cpfail "copyparty: ${p} passed the web login on: ${got}"
 done
-[ "$(curl -sk -X POST "${fb}/public/api/resources/view-token?hash=abc123")" = "POST auth=" ] || fbfail "filebrowser: the share page's view token"
-for m in POST PUT PATCH DELETE; do
-  for p in "/public/api/resources?hash=abc123&path=/x" /public/api/resources/bulk "/public/api/resources/download?hash=abc123" /public/api/share/pinned-items /public/api/office/callback /public/share/abc123 /public/static/x.js; do
-    code=$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${fb}${p}")
-    [ "$code" = 403 ] || fbfail "filebrowser: ${m} ${p} answers ${code}, want 403 (shares are read only)"
+[ "$(curl -sk -X POST --data 'act=login&cppwd=x' "${cp}/shares/abc123/")" = "POST auth=" ] || cpfail "copyparty: password unlock POST on share dir"
+for m in PUT PATCH DELETE; do
+  for p in /shares/abc123/ /shares/abc123/clip.mkv /.cpr/w/splash.css; do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${cp}${p}")
+    [ "$code" = 403 ] || cpfail "copyparty: ${m} ${p} answers ${code}, want 403 (shares are read only)"
   done
 done
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/api/resources/view-token?hash=abc123")" = 403 ] || fbfail "filebrowser: GET on the view token"
-# The share API: 100 at once pass (burst), more are refused; downloads never.
-codes=$(seq 150 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${fb}/public/api/share/info?hash=abc123" | sort | uniq -c | tr -s ' \n' ' ')
-case "$codes" in *" 429"*) ;; *) fbfail "filebrowser: the share API is not rate-limited ($codes)" ;; esac
-codes=$(seq 150 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${fb}/public/api/resources/download?hash=abc123" | sort | uniq -c | tr -s ' \n' ' ')
-[ "$codes" = " 150 200 " ] || fbfail "filebrowser: downloads are limited ($codes)"
+for p in /shares/abc123/clip.mkv /.cpr/w/splash.css; do
+  code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST --data x "${cp}${p}")
+  [ "$code" = 403 ] || cpfail "copyparty: POST ${p} answers ${code}, want 403"
+done
+# Share directory listings are rate-limited; direct file downloads are not.
+codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${cp}/shares/abc123/" | sort | uniq -c | tr -s ' \n' ' ')
+case "$codes" in *" 429"*) ;; *) cpfail "copyparty: share listings are not rate-limited ($codes)" ;; esac
+codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${cp}/shares/abc123/clip.mkv" | sort | uniq -c | tr -s ' \n' ' ')
+[ "$codes" = " 120 200 " ] || cpfail "copyparty: share file downloads are rate-limited ($codes)"
 kill "$echo_pid"
-nginx -T 2>/dev/null | awk '/location ~ \^\/filebrowser\/public\/api\/\(/,/^    }/' | grep -q 'proxy_buffering off;' || fail "filebrowser: downloads are buffered"
+nginx -T 2>/dev/null | awk '/location \/copyparty\/shares\/ \{/,/^    }/' | grep -q 'proxy_buffering off;' || fail "copyparty: share downloads are buffered"
 
 # sabnzbd.conf: SABnzbd builds some links from Host 127.0.0.1:65080
 # (the wizard's last link); nginx turns them, and such redirects, into /.
@@ -462,7 +467,7 @@ kill "$echo_pid"
 [ "$page" = '<a href="/sabnzbd">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd.conf did not rewrite the links: $page"
 [ "$loc" = "https://127.0.0.1/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
 rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; filebrowser: admin behind the web login, shares public, read only, share API rate-limited, downloads not)"
+ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; copyparty: admin behind the web login, shares public, read only, share listings rate-limited, downloads not)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 # Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=

@@ -2,10 +2,10 @@
 # test-applogin.sh — the apps' own logins end to end, with the real images:
 #   a privileged debian:13 container runs a real Docker daemon; install.sh
 #   --local installs nginx and docker, then `sbox install` installs
-#   qBittorrent, FileBrowser, Syncthing, Sonarr, Prowlarr and qui. Single
+#   qBittorrent, copyparty, Syncthing, Sonarr, Prowlarr and qui. Single
 #   sign-on: Sonarr/Prowlarr External (API still needs the key), Syncthing
 #   without a GUI login, qBittorrent open only for the gateway nginx uses;
-#   FileBrowser, qui and qBittorrent (for other containers) take the master
+#   copyparty, qui and qBittorrent (for other containers) take the master
 #   login and refuse a wrong one. `sbox logins` re-applies and
 #   refuses a wrong master password; migration 0005 converts an old setup.
 #   Sonarr gets ~/tv as its root folder (install, migration 0012). Jellyfin (a 1 GB image) is left out; its wizard helper
@@ -61,7 +61,7 @@ docker info >/dev/null 2>&1 || { tail -n 20 /tmp/dockerd.log; fail "dockerd did 
 ok "nginx and docker installed, Docker daemon running"
 
 export SBOX_NONINTERACTIVE=1 SBOX_MASTER_PASSWORD_FILE=/root/pw
-sbox install qbittorrent filebrowser syncthing sonarr prowlarr qui >/tmp/apps.out 2>&1 || { tail -n 40 /tmp/apps.out; fail "sbox install of the login apps"; }
+sbox install qbittorrent copyparty syncthing sonarr prowlarr qui >/tmp/apps.out 2>&1 || { tail -n 40 /tmp/apps.out; fail "sbox install of the login apps"; }
 if grep -qF -f /root/pw /tmp/apps.out /var/log/sbox-pack/install.log /home/seed/install_log.txt; then fail "the password was printed or logged"; fi
 ok "six apps installed"
 
@@ -69,13 +69,9 @@ code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 qbt_login() { curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=seed --data-urlencode "password=$2" -H "Referer: http://$1" "http://$1/api/v2/auth/login"; }
 # What a browser behind nginx and the other containers get. Requests from
 # this host reach the containers through Docker's gateway, as nginx's do.
-# FileBrowser Quantum's login: user in the query, password URL-encoded in
-# the X-Password header (from a file, not the command line).
-fb_login() {
-  printf 'X-Password: %s\n' "$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")" >/tmp/fbh
-  shift
-  curl -s -o /tmp/fbtok -w '%{http_code}' -X POST -H @/tmp/fbh "$@" 'http://127.0.0.1:19754/filebrowser/api/auth/login?username=seed'
-  rm -f /tmp/fbh
+# copyparty's login: returns 0 when a real cppwd/cppws session cookie is set.
+cp_login() {
+  printf '%s\n' "$1" | python3 -I /opt/sbox-pack/scripts/lib/applogin.py copyparty-login http://127.0.0.1:3923/copyparty seed >/dev/null 2>&1
 }
 check_access() {
   local got
@@ -87,11 +83,11 @@ check_access() {
   [ "${got}" = 204 ] || fail "qbittorrent refuses the master login from another container: ${got}"
   got=$(docker exec prowlarr curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=seed --data-urlencode "password=wrong" -H 'Referer: http://qbittorrent:10767' http://qbittorrent:10767/api/v2/auth/login)
   [ "${got}" = 401 ] || fail "qbittorrent takes a wrong password from another container: ${got}"
-  # FileBrowser (Quantum): its own login (behind the web login), the master
-  # user, no "change the password first"; a header cannot log anyone in.
-  [ "$(fb_login "${pw}")" = 200 ] || fail "filebrowser refuses the master login: $(fb_login "${pw}" -v 2>&1 | tail -n 3)"
-  [ "$(fb_login wrong)" = 401 ] || fail "filebrowser takes a wrong password"
-  [ "$(code -X POST -H 'X-Remote-User: seed' 'http://127.0.0.1:19754/filebrowser/api/auth/login?username=seed')" != 200 ] || fail "filebrowser logs in by header"
+  # copyparty: its own login (behind the web login), the master user; wrong
+  # password and Basic Auth header are both refused.
+  cp_login "${pw}" || fail "copyparty refuses the master login"
+  ! cp_login wrong || fail "copyparty takes a wrong password"
+  [ "$(code -u "seed:${pw}" http://127.0.0.1:3923/copyparty/docker/)" != 200 ] || fail "copyparty accepts basic auth directly"
   # Syncthing: no GUI login of its own.
   if grep -q '<user>\|<password>' /home/seed/docker/syncthing/config.xml; then fail "syncthing still has a GUI login"; fi
   [ "$(code http://127.0.0.1:8384/)" = 200 ] || fail "syncthing GUI"
@@ -109,69 +105,39 @@ check_access() {
 }
 wait_apps() {
   for i in $(seq 90); do
-    [ "$(code http://127.0.0.1:10767/)" = 200 ] && [ "$(code http://127.0.0.1:19754/filebrowser/)" = 200 ] && [ "$(code http://127.0.0.1:8384/)" = 200 ] &&
+    [ "$(code http://127.0.0.1:10767/)" = 200 ] && [ "$(code http://127.0.0.1:3923/copyparty/.cpr/w/splash.css)" = 200 ] && [ "$(code http://127.0.0.1:8384/)" = 200 ] &&
       [ "$(code http://127.0.0.1:8989/sonarr/ping)" = 200 ] && [ "$(code http://127.0.0.1:9696/prowlarr/ping)" = 200 ] && return 0
     sleep 2
   done
 }
 wait_apps
 check_access
-# FileBrowser's user list through its API; only an admin sees every user,
-# so seed alone and an admin means: no other account, seed is the admin.
-[ "$(fb_login "${pw}")" = 200 ] || fail "filebrowser login for the user list"
-[ "$(curl -s -o /tmp/fbusers -w '%{http_code}' -H "Authorization: Bearer $(cat /tmp/fbtok)" http://127.0.0.1:19754/filebrowser/api/users)" = 200 ] || fail "FileBrowser's user list"
-python3 -c 'import json; u = json.load(open("/tmp/fbusers")); assert [(x["username"], x["permissions"]["admin"]) for x in u] == [("seed", True)], u' || fail "FileBrowser's users: $(head -c 300 /tmp/fbusers)"
-grep -q '^      adminUsername: seed$' /home/seed/docker/filebrowser/data/config.yaml && grep -q '^  baseURL: /filebrowser$' /home/seed/docker/filebrowser/data/config.yaml || fail "FileBrowser's config.yaml"
-[ "$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' filebrowser)" = "gtstef/filebrowser:stable $(id -u seed):$(id -g seed)" ] || fail "filebrowser container: $(docker inspect -f '{{.Config.Image}} {{.Config.User}}' filebrowser)"
-# New files: 664 and the master's (FileBrowser's own default is 644).
-printf 'X-Password: %s\n' "$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${pw}")" >/tmp/fbh
-curl -s -o /dev/null -X POST -H "Authorization: Bearer $(cat /tmp/fbtok)" --data-binary 'x' 'http://127.0.0.1:19754/filebrowser/api/resources?source=home&path=/fbtest.txt' ; rm -f /tmp/fbh
-[ "$(stat -c '%a %U' /home/seed/fbtest.txt 2>/dev/null)" = "664 seed" ] || fail "a file uploaded with FileBrowser: $(stat -c '%a %U' /home/seed/fbtest.txt 2>&1)"
-rm -f /home/seed/fbtest.txt
-# Through nginx: the admin part needs the web login, then FileBrowser's;
-# share links work without either, read only, with HTTP Range; an expired,
-# deleted or unknown share gives no file.
-# No systemd here: nginx runs only when started by hand.
-nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t with the FileBrowser locations"; }
+# copyparty config + container checks + full nginx share flow.
+grep -q '^  rp-loc: /copyparty$' /home/seed/docker/copyparty/cfg/copyparty.conf && grep -q '^    A: seed$' /home/seed/docker/copyparty/cfg/copyparty.conf || fail "copyparty.conf"
+grep -q '^  ah-alg: scrypt$' /home/seed/docker/copyparty/cfg/accounts.conf && ! grep -qF -f /root/pw /home/seed/docker/copyparty/cfg/accounts.conf || fail "copyparty accounts.conf"
+[ "$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' copyparty)" = "copyparty/min:latest $(id -u seed):$(id -g seed)" ] || fail "copyparty container: $(docker inspect -f '{{.Config.Image}} {{.Config.User}}' copyparty)"
+nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t with the copyparty locations"; }
 if pgrep -x nginx >/dev/null; then nginx -s reload; else nginx; fi
 sleep 1
 ( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/netrc )
-fb=https://127.0.0.1/filebrowser
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/")" = 401 ] && [ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/api/users")" = 401 ] || fail "filebrowser: admin page or API without the web login"
-[ "$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' "${fb}/")" = 200 ] || fail "filebrowser: the web page with the web login"
-[ "$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' "${fb}/api/users")" = 401 ] || fail "filebrowser: its API with the web login alone"
-printf 'X-Password: %s\n' "$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${pw}")" >/tmp/fbh
-[ "$(curl -sk --netrc-file /root/netrc -o /tmp/fbtok -w '%{http_code}' -X POST -H @/tmp/fbh "${fb}/api/auth/login?username=seed")" = 200 ] || fail "filebrowser: its login behind the web login"
-rm -f /tmp/fbh
-fbapi() { curl -sk --netrc-file /root/netrc -H "Cookie: filebrowser_quantum_jwt=$(cat /tmp/fbtok)" "$@"; }
-[ "$(fbapi -o /dev/null -w '%{http_code}' "${fb}/api/users")" = 200 ] || fail "filebrowser: its API with both logins"
-install -d -o seed -g seed /home/seed/fbshare
-head -c 300000 /dev/urandom >/home/seed/fbshare/clip.mkv; chown seed:seed /home/seed/fbshare/clip.mkv
-share() { fbapi -X POST -H 'Content-Type: application/json' -d "{\"source\":\"home\",\"path\":\"$1\"$2}" "${fb}/api/share" | python3 -c 'import json, sys; print(json.load(sys.stdin)["hash"])'; }
-h=$(share /fbshare/clip.mkv '') || fail "filebrowser: a permanent share"
-hx=$(share /fbshare/clip.mkv ',"expires":"3","unit":"seconds"') || fail "filebrowser: a time-limited share"
-hd=$(share /fbshare '') || fail "filebrowser: a folder share"
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/share/${h}")" = 200 ] || fail "filebrowser: the share page"
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/api/share/info?hash=${h}")" = 200 ] || fail "filebrowser: the share info"
-got=$(curl -sk -I -w '%{http_code} %{content_type}' -o /tmp/fbhead "${fb}/public/api/resources/download?hash=${h}")
-[ "$got" = "200 video/x-matroska" ] && grep -qi '^accept-ranges: bytes' /tmp/fbhead || fail "filebrowser: the direct link (HEAD): $got $(cat /tmp/fbhead)"
-[ "$(curl -sk -o /tmp/fbpart -w '%{http_code}' -r 0-99 "${fb}/public/api/resources/download?hash=${h}")" = 206 ] && cmp -s /tmp/fbpart <(head -c 100 /home/seed/fbshare/clip.mkv) || fail "filebrowser: Range on the direct link"
-curl -sk -o /tmp/fbfull "${fb}/public/api/resources/download?hash=${h}" && cmp -s /tmp/fbfull /home/seed/fbshare/clip.mkv || fail "filebrowser: the direct link's file"
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${fb}/public/api/resources/download?hash=${hd}&path=/clip.mkv")" = 200 ] || fail "filebrowser: a file of a folder share"
+cpurl=https://127.0.0.1/copyparty
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "${cpurl}/")" = 401 ] || fail "copyparty: admin page without the web login"
+[ "$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' "${cpurl}/")" = 200 ] || fail "copyparty: admin page with the web login"
+curl -sk --netrc-file /root/netrc -c /tmp/cpjar -F act=login -F uname=seed -F "cppwd=${pw}" "${cpurl}/" >/dev/null
+install -d -o seed -g seed /home/seed/cpshare
+head -c 300000 /dev/urandom >/home/seed/cpshare/clip.mkv; chown seed:seed /home/seed/cpshare/clip.mkv
+curl -sk --netrc-file /root/netrc -b /tmp/cpjar -X POST -H 'Content-Type: application/json' \
+  -d '{"vp":["cpshare/"],"k":"testclip1","perms":["read"],"exp":0,"pw":""}' "${cpurl}/?share" | grep -q '/copyparty/shares/testclip1/' || fail "copyparty: create folder share"
+[ "$(curl -sk -A 'Mozilla/5.0' -o /tmp/cpshare.html -w '%{http_code}' "${cpurl}/shares/testclip1/")" = 200 ] && grep -q 'href="clip.mkv"' /tmp/cpshare.html || fail "copyparty: public share folder listing"
+got=$(curl -sk -I -w '%{http_code} %{content_type}' -o /tmp/cphead "${cpurl}/shares/testclip1/clip.mkv")
+[ "$got" = "200 video/x-matroska" ] && grep -qi '^accept-ranges: bytes' /tmp/cphead || fail "copyparty: direct file link (HEAD): $got $(cat /tmp/cphead)"
+[ "$(curl -sk -o /tmp/cppart -w '%{http_code}' -r 0-99 "${cpurl}/shares/testclip1/clip.mkv")" = 206 ] && cmp -s /tmp/cppart <(head -c 100 /home/seed/cpshare/clip.mkv) || fail "copyparty: Range on direct file link"
+curl -sk -o /tmp/cpfull "${cpurl}/shares/testclip1/clip.mkv" && cmp -s /tmp/cpfull /home/seed/cpshare/clip.mkv || fail "copyparty: full direct file download"
 for m in DELETE POST PUT PATCH; do
-  [ "$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${fb}/public/api/resources?hash=${hd}&path=/clip.mkv")" = 403 ] || fail "filebrowser: ${m} on a share"
+  [ "$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${cpurl}/shares/testclip1/clip.mkv")" = 403 ] || fail "copyparty: ${m} on a share file"
 done
-[ -f /home/seed/fbshare/clip.mkv ] && [ "$(ls /home/seed/fbshare)" = clip.mkv ] || fail "filebrowser: a share changed the folder"
-fbapi -o /dev/null -X DELETE "${fb}/api/share?hash=${hd}"
-sleep 4
-for x in "$hx" "$hd" nope1234; do
-  for p in "share/info?hash=${x}" "resources?hash=${x}&path=/" "resources/download?hash=${x}"; do
-    got=$(curl -sk -o /tmp/fbgone -w '%{http_code}' "${fb}/public/api/${p}")
-    [ "$got" = 404 ] && ! cmp -s /tmp/fbgone /home/seed/fbshare/clip.mkv || fail "filebrowser: an expired, deleted or unknown share: ${p} answers ${got}"
-  done
-done
-fbapi -o /dev/null -X DELETE "${fb}/api/share?hash=${h}"
-rm -rf /home/seed/fbshare /tmp/fbtok /tmp/fbhead /tmp/fbpart /tmp/fbfull /tmp/fbgone
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "${cpurl}/shares/nope1234/clip.mkv")" = 404 ] || fail "copyparty: unknown share"
+rm -rf /home/seed/cpshare /tmp/cpjar /tmp/cpshare.html /tmp/cphead /tmp/cppart /tmp/cpfull
 grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /home/seed/install_log.txt || fail "no single sign-on note"
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
 grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
@@ -199,22 +165,23 @@ curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_conne
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; FileBrowser Quantum (the master its only admin, files 664; behind the web login, shares public, read only, with Range, gone when expired or deleted), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; copyparty (scrypt login behind nginx basic auth, public folder shares with plain direct links and HTTP Range, read-only), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
 # Docker networks (docs/apps/network.md): Syncthing alone on its own,
-# FileBrowser on "browser", Prowlarr on the shared one and on
+# copyparty on "browser", Prowlarr on the shared one and on
 # "flaresolverr"; nothing gets across, by name or by address, while the
 # shared network's links keep working.
 nets() { docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$1"; }
 ipof() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" | awk '{ print $1 }'; }
 [ "$(nets syncthing)" = "sbox_syncthing " ] || fail "syncthing's networks: $(nets syncthing)"
-[ "$(nets filebrowser)" = "sbox_browser " ] || fail "filebrowser's networks: $(nets filebrowser)"
+[ "$(nets copyparty)" = "sbox_browser " ] || fail "copyparty's networks: $(nets copyparty)"
 [ "$(nets prowlarr)" = "sbox_default sbox_flaresolverr " ] || fail "prowlarr's networks: $(nets prowlarr)"
 for a in sonarr qbittorrent qui; do [ "$(nets "${a}")" = "sbox_default " ] || fail "${a}'s networks: $(nets "${a}")"; done
 reach() { docker exec "$1" curl -s -m 5 -o /dev/null -w '%{http_code}' "$2"; }
+reach_py() { docker exec "$1" /usr/bin/python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=5)' "$2" >/dev/null 2>&1; }
 st_ip=$(ipof syncthing) sonarr_ip=$(ipof sonarr)
 for url in http://syncthing:8384/ "http://${st_ip}:8384/" http://sonarr:8989/sonarr/ping "http://${sonarr_ip}:8989/sonarr/ping" http://qbittorrent:10767/ http://prowlarr:9696/prowlarr/ping; do
-  got=$(reach filebrowser "${url}") && fail "filebrowser (network browser) reaches ${url} (${got})"
+  if reach_py copyparty "${url}"; then fail "copyparty (network browser) reaches ${url}"; fi
 done
 for url in http://syncthing:8384/ "http://${st_ip}:8384/"; do
   for a in prowlarr sonarr qbittorrent; do
@@ -223,27 +190,27 @@ for url in http://syncthing:8384/ "http://${st_ip}:8384/"; do
 done
 [ "$(reach sonarr http://prowlarr:9696/prowlarr/ping)" = 200 ] && [ "$(reach prowlarr http://sonarr:8989/sonarr/ping)" = 200 ] &&
   [ "$(reach sonarr http://qbittorrent:10767/api/v2/app/version)" = 403 ] || fail "a link on the shared network is broken"
-[ "$(code http://127.0.0.1:8384/)" = 200 ] && [ "$(code http://127.0.0.1:19754/filebrowser/health)" = 200 ] || fail "nginx's way in (127.0.0.1) to syncthing or filebrowser"
+[ "$(code http://127.0.0.1:8384/)" = 200 ] && [ "$(code http://127.0.0.1:3923/copyparty/.cpr/w/splash.css)" = 200 ] || fail "nginx's way in (127.0.0.1) to syncthing or copyparty"
 # An existing install (every app on the shared network): the update step
 # re-creates exactly those containers, a stopped one stays stopped, an
 # unused network of the project goes, one a stopped container names stays.
 docker network connect sbox_default syncthing
-docker stop filebrowser >/dev/null && docker network connect sbox_default filebrowser
+docker stop copyparty >/dev/null && docker network connect sbox_default copyparty
 docker network create --label com.docker.compose.project=sbox sbox_unused >/dev/null
 docker network create --label com.docker.compose.project=sbox sbox_kept >/dev/null
-docker create --name keepme --network sbox_kept gtstef/filebrowser:stable >/dev/null
+docker create --name keepme --network sbox_kept copyparty/min:latest >/dev/null
 prowlarr_started=$(docker inspect -f '{{.State.StartedAt}}' prowlarr)
 bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_networks_apply' >/tmp/netapply.out 2>&1 || { tail -n 20 /tmp/netapply.out; fail "sbox_docker_networks_apply"; }
 [ "$(nets syncthing)" = "sbox_syncthing " ] && [ "$(docker inspect -f '{{.State.Running}}' syncthing)" = true ] || { cat /tmp/netapply.out; fail "syncthing after the network step: $(nets syncthing)"; }
-[ "$(nets filebrowser)" = "sbox_browser " ] && [ "$(docker inspect -f '{{.State.Running}}' filebrowser)" = false ] || { cat /tmp/netapply.out; fail "filebrowser after the network step: $(nets filebrowser)"; }
+[ "$(nets copyparty)" = "sbox_browser " ] && [ "$(docker inspect -f '{{.State.Running}}' copyparty)" = false ] || { cat /tmp/netapply.out; fail "copyparty after the network step: $(nets copyparty)"; }
 [ "$(docker inspect -f '{{.State.StartedAt}}' prowlarr)" = "${prowlarr_started}" ] || fail "the network step re-created prowlarr, whose networks were right"
 ! docker network inspect sbox_unused >/dev/null 2>&1 && docker network inspect sbox_kept >/dev/null 2>&1 || fail "network prune: unused one kept or the stopped container's one removed"
 docker rm keepme >/dev/null && docker network rm sbox_kept >/dev/null
 bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_networks_apply' >/tmp/netapply.out 2>&1 && ! grep -q 're-creating' /tmp/netapply.out || { cat /tmp/netapply.out; fail "the network step is not idempotent"; }
-docker start filebrowser >/dev/null
+docker start copyparty >/dev/null
 wait_apps
 check_access
-ok "Docker networks: Syncthing alone, FileBrowser on browser, Prowlarr also on flaresolverr; no container reaches Syncthing or the shared apps from outside its networks (by name or address), the shared links and nginx's way in work; the update step moves old containers (stopped stay stopped, others untouched) and removes only unused networks"
+ok "Docker networks: Syncthing alone, copyparty on browser, Prowlarr also on flaresolverr; no container reaches Syncthing or the shared apps from outside its networks (by name or address), the shared links and nginx's way in work; the update step moves old containers (stopped stay stopped, others untouched) and removes only unused networks"
 
 # Sonarr's root folder: ~/tv from the install; migration 0012 adds it when
 # missing, keeps the user's own, says "already" on a re-run and leaves a
@@ -462,42 +429,41 @@ sbox update syncthing >/tmp/sthook.out 2>&1 || { tail -n 20 /tmp/sthook.out; fai
 [ "$(docker inspect -f '{{.State.Running}}' syncthing)" = true ] && [ "$(stat -c %U /home/seed/docker/syncthing)" = seed ] && [ -f /home/seed/docker/syncthing/adjusted.txt ] ||
   { tail -n 20 /tmp/sthook.out; fail "a deleted ~/docker/syncthing was not set up fresh"; }
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" && ! grep -q '<user>\|<password>' "${st}" || fail "the fresh Syncthing lacks the initial settings or single sign-on"
-grep -q 'Done: filebrowser prowlarr qbittorrent qui sonarr syncthing\.' /tmp/logins.out || { tail -n 5 /tmp/logins.out; fail "sbox logins summary"; }
+grep -q 'Done: copyparty prowlarr qbittorrent qui sonarr syncthing\.' /tmp/logins.out || { tail -n 5 /tmp/logins.out; fail "sbox logins summary"; }
 wait_apps
 check_access
 # Migration 0005 on a server from before: back to Forms for Sonarr, then the migration.
 sed -i 's|<AuthenticationMethod>External</AuthenticationMethod>|<AuthenticationMethod>Forms</AuthenticationMethod>|' /home/seed/docker/sonarr/config.xml
 docker restart sonarr >/dev/null && wait_apps
 bash /opt/sbox-pack/scripts/migrations/0005-single-sign-on.sh </dev/null >/tmp/mig.out 2>&1 || { tail -n 20 /tmp/mig.out; fail "migration 0005"; }
-# Migration 0025 on a server with the original FileBrowser: Quantum from
-# scratch, the master login (the password file of this non-interactive
-# run; a terminal gets a prompt), the old settings and database moved to
-# ~/backup; a re-run does nothing.
-docker rm -f filebrowser >/dev/null
-rm -rf /home/seed/docker/filebrowser/data
-install -d -o seed -g seed /home/seed/docker/filebrowser/config /home/seed/docker/filebrowser/database
-printf '{"baseURL": "/filebrowser"}\n' >/home/seed/docker/filebrowser/config/settings.json
-printf 'old\n' >/home/seed/docker/filebrowser/database/filebrowser.db
-chown seed:seed /home/seed/docker/filebrowser/config/settings.json /home/seed/docker/filebrowser/database/filebrowser.db
-# The old image (a second name of the current one is enough: 0025 removes
-# it by name).
-docker tag gtstef/filebrowser:stable filebrowser/filebrowser:latest
-bash /opt/sbox-pack/scripts/migrations/0025-filebrowser-quantum.sh </dev/null >/tmp/mig25.out 2>&1 || { tail -n 20 /tmp/mig25.out; fail "migration 0025"; }
-grep -q 'FileBrowser is now FileBrowser Quantum: https' /tmp/mig25.out || { tail -n 20 /tmp/mig25.out; fail "migration 0025: no login set"; }
-[ -f /home/seed/backup/docker/filebrowser-original/database/filebrowser.db ] && [ -f /home/seed/backup/docker/filebrowser-original/config/settings.json ] &&
-  [ ! -e /home/seed/docker/filebrowser/database ] && [ "$(stat -c '%a %U' /home/seed/backup/docker/filebrowser-original)" = "700 seed" ] || fail "migration 0025: the old FileBrowser's files"
-[ -z "$(docker image ls -q filebrowser/filebrowser)" ] && grep -q 'Removed the old FileBrowser image' /tmp/mig25.out || fail "migration 0025: the old image is still there"
-for f in filebrowser.conf filebrowser-share.conf filebrowser-static.conf filebrowser-api.conf; do
-  cmp -s "/opt/sbox-pack/nginx/apps/$f" "/etc/nginx/apps/$f" || fail "migration 0025: /etc/nginx/apps/$f"
+# Migration 0032 on a server with FileBrowser Quantum: replaces it with
+# copyparty, backs up ~/docker/filebrowser to ~/backup/docker/filebrowser-quantum,
+# removes old nginx files and image, sets master login; a re-run is a no-op.
+sbox remove copyparty --purge </dev/null >/dev/null 2>&1
+touch /var/lib/sbox-pack/installed/filebrowser
+install -d -o seed -g seed /home/seed/docker/filebrowser/data
+printf 'baseURL: /filebrowser\n' >/home/seed/docker/filebrowser/data/config.yaml
+chown seed:seed /home/seed/docker/filebrowser/data/config.yaml
+touch /etc/nginx/apps/filebrowser.conf /etc/nginx/conf.d/sbox-filebrowser.conf
+docker tag copyparty/min:latest gtstef/filebrowser:stable
+bash /opt/sbox-pack/scripts/migrations/0032-filebrowser-to-copyparty.sh </dev/null >/tmp/mig32.out 2>&1 || { tail -n 20 /tmp/mig32.out; fail "migration 0032"; }
+grep -q 'FileBrowser has been replaced by copyparty: https' /tmp/mig32.out || { tail -n 20 /tmp/mig32.out; fail "migration 0032: no login set"; }
+[ -f /home/seed/backup/docker/filebrowser-quantum/data/config.yaml ] && [ ! -e /home/seed/docker/filebrowser ] &&
+  [ "$(stat -c '%a %U' /home/seed/backup/docker/filebrowser-quantum)" = "700 seed" ] || fail "migration 0032: old FileBrowser backup"
+[ ! -e /var/lib/sbox-pack/installed/filebrowser ] && [ -f /var/lib/sbox-pack/installed/copyparty ] || fail "migration 0032: markers"
+[ ! -e /etc/nginx/apps/filebrowser.conf ] && [ ! -e /etc/nginx/conf.d/sbox-filebrowser.conf ] || fail "migration 0032: old nginx files"
+[ -z "$(docker image ls -q gtstef/filebrowser)" ] || fail "migration 0032: old image still present"
+for f in copyparty.conf copyparty-static.conf copyparty-shares.conf; do
+  cmp -s "/opt/sbox-pack/nginx/apps/$f" "/etc/nginx/apps/$f" || fail "migration 0032: /etc/nginx/apps/$f"
 done
-cmp -s /opt/sbox-pack/nginx/conf.d/sbox-filebrowser.conf /etc/nginx/conf.d/sbox-filebrowser.conf || fail "migration 0025: conf.d/sbox-filebrowser.conf"
-if grep -rqsF -f /root/pw /tmp/mig25.out /var/log/sbox-pack /home/seed/install_log.txt /home/seed/docker/filebrowser; then fail "migration 0025 wrote the password in clear"; fi
-bash /opt/sbox-pack/scripts/migrations/0025-filebrowser-quantum.sh </dev/null >/tmp/mig25b.out 2>&1 && ! grep -q Quantum /tmp/mig25b.out || { cat /tmp/mig25b.out; fail "migration 0025 ran again"; }
+cmp -s /opt/sbox-pack/nginx/conf.d/sbox-copyparty.conf /etc/nginx/conf.d/sbox-copyparty.conf || fail "migration 0032: conf.d/sbox-copyparty.conf"
+if grep -rqsF -f /root/pw /tmp/mig32.out /var/log/sbox-pack /home/seed/install_log.txt /home/seed/docker/copyparty; then fail "migration 0032 wrote the password in clear"; fi
+bash /opt/sbox-pack/scripts/migrations/0032-filebrowser-to-copyparty.sh </dev/null >/tmp/mig32b.out 2>&1 && ! grep -q copyparty /tmp/mig32b.out || { cat /tmp/mig32b.out; fail "migration 0032 ran again"; }
 # The Docker update test below expects no ~/backup/docker yet.
 rm -rf /home/seed/backup/docker
 wait_apps
 check_access
-ok "sbox logins: refuses a wrong master password, re-applies on all six (the user's Syncthing settings kept; sbox update syncthing resets them only without adjusted.txt, leaves a stopped Syncthing alone without waiting, and sets a deleted one up fresh); migration 0005 brings a Forms Sonarr to single sign-on without a password, and 0025 the original FileBrowser to FileBrowser Quantum with the master login (old files kept in ~/backup)"
+ok "sbox logins: refuses a wrong master password, re-applies on all six; migration 0005 brings a Forms Sonarr to single sign-on, and 0032 replaces FileBrowser with copyparty (old files kept in ~/backup)"
 # IPv6 for the containers: this test container has no public IPv6, so the
 # install chose "no". Switched to yes (migration 0014 = what sbox update
 # runs), the network is re-created with IPv6 and every container, a stopped
@@ -565,7 +531,7 @@ ok "Docker update per app: nothing stopped without a new image; only sonarr stop
 # compare with whatever sonarr:latest is afterwards.)
 states() { bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_image_states "$@"' states "$@"; }
 states >/tmp/states.out 2>&1
-for a in sonarr prowlarr qbittorrent qui filebrowser syncthing; do
+for a in sonarr prowlarr qbittorrent qui copyparty syncthing; do
   grep -Eq "^${a} [^ ]+ same$" /tmp/states.out || { cat /tmp/states.out; fail "image check: ${a} is not up to date right after its pull"; }
 done
 for a in sonarr prowlarr qbittorrent; do eval "before_${a}=\$(started ${a})"; done
@@ -648,7 +614,7 @@ mkdir -p /var/lib/sbox-pack/installed && touch /var/lib/sbox-pack/installed/dash
 SBOX_ROOT=/opt/sbox-pack bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_dash_render_sudoers /tmp/sd; sbox_dash_render_config /tmp/dc.toml'
 rm -f /var/lib/sbox-pack/installed/dashboard
 for a in start stop restart; do
-  for app in sonarr prowlarr qbittorrent qui syncthing filebrowser; do
+  for app in sonarr prowlarr qbittorrent qui syncthing copyparty; do
     grep -q "/usr/bin/systemctl start sbox-container@${a}-${app}.service" /tmp/sd || fail "sudoers lacks ${a}-${app}"
   done
 done
@@ -656,7 +622,7 @@ if grep -q 'sbox-container@[a-z]*-docker\|\*' /tmp/sd; then fail "sudoers names 
 if command -v visudo >/dev/null; then visudo -cf /tmp/sd >/dev/null || fail "the sudoers rule does not validate"; fi
 grep -q '^name = "sonarr"' /tmp/dc.toml || fail "dashboard config lacks the sonarr container"
 ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed, the status file follows at once; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
-# sudo sbox passwd <master> with the apps running: qBittorrent, FileBrowser
+# sudo sbox passwd <master> with the apps running: qBittorrent, copyparty
 # and qui take the new password, and the qBittorrent clients saved in
 # Sonarr and Prowlarr (as the guide says) get it through their API, so their
 # own test of the saved client passes. Afterwards /root/pw holds the new
@@ -694,10 +660,10 @@ wait_apps
 check_access
 python3 /tmp/arrsaved.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" >/tmp/saved.out 2>&1 && python3 /tmp/arrsaved.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" >>/tmp/saved.out 2>&1 ||
   { cat /tmp/saved.out; fail "a saved download client in Sonarr or Prowlarr fails with the new password"; }
-[ "$(fb_login "${oldpw}")" = 401 ] || fail "filebrowser still takes the old password"
+! cp_login "${oldpw}" || fail "copyparty still takes the old password"
 [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:10334/qui/api/auth/login)" = 401 ] || fail "qui still takes the old password"
 grep -q 'Change by hand: qui: its qBittorrent instance, only if it logs in with user and password' /home/seed/install_log.txt || fail "no qui note after sbox passwd"
-ok "sbox passwd <master> with the apps running: qBittorrent, FileBrowser and qui take the new password (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
+ok "sbox passwd <master> with the apps running: qBittorrent, copyparty and qui take the new password (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
 
 # BBR (base app, migration 0016). This privileged test container has its
 # own network namespace, so switching the value here leaves the host alone.

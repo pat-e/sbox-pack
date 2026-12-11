@@ -112,7 +112,7 @@ sbox_apps_load
 expected_ids=(
   base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard
   openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing
-  flaresolverr filebrowser filezilla jdownloader jellyfin website
+  flaresolverr copyparty filezilla jdownloader jellyfin website
 )
 [[ "${SBOX_APP_ORDER[*]}" == "${expected_ids[*]}" ]] || fail "app order: ${SBOX_APP_ORDER[*]}"
 [[ "$(sbox_app_field jellyfin default)" == off ]] || fail "jellyfin should default off"

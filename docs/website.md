@@ -15,7 +15,7 @@ sudo sbox install website
   - Runs on its own dedicated Docker network (`sbox_website`) with no access to Sonarr, Prowlarr, SABnzbd, Syncthing, or any other container.
   - Only `~/website` (mounted at `/www`) and `~/docker/website` (`/config`) are visible inside the container — the rest of your home directory, `~/.ssh`, `/etc/htpasswd.d`, and media folders are unreachable.
   - Host nginx terminates HTTPS/TLS, strips any cached browser `Authorization` header, and proxies `location /` over plain HTTP to `127.0.0.1:8088`.
-- **App precedence:** installed app paths (`/panel/`, `/sonarr/`, `/rutorrent/`, `/filebrowser/`, …) always win over `~/website`.
+- **App precedence:** installed app paths (`/panel/`, `/sonarr/`, `/rutorrent/`, `/copyparty/`, …) always win over `~/website`.
 - **Persistence:** `sbox remove website` switches `/` back to `404` and never deletes `~/website` (even with `--purge`).
 
 ## Serving pages

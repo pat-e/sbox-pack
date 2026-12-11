@@ -119,45 +119,47 @@ class OtherAppsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             applogin.syncthing_setup("<configuration/>", "/home/seed")
 
-    def test_filebrowser_login(self) -> None:
-        """Against a stand-in for FileBrowser Quantum's two calls."""
+    def test_copyparty_accounts_and_login(self) -> None:
+        """scrypt hash format + multipart login check against a stand-in copyparty."""
         import http.server
         import threading
-        seen: list[tuple[str, str, str, bytes]] = []
+        rendered = applogin.copyparty_accounts("seed", "p w&%", salt="testSalt1234567890abcdef")
+        self.assertIn("ah-alg: scrypt", rendered)
+        self.assertIn("ah-salt: testSalt1234567890abcdef", rendered)
+        self.assertNotIn("p w&%", rendered)
+        expected_hash = applogin.copyparty_scrypt_hash("seed", "p w&%", "testSalt1234567890abcdef")
+        self.assertTrue(expected_hash.startswith("+"))
+        self.assertIn(f"  seed: {expected_hash}", rendered)
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802 (http.server's name)
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                seen.append((self.path, self.headers.get("X-Password", ""), self.command, body))
-                pw = urllib.parse.unquote(self.headers.get("X-Password", ""))
-                if self.path.startswith("/fb/api/auth/login?username=seed"):
-                    code = 200 if pw == "p w&%" else 403 if pw == "must" else 401
-                    msg = b'{"status":403,"message":"password change is required for user"}' if code == 403 else b"tok"
-                elif self.path.startswith("/fb/api/auth/password/change-required?username=seed"):
-                    ok = pw == "tmp" and json.loads(body) == {"password": "p w&%", "passwordConfirm": "p w&%"}
-                    code, msg = (200, b"tok") if ok else (400, b"{}")
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8")
+                ok = (
+                    self.path == "/copyparty/"
+                    and 'name="act"\r\n\r\nlogin\r\n' in body
+                    and 'name="uname"\r\n\r\nseed\r\n' in body
+                    and 'name="cppwd"\r\n\r\np w&%\r\n' in body
+                )
+                self.send_response(200)
+                if ok:
+                    self.send_header("Set-Cookie", "cppwd=ValidSessionTok123; Path=/copyparty; HttpOnly")
                 else:
-                    code, msg = 404, b""
-                self.send_response(code)
+                    self.send_header("Set-Cookie", "cppwd=x; Path=/copyparty; Expires=Fri, 15 Aug 1997 01:00:00 GMT")
                 self.end_headers()
-                self.wfile.write(msg)
+                self.wfile.write(b"ok" if ok else b"<h1>naw dude</h1>")
 
             def log_message(self, *args: object) -> None:
                 pass
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{srv.server_address[1]}/fb"
+        base = f"http://127.0.0.1:{srv.server_address[1]}/copyparty"
         try:
-            self.assertEqual(applogin.filebrowser_login(base, "seed", "p w&%"), 0)
-            self.assertEqual(seen[-1][1], "p%20w%26%25")  # URL-encoded, in the header only
-            self.assertNotIn("p w", seen[-1][0])
-            self.assertEqual(applogin.filebrowser_login(base, "seed", "must"), 4)
-            self.assertEqual(applogin.filebrowser_login(base, "seed", "wrong"), 1)
-            self.assertEqual(applogin.filebrowser_login(base, "seed", "p w&%", interim="tmp"), 0)
-            self.assertEqual(applogin.filebrowser_login(base, "seed", "p w&%", interim="bad"), 1)
+            self.assertEqual(applogin.copyparty_login(base, "seed", "p w&%"), 0)
+            self.assertEqual(applogin.copyparty_login(base, "seed", "wrong"), 1)
         finally:
             srv.shutdown()
+            srv.server_close()
 
 if __name__ == "__main__":
     unittest.main()

@@ -1960,7 +1960,7 @@ sbox_docker_app_install() {
 # Install (again) an app's nginx locations from the tree and reload nginx
 # when there are any. Used at install and by migrations that change them.
 # An app's http-level settings (rate-limit zones its locations use, e.g.
-# conf.d/sbox-filebrowser.conf) come first, or nginx -t fails.
+# conf.d/sbox-copyparty.conf) come first, or nginx -t fails.
 sbox_app_nginx_refresh() {
   local app=$1 conf
   local -a confs=()
@@ -2021,15 +2021,15 @@ sbox_bashrc_block() {
 #   qBittorrent        login bypass only for the Docker gateway (nginx); other
 #                      containers (Sonarr, Prowlarr) still use the master login
 # Apps that require their own auth use the master user and password: qui,
-# Jellyfin, qBittorrent (for internal clients), and FileBrowser Quantum (admin
-# behind nginx basic auth + its own login; public share links under
-# /filebrowser/public/). Only password hashes are stored; passwords travel on
+# Jellyfin, qBittorrent (for internal clients), and copyparty (admin UI behind
+# nginx basic auth + its own login; public share links under
+# /copyparty/shares/). Only password hashes are stored; passwords travel on
 # stdin. Per-app helpers live in scripts/lib/applogin.py (run as master user).
 # ---------------------------------------------------------------------------
 
-SBOX_LOGIN_APPS="filebrowser jellyfin prowlarr qbittorrent qui sonarr syncthing"
+SBOX_LOGIN_APPS="copyparty jellyfin prowlarr qbittorrent qui sonarr syncthing"
 # The apps whose setup needs the master password (a login of their own).
-SBOX_LOGIN_PW_APPS="filebrowser jellyfin qbittorrent qui"
+SBOX_LOGIN_PW_APPS="copyparty jellyfin qbittorrent qui"
 # The apps that trust nginx's web login.
 SBOX_SSO_APPS="prowlarr qbittorrent sonarr syncthing"
 
@@ -2641,38 +2641,24 @@ sbox_sabnzbd_arr() {
   esac
 }
 
-# FileBrowser Quantum's settings before its first start (only while it has
-# none): docker/seed/filebrowser/config.yaml with the master as its admin.
-sbox_filebrowser_seed() {
+# copyparty's settings before its first start (only while it has none):
+# docker/seed/copyparty/copyparty.conf with the master as its admin.
+sbox_copyparty_seed() {
   local dir work
   dir=$(sbox_docker_dir)
-  sbox_master_dir "${dir}/filebrowser"
-  sbox_master_dir "${dir}/filebrowser/data"
+  sbox_master_dir "${dir}/copyparty"
+  sbox_master_dir "${dir}/copyparty/cfg"
   if sbox_dry_run; then
-    [[ -f "${dir}/filebrowser/data/config.yaml" ]] || log "Would seed ${dir}/filebrowser/data/config.yaml."
+    [[ -f "${dir}/copyparty/cfg/copyparty.conf" ]] || log "Would seed ${dir}/copyparty/cfg/copyparty.conf."
     return 0
   fi
   work=$(mktemp -d)
-  if ! SBOX_FILE_TRACK=0 sbox_render_template "$(sbox_root)/docker/seed/filebrowser/config.yaml" "${work}/config.yaml" 0644 \
-    "MASTER=$(master_user)" || ! sbox_master_seed "${work}/config.yaml" "${dir}/filebrowser/data/config.yaml"; then
+  if ! SBOX_FILE_TRACK=0 sbox_render_template "$(sbox_root)/docker/seed/copyparty/copyparty.conf" "${work}/copyparty.conf" 0600 \
+    "MASTER=$(master_user)" || ! sbox_master_seed "${work}/copyparty.conf" "${dir}/copyparty/cfg/copyparty.conf"; then
     rm -rf -- "${work}"
     return 1
   fi
   rm -rf -- "${work}"
-}
-
-# FileBrowser's CLI sets the master's password (an admin): read on stdin,
-# never an argument. The database is FileBrowser's own while it runs, so
-# the container is stopped for it. $1 = name of the variable with the password.
-_sbox_filebrowser_user_set() {
-  local -n _fbpw=$1
-  sbox_compose stop filebrowser
-  printf '%s\n' "${_fbpw}" | sbox_compose run --rm --no-deps -T --entrypoint filebrowser filebrowser \
-    user set "$(master_user)" --password --admin >/dev/null 2>&1 || {
-    sbox_compose start filebrowser
-    die "FileBrowser's CLI could not set the login."
-  }
-  sbox_compose start filebrowser
 }
 
 # sbox_app_login <app> [fresh]: the app's login as decided above: single
@@ -2713,28 +2699,15 @@ sbox_app_login() {
       sbox_app_sso qbittorrent
       return 0
       ;;
-    filebrowser)
-      # FileBrowser Quantum. Its first start creates the master (config.yaml
-      # adminUsername) as admin with a random password and marks it "must
-      # change the password"; its CLI sets a password (stdin) but keeps
-      # that mark. So: the master password with the CLI, then a test login;
-      # if the mark is still there, a random interim password with the CLI
-      # and FileBrowser's own change-required call from it to the master
-      # password, which clears the mark (applogin.py filebrowser-login).
-      local data="${dir}/filebrowser/data" url="http://127.0.0.1:19754/filebrowser" tmp="" rc=0
-      _sbox_wait_file "${data}/database.sqlite" 120 || die "FileBrowser did not create its database."
-      _sbox_filebrowser_user_set pw
-      _sbox_wait_url "${url}/health" 120 || die "FileBrowser did not start again."
-      printf '%s\n' "${pw}" | _sbox_applogin filebrowser-login "${url}" "${user}" || rc=$?
-      if ((rc == 4)); then
-        tmp=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
-        _sbox_filebrowser_user_set tmp
-        _sbox_wait_url "${url}/health" 120 || die "FileBrowser did not start again."
-        rc=0
-        printf '%s\n%s\n' "${pw}" "${tmp}" | _sbox_applogin filebrowser-login "${url}" "${user}" --change-required || rc=$?
-        tmp=""
-      fi
-      ((rc == 0)) || die "could not set FileBrowser's login (sudo sbox logins filebrowser retries)."
+    copyparty)
+      local cfg="${dir}/copyparty/cfg" url="http://127.0.0.1:3923/copyparty" rc=0
+      sbox_master_dir "${dir}/copyparty"
+      sbox_master_dir "${cfg}"
+      printf '%s\n' "${pw}" | _sbox_applogin copyparty-accounts "${cfg}/accounts.conf" "${user}"
+      sbox_compose restart copyparty
+      _sbox_wait_url "${url}/.cpr/w/splash.css" 120 || die "copyparty did not start again."
+      printf '%s\n' "${pw}" | _sbox_applogin copyparty-login "${url}" "${user}" || rc=$?
+      ((rc == 0)) || die "could not set copyparty's login (sudo sbox logins copyparty retries)."
       ;;
     qui)
       local out status=0
@@ -2868,7 +2841,7 @@ sbox_master_password_change() {
   for label in "${manual[@]}"; do
     sbox_note "Change by hand: ${label}."
   done
-  sbox_note "Logins that are open now may stay open until they end: SSH sessions (see them with: who) and sessions in FileBrowser or qui."
+  sbox_note "Logins that are open now may stay open until they end: SSH sessions (see them with: who) and sessions in copyparty or qui."
   ((${#failed[@]} == 0)) || die "the new password is set, but not in: ${failed[*]} (see the messages above). When that is fixed, run sudo sbox passwd ${user} again with the same password."
 }
 
@@ -4084,7 +4057,7 @@ sbox_dash_links() {
       printf '%s|%s|%s\n' "${path}" "${label}" "${container}"
     fi
   done <<'EOF' | sort -f -t'|' -k2,2
-filebrowser|/filebrowser/|FileBrowser|filebrowser
+copyparty|/copyparty/|copyparty|copyparty
 filezilla|/ftp/|FileZilla|filezilla
 jdownloader|/jdown/|JDownloader|jdownloader
 jellyfin|/jellyfin/|Jellyfin|jellyfin

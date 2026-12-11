@@ -20,7 +20,7 @@ Only the locations below skip `snippets/auth.conf`:
 | Location | Reason |
 |---|---|
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt HTTP-01 validation |
-| `^~ /filebrowser/public/share/`, `^~ /filebrowser/public/static/`, `^~ /filebrowser/public/api/` (`GET`/`HEAD`, plus `POST`-only `view-token`) | Public read-only share links (valid hash required; rate-limited except file downloads/streams). Admin UI and `/filebrowser/api/` remain behind basic auth + FileBrowser's login ([filebrowser.md](filebrowser.md)) |
+| `^~ /copyparty/.cpr/`, `^~ /copyparty/shares/` (`GET`/`HEAD`, plus `POST` ≤ 64 KB on share dirs for password unlock) | Public read-only share links (valid share key required; directory listings rate-limited, file downloads/streams unbuffered and unlimited). Admin UI (`/copyparty/`) remains behind basic auth + copyparty's login ([copyparty.md](copyparty.md)) |
 | `/jellyfin` | Uses Jellyfin's own auth so TV/mobile clients work. `/jellyfin/startup*` stays behind basic auth to protect the first-run wizard |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | Authenticated by Sonarr's API key (returns `401` without it) |
 | `/prowlarr/api/` | Authenticated by Prowlarr's API key (returns `401` without it) |
@@ -43,7 +43,7 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/qbittorrent/` | `qbittorrent` | `http://127.0.0.1:10767/` (prefix stripped) | Basic auth (container bypasses login for Docker gateway; internal clients use master login) |
 | `/qui/` | `qui` | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | Basic auth + qui login |
 | `/syncthing/` | `syncthing` | `http://127.0.0.1:8384/` (prefix stripped) | Basic auth |
-| `/filebrowser` | `filebrowser` | `http://127.0.0.1:19754` (`baseURL /filebrowser`) | Basic auth + FileBrowser Quantum login (public shares under `/filebrowser/public/`) |
+| `/copyparty` | `copyparty` | `http://127.0.0.1:3923` (`rp-loc /copyparty`) | Basic auth + copyparty login (public shares under `/copyparty/shares/`) |
 | `/ftp/` | `filezilla` | `https://127.0.0.1:5800/` (TLS inside container) | Basic auth |
 | `/jdown/` | `jdownloader` | `https://127.0.0.1:5801/` (TLS inside container) | Basic auth |
 | `/jellyfin` | `jellyfin` | `http://127.0.0.1:8096` (`BaseUrl /jellyfin`) | Jellyfin login (`/jellyfin/startup*` behind basic auth) |

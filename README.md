@@ -24,7 +24,7 @@ sudo bash install.sh
 ## Stack
 
 - **Host services:** nginx + certbot, nftables, fail2ban, vsftpd (FTP over TLS, chrooted FTP-only users), WireGuard exit node, dashboard (`/panel/`), OpenSpeedTest (`/speedtest/`), rclone, CLI tools (`glances`, `btop`, `htop`, `fastfetch`, `eza`, `pwsh`).
-- **Docker apps** *(single `~/docker/docker-compose.yml` with profiles)*: Sonarr, Prowlarr, SABnzbd, qBittorrent, qui, rTorrent / ruTorrent, Syncthing, FlareSolverr, FileBrowser Quantum, FileZilla, JDownloader, Jellyfin *(optional)*, Website *(nginx + PHP in Docker, optional)*.
+- **Docker apps** *(single `~/docker/docker-compose.yml` with profiles)*: Sonarr, Prowlarr, SABnzbd, qBittorrent, qui, rTorrent / ruTorrent, Syncthing, FlareSolverr, copyparty, FileZilla, JDownloader, Jellyfin *(optional)*, Website *(nginx + PHP in Docker, optional)*.
 
 All web apps share one hostname (`https://<host>/<app>/`) behind a unified login, with container web UIs bound to `127.0.0.1` only.
 
@@ -46,7 +46,7 @@ Dashboard: `https://<host>/panel/`
 
 - [Full guide](docs/guide.md) — install flow, `sbox` commands, updates, dashboard, security model
 - [Docker apps](src/docker/README.md) — Compose profiles, images, pinning, per-app defaults, backups
-- [App references](docs/README.md) — [nginx locations](docs/apps/nginx.md), [public ports](docs/apps/ports.md), [Docker networks](docs/apps/network.md), [FileBrowser](docs/apps/filebrowser.md), [WireGuard](docs/apps/wireguard.md), [website container](docs/website.md)
+- [App references](docs/README.md) — [nginx locations](docs/apps/nginx.md), [public ports](docs/apps/ports.md), [Docker networks](docs/apps/network.md), [copyparty](docs/apps/copyparty.md), [WireGuard](docs/apps/wireguard.md), [website container](docs/website.md)
 - [Development & releases](docs/development.md) — repo layout, tests, mirroring/forking, cutting releases
 
 ## Credits & License

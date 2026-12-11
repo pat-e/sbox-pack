@@ -37,13 +37,13 @@ logpath = %(nginx_access_log)s
 maxretry = 2
 bantime = 1d
 
-# App-level 401 login/API failures (Jellyfin, FileBrowser, Sonarr/Prowlarr API).
+# App-level 401 login/API failures (Jellyfin, Sonarr/Prowlarr API).
 [nginx-sbox-applogin]
 enabled = @NGINX@
 port = http,https
 logpath = %(nginx_access_log)s
 
-# Rate-limited public locations (/speedtest/, /filebrowser/public/).
+# Rate-limited public locations (/speedtest/, /copyparty/shares/).
 [nginx-limit-req]
 enabled = @NGINX@
 port = http,https

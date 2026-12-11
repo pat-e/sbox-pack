@@ -1,0 +1,29 @@
+# copyparty (copyparty/min:latest, official minimal image; neither
+# linuxserver.io nor Saltbox has one). Replaced FileBrowser Quantum so folder
+# shares expose plain direct HTTP file links (and M3U playlists) that play and
+# seek directly in media players like MPV.
+#
+# user: runs as the master UID/GID so files written in the home directory belong
+# to the master user. Config lives in ~/docker/copyparty/cfg/: copyparty.conf
+# (seeded once, user-owned afterwards) and accounts.conf (managed by sbox logins
+# / sbox passwd with a scrypt password hash, never plaintext).
+#
+# Network "browser" (docs/apps/network.md): reaches the internet, but none of
+# the *arr apps, download clients, or Syncthing.
+services:
+  copyparty:
+    image: copyparty/min:latest
+    container_name: copyparty
+    hostname: ${SBOX_HOSTNAME}
+    profiles: ["copyparty"]
+    restart: unless-stopped
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ./copyparty/cfg:/cfg
+      - ${SBOX_HOME}:/w
+    ports:
+      - "127.0.0.1:3923:3923"
+    networks:
+      - browser

@@ -18,13 +18,12 @@ Subcommands (the containers that read these files are stopped meanwhile):
   qbittorrent-seeding CONF            seeding settings for a new qBittorrent
                                       (QBT_SEEDING: queueing off, no limits on
                                       connections and upload slots, ...)
-  filebrowser-login BASE USER [--change-required]
-                                      FileBrowser Quantum: test the login of
-                                      USER (stdin: password); exit 4 when it
-                                      wants a password change first. With
-                                      --change-required (stdin: password, then
-                                      the current interim password) make that
-                                      change, to the password
+  copyparty-accounts CONF USER        write copyparty's accounts.conf with a
+                                      scrypt hash of USER:password (stdin:
+                                      password)
+  copyparty-login BASE USER           copyparty: test login of USER over HTTP
+                                      (stdin: password); exit 0 when a session
+                                      cookie is issued, 1 otherwise
   syncthing-setup CONFIG_XML HOME [--first] [--check]
                                       no GUI login of its own (single sign-on);
                                       --first (first setup only): also
@@ -56,8 +55,7 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
-sabnzbd-arr, arr-clients-password, jellyfin-wizard, --check), 4 a password
-change is due first (filebrowser-login).
+sabnzbd-arr, arr-clients-password, jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
@@ -332,32 +330,66 @@ def qbittorrent_bypass(text: str, cidr: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def filebrowser_login(base: str, user: str, password: str, interim: str | None = None) -> int:
-    """FileBrowser Quantum's login API: the password travels URL-encoded in
-    the X-Password header, the user name in the query. A test login answers
-    200 (exit 0), 403 "password change is required" (exit 4) or else
-    (exit 1). With interim: POST auth/password/change-required from the
-    interim password to password, which clears that mark."""
-    q = urllib.parse.urlencode({"username": user})
-    if interim is None:
-        req = urllib.request.Request(f"{base}/api/auth/login?{q}", method="POST", data=b"",
-                                     headers={"X-Password": urllib.parse.quote(password, safe="")})
-    else:
-        body = json.dumps({"password": password, "passwordConfirm": password}).encode()
-        req = urllib.request.Request(f"{base}/api/auth/password/change-required?{q}", method="POST", data=body,
-                                     headers={"X-Password": urllib.parse.quote(interim, safe=""),
-                                              "Content-Type": "application/json"})
+def copyparty_scrypt_hash(user: str, password: str, salt: str) -> str:
+    """copyparty's default scrypt hash (--usernames --ah-alg scrypt):
+    n=16384 (2<<13), r=8, p=4, dklen=24, 2 rounds over 'user:password'."""
+    raw = f"{user}:{password}".encode("utf-8")
+    salt_bytes = salt.encode("utf-8")
+    for _ in range(2):
+        raw = hashlib.scrypt(raw, salt=salt_bytes, n=2 << 13, r=8, p=4, dklen=24)
+    return "+" + base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def copyparty_accounts(user: str, password: str, salt: str | None = None) -> str:
+    """Render ~/docker/copyparty/cfg/accounts.conf with a scrypt password hash."""
+    if salt is None:
+        salt = secrets.token_urlsafe(18)
+    pw_hash = copyparty_scrypt_hash(user, password, salt)
+    return (
+        "# ~/docker/copyparty/cfg/accounts.conf, managed by sbox-pack\n"
+        "# (`sudo sbox logins copyparty` / `sudo sbox passwd`). Only a scrypt\n"
+        "# hash is stored here. Add extra users in another .conf file under /cfg.\n\n"
+        "[global]\n"
+        "  ah-alg: scrypt\n"
+        f"  ah-salt: {salt}\n\n"
+        "[accounts]\n"
+        f"  {user}: {pw_hash}\n"
+    )
+
+
+def copyparty_login(base: str, user: str, password: str) -> int:
+    """Verify copyparty accepts USER + password via its multipart login form.
+    Returns 0 when copyparty issues a real cppwd/cppws session cookie, else 1."""
+    boundary = "----sbox-applogin-" + secrets.token_hex(12)
+    parts: list[bytes] = []
+    for name, val in (("act", "login"), ("uname", user), ("cppwd", password)):
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{val}\r\n".encode("utf-8")
+        )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+    url = base.rstrip("/") + "/"
+    req = urllib.request.Request(
+        url,
+        method="POST",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return 0 if resp.status == 200 else 1
-    except urllib.error.HTTPError as exc:
-        text = exc.read().decode(errors="replace")
-        if interim is None and exc.code == 403 and "password change is required" in text:
-            return 4
-        print(f"applogin: FileBrowser answered {exc.code}: {text[:200]}", file=sys.stderr)
-        return 1
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"applogin: FileBrowser request failed: {exc}", file=sys.stderr)
+            cookies = resp.headers.get_all("Set-Cookie") or []
+            for hdr in cookies:
+                first = hdr.split(";", 1)[0].strip()
+                if "=" in first:
+                    k, v = first.split("=", 1)
+                    if k in ("cppwd", "cppws") and v and v != "x":
+                        return 0
+            print("applogin: copyparty rejected the login (no session cookie)", file=sys.stderr)
+            return 1
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"applogin: copyparty request failed: {exc}", file=sys.stderr)
         return 1
 
 
@@ -600,10 +632,10 @@ def main(argv: list[str]) -> int:
     elif cmd == "qbittorrent-seeding" and len(args) == 1:
         conf = Path(args[0])
         write_atomic(conf, qbittorrent_seeding(conf.read_text(encoding="utf-8")))
-    elif cmd == "filebrowser-login" and len(args) in (2, 3) and args[2:] in ([], ["--change-required"]):
-        password = secret_from_stdin()
-        interim = secret_from_stdin() if args[2:] else None
-        return filebrowser_login(args[0], args[1], password, interim)
+    elif cmd == "copyparty-accounts" and len(args) == 2:
+        write_atomic(Path(args[0]), copyparty_accounts(args[1], secret_from_stdin()))
+    elif cmd == "copyparty-login" and len(args) == 2:
+        return copyparty_login(args[0], args[1], secret_from_stdin())
     elif cmd == "syncthing-setup" and len(args) >= 2 and set(args[2:]) <= {"--first", "--check"}:
         conf = Path(args[0])
         new_text, changed = syncthing_setup(conf.read_text(encoding="utf-8"), args[1], "--first" in args[2:])
