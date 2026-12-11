@@ -23,7 +23,7 @@ The master user is added to group `docker` so `docker` and `docker compose` work
 | `docker-compose.override.yml` | You *(optional)* | Merged automatically by Compose; untouched by sbox-pack |
 | `.env` | `docker` app (from `.env.example`) | `PUID`, `PGID`, `UMASK`, `TZ`, `SBOX_HOME`, `SBOX_HOSTNAME`, `COMPOSE_PROFILES` (no secrets) |
 | `<app>/` | Per-app install script | Persistent app configuration (`/config` inside containers) |
-| `<app>/<file>` (from `seed/<app>/`) | Per-app install script (first run only) | Initial settings needed before first start (e.g. SABnzbd `url_base`, copyparty `copyparty.conf`, rTorrent `.rtorrent.rc`). Owned by the app afterwards |
+| `<app>/<file>` (from `seed/<app>/`) | Per-app install script (first run only) | Initial settings needed before first start (e.g. SABnzbd `url_base`, rTorrent `.rtorrent.rc`). Owned by the app afterwards |
 
 - **Profiles:** each service defines `profiles: ["<app>"]`. `sbox install <app>` adds `<app>` to `COMPOSE_PROFILES` and brings it up; `sbox remove <app>` stops/removes the container and drops the profile while preserving `~/docker/<app>/` unless `--purge` is passed. Download and media directories are never deleted.
 - **Networks:** containers are split across six networks (`default`, `flaresolverr`, `browser`, `syncthing`, `jellyfin`, `website`) to keep SSO-only apps unreachable from untrusted containers ([docs/apps/network.md](../../docs/apps/network.md)).
@@ -66,7 +66,7 @@ Image preference: **linuxserver.io** where available, otherwise the Saltbox or o
 | `rtorrent` | `crazymax/rtorrent-rutorrent` | `127.0.0.1:8080` → `/rutorrent/` · `61963/tcp` public · XMLRPC `rtorrent:8000/RPC2` (internal) |
 | `syncthing` | `lscr.io/linuxserver/syncthing` | `127.0.0.1:8384` → `/syncthing/` · `22000/tcp+udp` public |
 | `flaresolverr` | `ghcr.io/flaresolverr/flaresolverr` | `127.0.0.1:8191` (internal API, no web UI) |
-| `copyparty` | `copyparty/min:latest` | `127.0.0.1:3923` → `/copyparty/` ([copyparty.md](../../docs/apps/copyparty.md)) |
+| `sftpgo` | `drakkan/sftpgo:latest` | `127.0.0.1:8089` → `/sftpgo/` ([sftpgo.md](../../docs/apps/sftpgo.md)) |
 | `filezilla` | `jlesage/filezilla` | `127.0.0.1:5800` → `/ftp/` |
 | `jdownloader` | `jlesage/jdownloader-2` | `127.0.0.1:5801` → `/jdown/` |
 | `jellyfin` *(optional)* | `lscr.io/linuxserver/jellyfin` | `127.0.0.1:8096` → `/jellyfin/` |

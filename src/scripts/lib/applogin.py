@@ -18,12 +18,13 @@ Subcommands (the containers that read these files are stopped meanwhile):
   qbittorrent-seeding CONF            seeding settings for a new qBittorrent
                                       (QBT_SEEDING: queueing off, no limits on
                                       connections and upload slots, ...)
-  copyparty-accounts CONF USER        write copyparty's accounts.conf with a
-                                      scrypt hash of USER:password (stdin:
-                                      password)
-  copyparty-login BASE USER           copyparty: test login of USER over HTTP
-                                      (stdin: password); exit 0 when a session
-                                      cookie is issued, 1 otherwise
+  sftpgo-loaddata JSON USER           write a temporary SFTPGo loaddata JSON
+                                      for USER (stdin: password) so `sftpgo
+                                      initprovider --loaddata-clean` hashes it
+                                      into SQLite without exposing it on CLI
+  sftpgo-login BASE USER              SFTPGo WebClient: test login of USER over
+                                      HTTP (stdin: password); exit 0 when
+                                      redirected to /web/client/files, 1 else
   syncthing-setup CONFIG_XML HOME [--first] [--check]
                                       no GUI login of its own (single sign-on);
                                       --first (first setup only): also
@@ -62,6 +63,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from http.cookiejar import CookieJar
 import ipaddress
 import json
 import os
@@ -330,66 +332,73 @@ def qbittorrent_bypass(text: str, cidr: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def copyparty_scrypt_hash(user: str, password: str, salt: str) -> str:
-    """copyparty's default scrypt hash (--usernames --ah-alg scrypt):
-    n=16384 (2<<13), r=8, p=4, dklen=24, 2 rounds over 'user:password'."""
-    raw = f"{user}:{password}".encode("utf-8")
-    salt_bytes = salt.encode("utf-8")
-    for _ in range(2):
-        raw = hashlib.scrypt(raw, salt=salt_bytes, n=2 << 13, r=8, p=4, dklen=24)
-    return "+" + base64.urlsafe_b64encode(raw).decode("ascii")
+def sftpgo_loaddata(user: str, password: str) -> str:
+    """Render a temporary SFTPGo loaddata JSON for `sftpgo initprovider
+    --loaddata-mode 0 --loaddata-clean` (hashes passwords with argon2id into
+    sftpgo.db and keeps existing shares intact)."""
+    payload = {
+        "admins": [{
+            "username": user,
+            "password": password,
+            "status": 1,
+            "permissions": ["*"],
+        }],
+        "users": [{
+            "username": user,
+            "password": password,
+            "status": 1,
+            "home_dir": "/srv/home",
+            "permissions": {"/": ["*"]},
+        }],
+    }
+    return json.dumps(payload) + "\n"
 
 
-def copyparty_accounts(user: str, password: str, salt: str | None = None) -> str:
-    """Render ~/docker/copyparty/cfg/accounts.conf with a scrypt password hash."""
-    if salt is None:
-        salt = secrets.token_urlsafe(18)
-    pw_hash = copyparty_scrypt_hash(user, password, salt)
-    return (
-        "# ~/docker/copyparty/cfg/accounts.conf, managed by sbox-pack\n"
-        "# (`sudo sbox logins copyparty` / `sudo sbox passwd`). Only a scrypt\n"
-        "# hash is stored here. Add extra users in another .conf file under /cfg.\n\n"
-        "[global]\n"
-        "  ah-alg: scrypt\n"
-        f"  ah-salt: {salt}\n\n"
-        "[accounts]\n"
-        f"  {user}: {pw_hash}\n"
-    )
+def sftpgo_login(base: str, user: str, password: str) -> int:
+    """Verify SFTPGo WebClient accepts USER + password via its CSRF login form.
+    Returns 0 when POST /web/client/login redirects to .../files, else 1."""
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+            return None
 
-
-def copyparty_login(base: str, user: str, password: str) -> int:
-    """Verify copyparty accepts USER + password via its multipart login form.
-    Returns 0 when copyparty issues a real cppwd/cppws session cookie, else 1."""
-    boundary = "----sbox-applogin-" + secrets.token_hex(12)
-    parts: list[bytes] = []
-    for name, val in (("act", "login"), ("uname", user), ("cppwd", password)):
-        parts.append(
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
-            f"{val}\r\n".encode("utf-8")
-        )
-    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-    body = b"".join(parts)
-    url = base.rstrip("/") + "/"
+    jar = CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), _NoRedirect())
+    login_url = base.rstrip("/") + "/web/client/login"
+    try:
+        with opener.open(login_url, timeout=30) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"applogin: SFTPGo login page request failed: {exc}", file=sys.stderr)
+        return 1
+    match = re.search(r'name="_form_token"\s+value="([^"]+)"', html)
+    if not match:
+        print("applogin: SFTPGo login page has no _form_token", file=sys.stderr)
+        return 1
+    body = urllib.parse.urlencode({
+        "_form_token": match.group(1),
+        "username": user,
+        "password": password,
+    }).encode("utf-8")
     req = urllib.request.Request(
-        url,
+        login_url,
         method="POST",
         data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            cookies = resp.headers.get_all("Set-Cookie") or []
-            for hdr in cookies:
-                first = hdr.split(";", 1)[0].strip()
-                if "=" in first:
-                    k, v = first.split("=", 1)
-                    if k in ("cppwd", "cppws") and v and v != "x":
-                        return 0
-            print("applogin: copyparty rejected the login (no session cookie)", file=sys.stderr)
+        with opener.open(req, timeout=30):
+            print("applogin: SFTPGo rejected the login (no redirect)", file=sys.stderr)
             return 1
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
-        print(f"applogin: copyparty request failed: {exc}", file=sys.stderr)
+    except urllib.error.HTTPError as exc:
+        loc = exc.headers.get("Location", "") if exc.headers else ""
+        code = exc.code
+        exc.close()
+        if code in (302, 303) and loc.rstrip("/").endswith("/web/client/files"):
+            return 0
+        print(f"applogin: SFTPGo answered {code} (Location: {loc})", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"applogin: SFTPGo login POST failed: {exc}", file=sys.stderr)
         return 1
 
 
@@ -632,10 +641,10 @@ def main(argv: list[str]) -> int:
     elif cmd == "qbittorrent-seeding" and len(args) == 1:
         conf = Path(args[0])
         write_atomic(conf, qbittorrent_seeding(conf.read_text(encoding="utf-8")))
-    elif cmd == "copyparty-accounts" and len(args) == 2:
-        write_atomic(Path(args[0]), copyparty_accounts(args[1], secret_from_stdin()))
-    elif cmd == "copyparty-login" and len(args) == 2:
-        return copyparty_login(args[0], args[1], secret_from_stdin())
+    elif cmd == "sftpgo-loaddata" and len(args) == 2:
+        write_atomic(Path(args[0]), sftpgo_loaddata(args[1], secret_from_stdin()))
+    elif cmd == "sftpgo-login" and len(args) == 2:
+        return sftpgo_login(args[0], args[1], secret_from_stdin())
     elif cmd == "syncthing-setup" and len(args) >= 2 and set(args[2:]) <= {"--first", "--check"}:
         conf = Path(args[0])
         new_text, changed = syncthing_setup(conf.read_text(encoding="utf-8"), args[1], "--first" in args[2:])

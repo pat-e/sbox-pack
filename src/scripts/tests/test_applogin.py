@@ -119,44 +119,55 @@ class OtherAppsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             applogin.syncthing_setup("<configuration/>", "/home/seed")
 
-    def test_copyparty_accounts_and_login(self) -> None:
-        """scrypt hash format + multipart login check against a stand-in copyparty."""
+    def test_sftpgo_loaddata_and_login(self) -> None:
+        """loaddata JSON + CSRF login check against a stand-in SFTPGo WebClient."""
         import http.server
         import threading
-        rendered = applogin.copyparty_accounts("seed", "p w&%", salt="testSalt1234567890abcdef")
-        self.assertIn("ah-alg: scrypt", rendered)
-        self.assertIn("ah-salt: testSalt1234567890abcdef", rendered)
-        self.assertNotIn("p w&%", rendered)
-        expected_hash = applogin.copyparty_scrypt_hash("seed", "p w&%", "testSalt1234567890abcdef")
-        self.assertTrue(expected_hash.startswith("+"))
-        self.assertIn(f"  seed: {expected_hash}", rendered)
+        doc = json.loads(applogin.sftpgo_loaddata("seed", "p w&%"))
+        self.assertEqual(doc["users"][0]["username"], "seed")
+        self.assertEqual(doc["users"][0]["password"], "p w&%")
+        self.assertEqual(doc["users"][0]["home_dir"], "/srv/home")
+        self.assertEqual(doc["admins"][0]["username"], "seed")
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 (http.server's name)
+                if self.path == "/sftpgo/web/client/login":
+                    self.send_response(200)
+                    self.send_header("Set-Cookie", "jwt=csrf-cookie-1; Path=/sftpgo/web/client")
+                    self.end_headers()
+                    self.wfile.write(b'<form><input type="hidden" name="_form_token" value="tok123"></form>')
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
             def do_POST(self) -> None:  # noqa: N802 (http.server's name)
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8")
+                form = urllib.parse.parse_qs(body)
                 ok = (
-                    self.path == "/copyparty/"
-                    and 'name="act"\r\n\r\nlogin\r\n' in body
-                    and 'name="uname"\r\n\r\nseed\r\n' in body
-                    and 'name="cppwd"\r\n\r\np w&%\r\n' in body
+                    self.path == "/sftpgo/web/client/login"
+                    and "jwt=csrf-cookie-1" in (self.headers.get("Cookie") or "")
+                    and form.get("_form_token") == ["tok123"]
+                    and form.get("username") == ["seed"]
+                    and form.get("password") == ["p w&%"]
                 )
-                self.send_response(200)
                 if ok:
-                    self.send_header("Set-Cookie", "cppwd=ValidSessionTok123; Path=/copyparty; HttpOnly")
+                    self.send_response(302)
+                    self.send_header("Location", "/sftpgo/web/client/files")
+                    self.end_headers()
                 else:
-                    self.send_header("Set-Cookie", "cppwd=x; Path=/copyparty; Expires=Fri, 15 Aug 1997 01:00:00 GMT")
-                self.end_headers()
-                self.wfile.write(b"ok" if ok else b"<h1>naw dude</h1>")
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"invalid credentials")
 
             def log_message(self, *args: object) -> None:
                 pass
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{srv.server_address[1]}/copyparty"
+        base = f"http://127.0.0.1:{srv.server_address[1]}/sftpgo"
         try:
-            self.assertEqual(applogin.copyparty_login(base, "seed", "p w&%"), 0)
-            self.assertEqual(applogin.copyparty_login(base, "seed", "wrong"), 1)
+            self.assertEqual(applogin.sftpgo_login(base, "seed", "p w&%"), 0)
+            self.assertEqual(applogin.sftpgo_login(base, "seed", "wrong"), 1)
         finally:
             srv.shutdown()
             srv.server_close()

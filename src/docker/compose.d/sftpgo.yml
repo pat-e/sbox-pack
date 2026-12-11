@@ -1,0 +1,40 @@
+# SFTPGo (drakkan/sftpgo:latest, official image; neither linuxserver.io nor
+# Saltbox has one). Used purely for its clean WebClient and public folder/file
+# share links (direct HTTP file URLs with HTTP 206 Range seeking for MPV/VLC).
+#
+# Protocol hardening: SFTP, FTP, WebDAV, WebAdmin, and Admin REST API are all
+# disabled — only WebClient + public shares run on 127.0.0.1:8089.
+# user: runs as the master UID/GID so files written in the home directory belong
+# to the master user. Built-in brute-force defender watches real client IPs via
+# X-Forwarded-For from host nginx.
+#
+# Network "browser" (docs/apps/network.md): reaches the internet, but none of
+# the *arr apps, download clients, or Syncthing.
+services:
+  sftpgo:
+    image: drakkan/sftpgo:latest
+    container_name: sftpgo
+    hostname: ${SBOX_HOSTNAME}
+    profiles: ["sftpgo"]
+    restart: unless-stopped
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+      - SFTPGO_SFTPD__BINDINGS__0__PORT=0
+      - SFTPGO_FTPD__BINDINGS__0__PORT=0
+      - SFTPGO_WEBDAVD__BINDINGS__0__PORT=0
+      - SFTPGO_HTTPD__WEB_ROOT=/sftpgo
+      - SFTPGO_HTTPD__BINDINGS__0__PORT=8080
+      - SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN=false
+      - SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT=true
+      - SFTPGO_HTTPD__BINDINGS__0__ENABLE_REST_API=false
+      - SFTPGO_HTTPD__BINDINGS__0__CLIENT_IP_PROXY_HEADER=X-Forwarded-For
+      - SFTPGO_HTTPD__BINDINGS__0__CLIENT_IP_HEADER_DEPTH=1
+      - SFTPGO_DEFENDER__ENABLED=true
+    volumes:
+      - ./sftpgo:/var/lib/sftpgo
+      - ${SBOX_HOME}:/srv/home
+    ports:
+      - "127.0.0.1:8089:8080"
+    networks:
+      - browser

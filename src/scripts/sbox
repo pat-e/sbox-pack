@@ -125,7 +125,7 @@ Set the logins of the installed apps as a fresh install does: one login for
 everything, the web login, which the browser keeps for the whole site.
   Sonarr, Prowlarr, Syncthing, qBittorrent (in the browser):
     no login of their own (single sign-on)
-  copyparty (admin behind the web login; share links public), qui,
+  SFTPGo (WebClient behind the web login; share links public), qui,
   Jellyfin, and qBittorrent (for Sonarr and Prowlarr):
     the master user and the master password
 Without apps: all of them that are installed. Asks for the master password
@@ -303,7 +303,7 @@ cmd_logins() {
   for app in "${apps[@]}"; do
     sbox_app_login "${app}"
   done
-  log "Done: ${apps[*]}. One web login for all of them; copyparty, qui, Jellyfin, and qBittorrent (for Sonarr and Prowlarr) use the master user ($(master_user)) and password."
+  log "Done: ${apps[*]}. One web login for all of them; SFTPGo, qui, Jellyfin, and qBittorrent (for Sonarr and Prowlarr) use the master user ($(master_user)) and password."
 }
 
 cmd_remove() {
@@ -572,7 +572,7 @@ passed as an argument.
 The master user (like Swizzin's box chpasswd): the new password everywhere
 sbox-pack set the master password:
   - the Linux login (SSH, sudo, FTP) and the web login (nginx, ruTorrent)
-  - the logins of copyparty, qui, Jellyfin (until its first-start wizard
+  - the logins of SFTPGo, qui, Jellyfin (until its first-start wizard
     is done) and qBittorrent (for Sonarr and Prowlarr)
   - Sonarr's and Prowlarr's download clients that log in to qBittorrent or
     rTorrent as the master user

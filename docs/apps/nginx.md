@@ -20,7 +20,7 @@ Only the locations below skip `snippets/auth.conf`:
 | Location | Reason |
 |---|---|
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt HTTP-01 validation |
-| `^~ /copyparty/.cpr/`, `^~ /copyparty/shares/` (`GET`/`HEAD`, plus `POST` ≤ 64 KB on share dirs for password unlock) | Public read-only share links (valid share key required; directory listings rate-limited, file downloads/streams unbuffered and unlimited). Admin UI (`/copyparty/`) remains behind basic auth + copyparty's login ([copyparty.md](copyparty.md)) |
+| `^~ /sftpgo/static/`, `^~ /sftpgo/web/client/pubshares/` (`GET`/`HEAD`, plus `POST` ≤ 64 KB for share unlock/zip) | Public read-only share links (valid share ID required; `/dirs` and `/login` rate-limited, file downloads/streams unbuffered and unlimited). WebClient (`/sftpgo/`) remains behind basic auth + SFTPGo's login ([sftpgo.md](sftpgo.md)) |
 | `/jellyfin` | Uses Jellyfin's own auth so TV/mobile clients work. `/jellyfin/startup*` stays behind basic auth to protect the first-run wizard |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | Authenticated by Sonarr's API key (returns `401` without it) |
 | `/prowlarr/api/` | Authenticated by Prowlarr's API key (returns `401` without it) |
@@ -43,7 +43,7 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/qbittorrent/` | `qbittorrent` | `http://127.0.0.1:10767/` (prefix stripped) | Basic auth (container bypasses login for Docker gateway; internal clients use master login) |
 | `/qui/` | `qui` | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | Basic auth + qui login |
 | `/syncthing/` | `syncthing` | `http://127.0.0.1:8384/` (prefix stripped) | Basic auth |
-| `/copyparty` | `copyparty` | `http://127.0.0.1:3923` (`rp-loc /copyparty`) | Basic auth + copyparty login (public shares under `/copyparty/shares/`) |
+| `/sftpgo` | `sftpgo` | `http://127.0.0.1:8089` (`web_root /sftpgo`) | Basic auth + SFTPGo WebClient login (public shares under `/sftpgo/web/client/pubshares/`) |
 | `/ftp/` | `filezilla` | `https://127.0.0.1:5800/` (TLS inside container) | Basic auth |
 | `/jdown/` | `jdownloader` | `https://127.0.0.1:5801/` (TLS inside container) | Basic auth |
 | `/jellyfin` | `jellyfin` | `http://127.0.0.1:8096` (`BaseUrl /jellyfin`) | Jellyfin login (`/jellyfin/startup*` behind basic auth) |

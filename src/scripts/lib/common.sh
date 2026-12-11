@@ -1960,7 +1960,7 @@ sbox_docker_app_install() {
 # Install (again) an app's nginx locations from the tree and reload nginx
 # when there are any. Used at install and by migrations that change them.
 # An app's http-level settings (rate-limit zones its locations use, e.g.
-# conf.d/sbox-copyparty.conf) come first, or nginx -t fails.
+# conf.d/sbox-sftpgo.conf) come first, or nginx -t fails.
 sbox_app_nginx_refresh() {
   local app=$1 conf
   local -a confs=()
@@ -2021,15 +2021,16 @@ sbox_bashrc_block() {
 #   qBittorrent        login bypass only for the Docker gateway (nginx); other
 #                      containers (Sonarr, Prowlarr) still use the master login
 # Apps that require their own auth use the master user and password: qui,
-# Jellyfin, qBittorrent (for internal clients), and copyparty (admin UI behind
+# Jellyfin, qBittorrent (for internal clients), and SFTPGo (WebClient behind
 # nginx basic auth + its own login; public share links under
-# /copyparty/shares/). Only password hashes are stored; passwords travel on
-# stdin. Per-app helpers live in scripts/lib/applogin.py (run as master user).
+# /sftpgo/web/client/pubshares/). Only password hashes are stored; passwords
+# travel on stdin. Per-app helpers live in scripts/lib/applogin.py (run as
+# master user).
 # ---------------------------------------------------------------------------
 
-SBOX_LOGIN_APPS="copyparty jellyfin prowlarr qbittorrent qui sonarr syncthing"
+SBOX_LOGIN_APPS="jellyfin prowlarr qbittorrent qui sftpgo sonarr syncthing"
 # The apps whose setup needs the master password (a login of their own).
-SBOX_LOGIN_PW_APPS="copyparty jellyfin qbittorrent qui"
+SBOX_LOGIN_PW_APPS="jellyfin qbittorrent qui sftpgo"
 # The apps that trust nginx's web login.
 SBOX_SSO_APPS="prowlarr qbittorrent sonarr syncthing"
 
@@ -2641,25 +2642,8 @@ sbox_sabnzbd_arr() {
   esac
 }
 
-# copyparty's settings before its first start (only while it has none):
-# docker/seed/copyparty/copyparty.conf with the master as its admin.
-sbox_copyparty_seed() {
-  local dir work
-  dir=$(sbox_docker_dir)
-  sbox_master_dir "${dir}/copyparty"
-  sbox_master_dir "${dir}/copyparty/cfg"
-  if sbox_dry_run; then
-    [[ -f "${dir}/copyparty/cfg/copyparty.conf" ]] || log "Would seed ${dir}/copyparty/cfg/copyparty.conf."
-    return 0
-  fi
-  work=$(mktemp -d)
-  if ! SBOX_FILE_TRACK=0 sbox_render_template "$(sbox_root)/docker/seed/copyparty/copyparty.conf" "${work}/copyparty.conf" 0600 \
-    "MASTER=$(master_user)" || ! sbox_master_seed "${work}/copyparty.conf" "${dir}/copyparty/cfg/copyparty.conf"; then
-    rm -rf -- "${work}"
-    return 1
-  fi
-  rm -rf -- "${work}"
-}
+# sftpgo uses `sftpgo initprovider --loaddata-from ... --loaddata-clean`
+# inside sbox_app_login (no seed config file needed).
 
 # sbox_app_login <app> [fresh]: the app's login as decided above: single
 # sign-on where it can (sbox_app_sso), else the master user and password.
@@ -2699,15 +2683,19 @@ sbox_app_login() {
       sbox_app_sso qbittorrent
       return 0
       ;;
-    copyparty)
-      local cfg="${dir}/copyparty/cfg" url="http://127.0.0.1:3923/copyparty" rc=0
-      sbox_master_dir "${dir}/copyparty"
-      sbox_master_dir "${cfg}"
-      printf '%s\n' "${pw}" | _sbox_applogin copyparty-accounts "${cfg}/accounts.conf" "${user}"
-      sbox_compose restart copyparty
-      _sbox_wait_url "${url}/.cpr/w/splash.css" 120 || die "copyparty did not start again."
-      printf '%s\n' "${pw}" | _sbox_applogin copyparty-login "${url}" "${user}" || rc=$?
-      ((rc == 0)) || die "could not set copyparty's login (sudo sbox logins copyparty retries)."
+    sftpgo)
+      local data="${dir}/sftpgo" load="${dir}/sftpgo/.load.json" url="http://127.0.0.1:8089/sftpgo" rc=0
+      sbox_master_dir "${data}"
+      sbox_compose stop sftpgo
+      printf '%s\n' "${pw}" | _sbox_applogin sftpgo-loaddata "${load}" "${user}"
+      sbox_compose run --rm --no-deps -T sftpgo sftpgo initprovider \
+        --loaddata-from /var/lib/sftpgo/.load.json --loaddata-mode 0 --loaddata-clean >/dev/null 2>&1 || rc=$?
+      rm -f -- "${load}"
+      sbox_compose start sftpgo
+      ((rc == 0)) || die "SFTPGo initprovider could not set the login."
+      _sbox_wait_url "${url}/static/favicon.png" 120 || die "SFTPGo did not start again."
+      printf '%s\n' "${pw}" | _sbox_applogin sftpgo-login "${url}" "${user}" || rc=$?
+      ((rc == 0)) || die "could not verify SFTPGo's login (sudo sbox logins sftpgo retries)."
       ;;
     qui)
       local out status=0
@@ -2841,7 +2829,7 @@ sbox_master_password_change() {
   for label in "${manual[@]}"; do
     sbox_note "Change by hand: ${label}."
   done
-  sbox_note "Logins that are open now may stay open until they end: SSH sessions (see them with: who) and sessions in copyparty or qui."
+  sbox_note "Logins that are open now may stay open until they end: SSH sessions (see them with: who) and sessions in SFTPGo or qui."
   ((${#failed[@]} == 0)) || die "the new password is set, but not in: ${failed[*]} (see the messages above). When that is fixed, run sudo sbox passwd ${user} again with the same password."
 }
 
@@ -4057,7 +4045,7 @@ sbox_dash_links() {
       printf '%s|%s|%s\n' "${path}" "${label}" "${container}"
     fi
   done <<'EOF' | sort -f -t'|' -k2,2
-copyparty|/copyparty/|copyparty|copyparty
+sftpgo|/sftpgo/|SFTPGo|sftpgo
 filezilla|/ftp/|FileZilla|filezilla
 jdownloader|/jdown/|JDownloader|jdownloader
 jellyfin|/jellyfin/|Jellyfin|jellyfin

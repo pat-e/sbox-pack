@@ -9,7 +9,7 @@ Start with the root [README](../README.md) for the quick overview and install co
 | [guide.md](guide.md) | Requirements, installer flow, master user & SSO, `sbox` CLI, updates & rollbacks, dashboard, editing configs, security notes |
 | [../src/docker/README.md](../src/docker/README.md) | Docker Engine setup, `docker` group caveat, `~/docker` Compose project, pinning versions, per-app defaults, restoring update backups |
 | [website.md](website.md) | Optional isolated `website` Docker container (nginx + PHP + SQLite) serving `~/website` at `/`, custom container configs, second domains |
-| [apps/copyparty.md](apps/copyparty.md) | copyparty auth split, public read-only folder shares, direct links for MPV, upgrading from FileBrowser |
+| [apps/sftpgo.md](apps/sftpgo.md) | SFTPGo WebClient auth split, public read-only folder shares, direct links for MPV |
 | [apps/wireguard.md](apps/wireguard.md) | WireGuard exit node, peer management, client configs & QR codes, nftables forwarding, importing an existing setup |
 
 ## Reference

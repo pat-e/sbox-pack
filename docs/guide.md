@@ -66,7 +66,7 @@ The TUI creates a master account — or adopts an existing login user (such as t
 
 **Single sign-on:** once authenticated to nginx, Sonarr, Prowlarr, SABnzbd, Syncthing, and qBittorrent open without a second browser prompt. Apps that cannot delegate auth to nginx use the master username and password directly:
 - **qui** and **Jellyfin** have their own login screens.
-- **copyparty** sits behind both nginx basic auth and its own login because it has full read/write access to the master home directory (share links remain public; see [apps/copyparty.md](apps/copyparty.md)).
+- **SFTPGo** sits behind both nginx basic auth and its own WebClient login because it has full read/write access to the master home directory (share links remain public; see [apps/sftpgo.md](apps/sftpgo.md)).
 - **Sonarr / Prowlarr** authenticate to qBittorrent and rTorrent using the master login; **qui** connects to qBittorrent via API key.
 
 Only password hashes are stored. Run `sudo sbox logins` to re-apply app logins at any time.
@@ -95,7 +95,7 @@ Pass `--answers <file>` (or environment variables) for non-interactive runs. The
 | `openspeedtest` | Static browser speed test at `/speedtest/` | Native |
 | `cli-tools` | `glances`, `btop`, `htop`, `fastfetch`, `eza`, `pwsh` | Native |
 | `rclone` | Latest upstream GitHub `.deb` release + FUSE `user_allow_other` | Native |
-| `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `copyparty`, `filezilla`, `jdownloader` | Seedbox and media web apps | Docker |
+| `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `sftpgo`, `filezilla`, `jdownloader` | Seedbox and media web apps | Docker |
 | `rtorrent` | rTorrent + ruTorrent (`crazymax/rtorrent-rutorrent`, peers on `61963/tcp`) | Docker |
 | `jellyfin` | Media server *(optional, off by default)* | Docker |
 | `website` | Isolated web server (nginx + PHP-FPM + SQLite) serving `~/website` at `/` *(optional, off by default)* | Docker |
@@ -138,7 +138,7 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 
 `sudo sbox passwd <master>` prompts twice and updates:
 - Linux login (SSH, sudo, FTP) and nginx / ruTorrent htpasswd files.
-- App logins for copyparty, qui, Jellyfin (before its setup wizard completes), and qBittorrent.
+- App logins for SFTPGo, qui, Jellyfin (before its setup wizard completes), and qBittorrent.
 - Download client credentials in Sonarr and Prowlarr that connect to local qBittorrent or rTorrent as the master user.
 
 At the end, it prints anything you still need to update manually (external FTP/mobile clients, saved browser passwords, or qui if configured with a password instead of qBittorrent's API key). Re-running with the same password re-applies it to any app that failed.

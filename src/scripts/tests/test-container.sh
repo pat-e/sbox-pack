@@ -97,7 +97,7 @@ order() { awk '/^Install order:$/ { f = 1; next } f && /^  / { print $1; next } 
 run bash /src/install.sh --local --dry-run </dev/null
 [ "$st" -eq 0 ] || { cat /tmp/err; fail "interactive dry run: status $st"; }
 grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry run did not plan the master prompt"
-[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr copyparty filezilla jdownloader" ] || fail "default install order: $(order)"
+[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr sftpgo filezilla jdownloader" ] || fail "default install order: $(order)"
 grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
 grep -q 'Would ask: Reboot now' /tmp/err || fail "the dry run does not plan the reboot question"
 ok "interactive dry run (jellyfin off by default)"
@@ -396,12 +396,12 @@ code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Orig
 code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://moz-extension.evil.example' --data x=1 https://127.0.0.1/rutorrent/x)
 kill "$echo_pid"
 [ "$code" = 403 ] || fail "rtorrent.conf: a look-alike Origin answered $code"
-# copyparty: admin UI (copyparty.conf) behind the web login; static assets
-# (copyparty-static.conf) and public shares (copyparty-shares.conf) bypass
-# basic auth. Share directory listings (ending with /) are rate-limited and
-# allow POST up to 64 KB (password unlock only); files inside a share are
-# strictly GET/HEAD read-only, unbuffered and not rate-limited. No location
-# may forward the master's Authorization header upstream.
+# SFTPGo: WebClient (sftpgo.conf) behind the web login; static assets
+# (sftpgo-static.conf) and public shares (sftpgo-shares.conf) bypass basic auth.
+# Share directory listings (/dirs) and login (/login) are rate-limited; browse
+# and direct file downloads (/browse) are unbuffered and not rate-limited;
+# write methods (PUT/PATCH/DELETE) are refused and POST is capped at 64 KB.
+# No location may forward the master's Authorization header upstream.
 python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
@@ -412,41 +412,38 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = reply
     def log_message(self, *a): pass
-http.server.ThreadingHTTPServer(("127.0.0.1", 3923), H).serve_forever()' &
+http.server.ThreadingHTTPServer(("127.0.0.1", 8089), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-cpfail() { kill "$echo_pid"; fail "$@"; }
-cp=https://127.0.0.1/copyparty
-for p in / /?h /?setck=js=y\&ls /Movies/ /Movies/clip.mkv /shares /sharesx; do
-  code=$(curl -sk -o /dev/null -w '%{http_code}' "${cp}${p}")
-  [ "$code" = 401 ] || cpfail "copyparty: ${p} answers ${code} without the web login, want 401"
+sgfail() { kill "$echo_pid"; fail "$@"; }
+sg=https://127.0.0.1/sftpgo
+for p in / /web/client/login /web/client/files /web/client/shares /web/admin/login /web/client/pubshares; do
+  code=$(curl -sk -o /dev/null -w '%{http_code}' "${sg}${p}")
+  [ "$code" = 401 ] || sgfail "sftpgo: ${p} answers ${code} without the web login, want 401"
 done
-[ "$(curl -sk -o /dev/null -w '%{http_code}' -X POST "${cp}/?setck=js=y")" = 401 ] || cpfail "copyparty: POST /?setck=js=y without login"
-[ "$(curl -sk --netrc-file /root/netrc "${cp}/")" = "GET auth=" ] || cpfail "copyparty: admin UI with the web login"
-for p in "/?setck=js=y" /.cpr/w/splash.css /shares/abc123/ /shares/abc123/clip.mkv; do
-  got=$(curl -sk "${cp}${p}")
-  [ "$got" = "GET auth=" ] || cpfail "copyparty: ${p} without a login: ${got}"
-  got=$(curl -sk --netrc-file /root/netrc "${cp}${p}")
-  [ "$got" = "GET auth=" ] || cpfail "copyparty: ${p} passed the web login on: ${got}"
+[ "$(curl -sk --netrc-file /root/netrc "${sg}/web/client/files")" = "GET auth=" ] || sgfail "sftpgo: WebClient with the web login"
+for p in /static/favicon.png /web/client/pubshares/abc123/browse /web/client/pubshares/abc123/dirs "/web/client/pubshares/abc123/browse?path=%2Fclip.mkv"; do
+  got=$(curl -sk "${sg}${p}")
+  [ "$got" = "GET auth=" ] || sgfail "sftpgo: ${p} without a login: ${got}"
+  got=$(curl -sk --netrc-file /root/netrc "${sg}${p}")
+  [ "$got" = "GET auth=" ] || sgfail "sftpgo: ${p} passed the web login on: ${got}"
 done
-[ "$(curl -sk -X POST --data 'act=login&cppwd=x' "${cp}/shares/abc123/")" = "POST auth=" ] || cpfail "copyparty: password unlock POST on share dir"
+[ "$(curl -sk -X POST --data 'password=x' "${sg}/web/client/pubshares/abc123/login")" = "POST auth=" ] || sgfail "sftpgo: password unlock POST on share"
 for m in PUT PATCH DELETE; do
-  for p in /shares/abc123/ /shares/abc123/clip.mkv /.cpr/w/splash.css; do
-    code=$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${cp}${p}")
-    [ "$code" = 403 ] || cpfail "copyparty: ${m} ${p} answers ${code}, want 403 (shares are read only)"
+  for p in /web/client/pubshares/abc123/browse /web/client/pubshares/abc123/dirs /static/favicon.png; do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${sg}${p}")
+    [ "$code" = 403 ] || sgfail "sftpgo: ${m} ${p} answers ${code}, want 403 (shares are read only)"
   done
 done
-for p in /shares/abc123/clip.mkv /.cpr/w/splash.css; do
-  code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST --data x "${cp}${p}")
-  [ "$code" = 403 ] || cpfail "copyparty: POST ${p} answers ${code}, want 403"
-done
+code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST --data x "${sg}/static/favicon.png")
+[ "$code" = 403 ] || sgfail "sftpgo: POST /static/favicon.png answers ${code}, want 403"
 # Share directory listings are rate-limited; direct file downloads are not.
-codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${cp}/shares/abc123/" | sort | uniq -c | tr -s ' \n' ' ')
-case "$codes" in *" 429"*) ;; *) cpfail "copyparty: share listings are not rate-limited ($codes)" ;; esac
-codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${cp}/shares/abc123/clip.mkv" | sort | uniq -c | tr -s ' \n' ' ')
-[ "$codes" = " 120 200 " ] || cpfail "copyparty: share file downloads are rate-limited ($codes)"
+codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${sg}/web/client/pubshares/abc123/dirs" | sort | uniq -c | tr -s ' \n' ' ')
+case "$codes" in *" 429"*) ;; *) sgfail "sftpgo: share listings are not rate-limited ($codes)" ;; esac
+codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${sg}/web/client/pubshares/abc123/browse?path=%2Fclip.mkv" | sort | uniq -c | tr -s ' \n' ' ')
+[ "$codes" = " 120 200 " ] || sgfail "sftpgo: share file downloads are rate-limited ($codes)"
 kill "$echo_pid"
-nginx -T 2>/dev/null | awk '/location \/copyparty\/shares\/ \{/,/^    }/' | grep -q 'proxy_buffering off;' || fail "copyparty: share downloads are buffered"
+nginx -T 2>/dev/null | awk '/location \/sftpgo\/web\/client\/pubshares\/ \{/,/^    }/' | grep -q 'proxy_buffering off;' || fail "sftpgo: share downloads are buffered"
 
 # sabnzbd.conf: SABnzbd builds some links from Host 127.0.0.1:65080
 # (the wizard's last link); nginx turns them, and such redirects, into /.
@@ -468,7 +465,7 @@ kill "$echo_pid"
 [ "$page" = '<a href="/sabnzbd">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd.conf did not rewrite the links: $page"
 [ "$loc" = "https://127.0.0.1/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
 rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; copyparty: admin behind the web login, shares public, read only, share listings rate-limited, downloads not)"
+ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; sftpgo: WebClient behind the web login, shares public, read only, share listings rate-limited, downloads not)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 # Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=

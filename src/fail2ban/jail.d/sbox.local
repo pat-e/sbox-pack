@@ -43,7 +43,7 @@ enabled = @NGINX@
 port = http,https
 logpath = %(nginx_access_log)s
 
-# Rate-limited public locations (/speedtest/, /copyparty/shares/).
+# Rate-limited public locations (/speedtest/, /sftpgo/web/client/pubshares/).
 [nginx-limit-req]
 enabled = @NGINX@
 port = http,https
