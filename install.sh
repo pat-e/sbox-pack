@@ -66,8 +66,8 @@ export SBOX_START_TS
 # ---------------------------------------------------------------------------
 SBOX_REPO_URL_ENV=${SBOX_REPO_URL:-}
 SBOX_REPO_URL="https://github.com/pat-e/sbox-pack.git"   # any git server works
-SBOX_REF_PINNED="__SBOX_REF__"
-SBOX_SUMS_PINNED="__SBOX_SHA256SUMS__"
+SBOX_REF_PINNED="v0.1.45"
+SBOX_SUMS_PINNED="8e62640414425a8e92e1e05aea344e3b83f03c81fe9031e674c2e257dc7cbb3f"
 SBOX_REPO_URL=${SBOX_REPO_URL_ENV:-${SBOX_REPO_URL}}
 unset SBOX_REPO_URL_ENV
 
