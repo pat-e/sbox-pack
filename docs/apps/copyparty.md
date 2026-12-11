@@ -21,6 +21,7 @@ Only the paths needed for public share links bypass nginx basic auth; everything
 
 | Location (config file) | Purpose | Methods | Rate limit |
 |---|---|---|---|
+| `= /copyparty/` (`?setck=<key>=<val>` only, `copyparty.conf` + `sbox-copyparty.conf`) | UI preference cookie (`js=y`, language) requested on first load of a share page | `GET` only | No |
 | `^~ /copyparty/.cpr/` (`copyparty-static.conf`) | Static CSS/JS/icons for share pages (no user data) | `GET`, `HEAD` | No |
 | `~ ^/copyparty/shares/(?:.*/)?$` (`copyparty-shares.conf`) | Share folder listings and password unlock form | `GET`, `HEAD`, `POST` (≤ 64 KB) | Yes (10 req/s, burst 60) |
 | `/copyparty/shares/` (`copyparty-shares.conf`) | Direct file downloads and media streams inside a share | `GET`, `HEAD` | No (unbuffered, 1 h timeout) |
@@ -65,10 +66,12 @@ Expect `200` with `Accept-Ranges: bytes` on the first command and `206` on the s
 
 ## Upgrading from FileBrowser Quantum
 
-Servers with `filebrowser` installed switch to `copyparty` automatically during `sudo sbox update` (migration `0032-filebrowser-to-copyparty.sh`):
+On servers running `v0.1.42` or earlier with `filebrowser` installed, remove `filebrowser` before updating (older `sbox update` refuses to drop an installed app ID automatically):
 
-1. Stops and removes the `filebrowser` container, its nginx files, and unused FileBrowser Docker images.
-2. Moves `~/docker/filebrowser` to `~/backup/docker/filebrowser-quantum/` (`0700`).
-3. Installs and starts `copyparty`, refreshes dashboard links, and sets the master login (if unattended without `SBOX_MASTER_PASSWORD_FILE`, run `sudo sbox logins copyparty` afterwards).
+```bash
+sudo sbox remove filebrowser --purge
+sudo sbox update
+sudo sbox install copyparty
+```
 
-Your home directory files are untouched, and old FileBrowser share links do not carry over. Once satisfied, remove the backup with `rm -rf ~/backup/docker/filebrowser-quantum`.
+Your home directory files are untouched, and old FileBrowser share links do not carry over. Optionally remove the unused FileBrowser image afterwards (`docker image rm gtstef/filebrowser:stable`).

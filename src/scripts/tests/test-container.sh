@@ -417,12 +417,13 @@ echo_pid=$!
 sleep 1
 cpfail() { kill "$echo_pid"; fail "$@"; }
 cp=https://127.0.0.1/copyparty
-for p in / /?h /Movies/ /Movies/clip.mkv /shares /sharesx; do
+for p in / /?h /?setck=js=y\&ls /Movies/ /Movies/clip.mkv /shares /sharesx; do
   code=$(curl -sk -o /dev/null -w '%{http_code}' "${cp}${p}")
   [ "$code" = 401 ] || cpfail "copyparty: ${p} answers ${code} without the web login, want 401"
 done
+[ "$(curl -sk -o /dev/null -w '%{http_code}' -X POST "${cp}/?setck=js=y")" = 401 ] || cpfail "copyparty: POST /?setck=js=y without login"
 [ "$(curl -sk --netrc-file /root/netrc "${cp}/")" = "GET auth=" ] || cpfail "copyparty: admin UI with the web login"
-for p in /.cpr/w/splash.css /shares/abc123/ /shares/abc123/clip.mkv; do
+for p in "/?setck=js=y" /.cpr/w/splash.css /shares/abc123/ /shares/abc123/clip.mkv; do
   got=$(curl -sk "${cp}${p}")
   [ "$got" = "GET auth=" ] || cpfail "copyparty: ${p} without a login: ${got}"
   got=$(curl -sk --netrc-file /root/netrc "${cp}${p}")
