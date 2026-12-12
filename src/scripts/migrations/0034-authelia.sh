@@ -75,7 +75,7 @@ if sbox_marker_installed rtorrent; then
   if ((rt_was_nonempty)) && ! sbox_dry_run && command -v docker >/dev/null 2>&1 &&
     docker inspect -f '{{.State.Running}}' rtorrent 2>/dev/null | grep -qx true; then
     log "Restarting rtorrent container so it applies the empty rutorrent.htpasswd."
-    sbox_docker_compose restart rtorrent || warn "could not restart rtorrent container; run: docker compose restart rtorrent"
+    sbox_compose restart rtorrent || warn "could not restart rtorrent container; run: docker compose restart rtorrent"
   fi
 fi
 
