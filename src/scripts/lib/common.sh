@@ -4807,6 +4807,12 @@ sbox_nginx_render_site() {
   if [[ "${SBOX_WEBSITE_REMOVING:-0}" != 1 ]] && { sbox_marker_installed website || [[ "${SBOX_WEBSITE_INSTALLING:-0}" == 1 ]]; } && [[ -f /etc/nginx/snippets/website.conf ]]; then
     root_action="include snippets/website.conf;"
   fi
+  # sites/sbox.conf includes snippets/authelia-location.conf; ensure it exists
+  # before rendering so earlier migrations (e.g. 0010, 0030) pass nginx -t when
+  # jumping across versions before 0034-authelia.sh runs.
+  if [[ ! -f /etc/nginx/snippets/authelia-location.conf && -f "${SBOX_ROOT}/nginx/snippets/authelia-location.conf" ]]; then
+    sbox_install_file "${SBOX_ROOT}/nginx/snippets/authelia-location.conf" /etc/nginx/snippets/authelia-location.conf 0644
+  fi
   sbox_render_template "${SBOX_ROOT}/nginx/sites/sbox.conf" /etc/nginx/sites-available/sbox.conf 0644 \
     "HOST=${host}" "LISTEN6_80=${v6_80}" "LISTEN6_443=${v6_443}" "ROOT_ACTION=${root_action}"
   sbox_run ln -sfn /etc/nginx/sites-available/sbox.conf /etc/nginx/sites-enabled/sbox.conf
