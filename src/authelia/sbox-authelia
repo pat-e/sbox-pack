@@ -73,7 +73,7 @@ sys.exit(1)
 # Ask the user to pick Terminal (default) or Browser for TOTP enrollment.
 ask_totp_method() {
   local choice=""
-  if sbox_have_whiptail; then
+  if command -v whiptail >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
     choice=$(whiptail --title "sbox-pack — TOTP (2FA) Setup" \
       --menu "Choose how to enroll your authenticator (e.g. Bitwarden):" 14 74 2 \
       "cli" "Terminal (recommended) — QR code + plain key right here" \
