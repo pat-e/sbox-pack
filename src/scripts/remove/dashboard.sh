@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # remove/dashboard.sh — take the dashboard offline.
 #
-# Stops sbox-dash and sbox-docker-status.timer, removes /panel (and its login form) from nginx and
+# Stops sbox-dash and sbox-docker-status.timer, removes /panel from nginx and
 # deletes the sudo rule /etc/sudoers.d/sbox-dash right away (the dashboard's
 # privileges go with it). vnstat keeps collecting. --purge also removes the
 # units, /etc/sbox-dash, /var/lib/sbox-dash and the user sboxdash, and gives

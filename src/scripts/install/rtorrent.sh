@@ -13,12 +13,12 @@
 #     completion, a piece cache of 1/8 of the RAM)
 #   - ~/docker/rtorrent/data/rutorrent/conf/users/<master>/config.php (only
 #     when there is none): ruTorrent's folder dialogs limited to ~/torrents
-#   - ~/docker/rtorrent/passwd/{rutorrent,rpc,webdav}.htpasswd: copies of the
-#     master's web login, so the container checks it too (kept in step by
-#     every install run)
+#   - ~/docker/rtorrent/passwd/: rutorrent.htpasswd empty (host nginx +
+#     Authelia guard /rutorrent/), rpc.htpasswd and webdav.htpasswd kept as
+#     copies of the master's htpasswd so Sonarr/Prowlarr authenticate on RPC2
 #   - the container: peers on 61963/tcp (public), ruTorrent on 127.0.0.1:8080,
 #     XMLRPC on the Compose network only (http://rtorrent:8000/RPC2)
-#   - nginx: /rutorrent/ (basic auth) and conf.d/sbox-rutorrent.conf (the
+#   - nginx: /rutorrent/ (Authelia) and conf.d/sbox-rutorrent.conf (the
 #     CSRF check the image switches off in ruTorrent)
 #
 # Usage: rtorrent.sh [--dry-run]

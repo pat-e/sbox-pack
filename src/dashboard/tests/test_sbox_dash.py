@@ -111,18 +111,11 @@ class FaviconTest(unittest.TestCase):
         import xml.dom.minidom
         xml.dom.minidom.parseString(icon.read_text())
 
-    def test_login_form_uses_the_same_logo(self) -> None:
-        """The login form (login/index.html) shows the favicon as its logo
-        and as its own favicon; nginx's CSP for it allows img-src data:."""
+    def test_logout_links_to_authelia(self) -> None:
+        """The dashboard logout link targets Authelia's /authelia/logout."""
         page = (DASH / "static" / "index.html").read_text()
-        login = (DASH / "login" / "index.html").read_text()
-        uri = re.search(r'<link rel="icon" type="image/svg\+xml" href="(data:[^"]+)">', page)
-        assert uri is not None
-        self.assertIn(uri.group(0), login, "login/index.html's favicon differs from index.html's")
-        self.assertIn(f'<img src="{uri.group(1)}"', login, "login/index.html's logo is not the favicon")
-        # No inline script or style: the CSP in nginx/apps/panel-login.conf
-        # allows only files from the site.
-        self.assertNotRegex(login, r"<script>|<style|\sstyle=|\son[a-z]+=")
+        self.assertIn('href="/authelia/logout"', page)
+        self.assertIn('"/authelia/logout?rd="', page)
 
 
 class VnstatTest(unittest.TestCase):

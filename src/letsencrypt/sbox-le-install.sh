@@ -151,6 +151,11 @@ if [[ "${host}" != "${current}" ]]; then
 fi
 sbox_nginx_render_site "${host}"
 sbox_conf_set SBOX_WEB_HOST "${host}"
+# Authelia's cookie domain and portal URL must match the web host.
+if [[ -f "${SBOX_AUTHELIA_CONF}" ]]; then
+  sbox_authelia_render_config "${host}"
+  sbox_systemctl restart authelia.service
+fi
 # The dashboard accepts POSTs only from the web host.
 sbox_dash_refresh
 sbox_nginx_reload

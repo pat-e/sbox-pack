@@ -39,7 +39,7 @@ log "fail2ban app: SSH, nginx and FTP jails with nftables bans."
 pkg_install fail2ban python3-systemd
 
 sbox_install_file "${SBOX_ROOT}/fail2ban/jail.d/00-sbox-defaults.local" /etc/fail2ban/jail.d/00-sbox-defaults.local 0644
-for filter in nginx-sbox-probe nginx-sbox-applogin; do
+for filter in authelia nginx-sbox-probe nginx-sbox-applogin; do
   sbox_install_file "${SBOX_ROOT}/fail2ban/filter.d/${filter}.conf" "/etc/fail2ban/filter.d/${filter}.conf" 0644
 done
 sbox_link_tool sbox-f2b-ignore

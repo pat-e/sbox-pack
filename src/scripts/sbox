@@ -39,6 +39,9 @@ Usage: sbox <command> [options]
   sbox fixperms <name>         fix ownership inside an FTP-only user's home
   sbox wg peer add <name>      add a WireGuard peer (also: peer list|show|remove)
   sbox wg --status             WireGuard interface, peers, forwarding and NAT
+  sbox authelia status         Authelia status, 1FA/2FA policy and TOTP state
+  sbox authelia totp           set up or rotate TOTP 2FA (Terminal or Browser)
+  sbox authelia totp-off       disable TOTP and switch back to password-only (1FA)
 
 sbox adduser creates FTP-only accounts. It does not create a login user.
 Commands that change the system need root (sudo sbox ...).
@@ -350,6 +353,15 @@ cmd_wg() {
   sbox_marker_installed wireguard || die "the wireguard app is not installed: sudo sbox install wireguard"
   [[ "$1" != setup ]] || usage_error "setup is run by: sudo sbox install wireguard"
   exec bash "${SBOX_ROOT}/wireguard/sbox-wg-install.sh" "$@"
+}
+
+cmd_authelia() {
+  if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
+    bash "${SBOX_ROOT}/authelia/sbox-authelia" --help
+    return 0
+  fi
+  sbox_marker_installed nginx || die "the nginx app (with Authelia) is not installed: sudo sbox install nginx"
+  exec bash "${SBOX_ROOT}/authelia/sbox-authelia" "$@"
 }
 
 cmd_update() {
@@ -776,6 +788,10 @@ main() {
       shift
       cmd_wg "$@"
       ;;
+    authelia)
+      shift
+      cmd_authelia "$@"
+      ;;
     passwd)
       shift
       if is_master_arg "$@"; then
@@ -802,7 +818,7 @@ main() {
 sbox_timed() {
   [[ -z "${SBOX_TIMED:-}" ]] || return 1
   case "${1:-}" in
-    -h | --help | help | list | users) return 1 ;;
+    -h | --help | help | list | users | authelia) return 1 ;;
   esac
   local arg
   for arg in "$@"; do

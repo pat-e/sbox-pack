@@ -133,7 +133,7 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
   <h1><img id="logo" alt="">sbox</h1>
   <span class="meta" id="host"></span>
   <span class="status" id="status">loading…</span>
-  <a class="logout" id="logout" href="login/">Log out</a>
+  <a class="logout" id="logout" href="/authelia/logout">Log out</a>
 </header>
 <div class="layout">
 <nav id="side" aria-label="Dashboard">
@@ -201,17 +201,9 @@ canvas { width: 100%; height: 70px; display: block; margin-bottom: 4px; }
 const $ = (id) => document.getElementById(id);
 // The header logo is the favicon (docs/icon.svg as a data: URI), kept in one place.
 $("logo").src = document.querySelector('link[rel="icon"]').href;
-// Log out: a browser forgets a web login only when it is closed, or when a
-// request with another login is refused. This sends a made-up one to
-// /panel/logout, which always refuses (nginx/apps/panel-logout.conf), then
-// opens the login form. Swizzin's panel does the same.
-$("logout").addEventListener("click", (ev) => {
-  ev.preventDefault();
-  const xhr = new XMLHttpRequest();
-  xhr.open("GET", "logout", true, "logout", "logout");
-  xhr.onloadend = () => window.location.replace("login/");
-  xhr.send();
-});
+// Log out: navigate to Authelia's logout endpoint, which revokes the
+// server-side session cookie and returns to the login portal.
+$("logout").href = "/authelia/logout?rd=" + encodeURIComponent(window.location.origin + "/panel/");
 function el(tag, props, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {

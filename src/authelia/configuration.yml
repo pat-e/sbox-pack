@@ -1,0 +1,81 @@
+# /etc/authelia/configuration.yml, rendered by sbox-pack's nginx app
+# (and refreshed when SBOX_WEB_HOST or SBOX_AUTHELIA_POLICY changes).
+# Owned by authelia:authelia (0440). Read by authelia.service at start.
+#
+# Authelia runs bare-metal on 127.0.0.1:9091 under /authelia so it has zero
+# dependency on Docker: container restarts never interrupt logins or sessions.
+# Policy switches between one_factor (password only) and two_factor (password
+# + TOTP) via `sudo sbox authelia totp` and `sudo sbox authelia totp-off`.
+
+theme: auto
+
+server:
+  address: "tcp://127.0.0.1:9091/authelia"
+  endpoints:
+    authz:
+      auth-request:
+        implementation: "AuthRequest"
+
+log:
+  level: info
+  format: text
+
+totp:
+  disable: false
+  issuer: "@HOST@"
+  algorithm: sha1
+  digits: 6
+  period: 30
+  skew: 1
+  secret_size: 32
+
+webauthn:
+  disable: true
+
+identity_validation:
+  reset_password:
+    jwt_secret: "@JWT_SECRET@"
+
+authentication_backend:
+  password_reset:
+    disable: true
+  file:
+    path: "/etc/authelia/users_database.yml"
+    watch: true
+
+access_control:
+  default_policy: deny
+  rules:
+    - domain: "@HOST@"
+      policy: "@POLICY@"
+      subject:
+        - "group:admins"
+
+session:
+  name: "authelia_session"
+  secret: "@SESSION_SECRET@"
+  same_site: "lax"
+  inactivity: "1h"
+  expiration: "12h"
+  remember_me: "30d"
+  cookies:
+    - domain: "@HOST@"
+      authelia_url: "https://@HOST@/authelia"
+      default_redirection_url: "https://@HOST@/panel/"
+
+regulation:
+  modes:
+    - ip
+  max_retries: 5
+  find_time: "10m"
+  ban_time: "15m"
+
+storage:
+  encryption_key: "@STORAGE_KEY@"
+  local:
+    path: "/var/lib/authelia/db.sqlite3"
+
+notifier:
+  disable_startup_check: true
+  filesystem:
+    filename: "/var/lib/authelia/notification.txt"

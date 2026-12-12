@@ -169,7 +169,7 @@ pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077
 printf '%s\n' "${pw}" >/root/pw
 umask 022
-printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,wireguard,cli-tools,rclone,openspeedtest,dashboard' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
+printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_HOSTNAME=sbox.example.test' 'SBOX_APPS=nginx,nftables,fail2ban,docker,vsftpd,wireguard,cli-tools,rclone,openspeedtest,dashboard' 'SBOX_WG_ENDPOINT=198.51.100.7' 'SBOX_SSH_PORT=2222' 'SBOX_F2B_IGNORE=192.0.2.10 198.51.100.0/28' 'SBOX_TZ=Europe/Berlin' >/root/answers
 
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/out 2>/tmp/err
 st=$?
@@ -267,7 +267,7 @@ python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); asse
 ok "sbox-health writes health.json and syncs alerts"
 
 # nginx app: one site, self-signed placeholder, basic auth, deploy hook.
-host=$(hostname -f 2>/dev/null || hostname)
+host=$(. /etc/sbox-pack/sbox.conf; printf '%s' "${SBOX_WEB_HOST:-${SBOX_HOSTNAME}}")
 [ -f /var/lib/sbox-pack/installed/nginx ] || fail "nginx is not marked installed"
 nginx -t 2>/dev/null || fail "nginx -t fails"
 [ ! -e /etc/nginx/sites-enabled/default ] || fail "Debian's default site is still enabled"
@@ -301,23 +301,51 @@ ht=/etc/htpasswd.d/htpasswd.seed
 [ "$(stat -c '%a %U %G' $ht)" = "640 root www-data" ] || fail "htpasswd is $(stat -c '%a %U %G' $ht)"
 htpasswd -v -i "$ht" seed </root/pw >/dev/null 2>&1 || fail "the web password is not the login password"
 if grep -qF -f /root/pw "$ht"; then fail "htpasswd holds the password in clear"; fi
-# A file, not `return 200`: return runs before auth_basic and would bypass it.
+
+# Authelia (bare-metal, installed by nginx): GPG key, config, users_database.yml,
+# and live auth_request via nginx (no systemd in container, so start it directly).
+gpg --show-keys --with-colons /etc/apt/keyrings/authelia.gpg 2>/dev/null | grep -q '^fpr:::::::::192085915BD608A458AC58DCE461FA1531286EEA:' || fail "authelia.gpg is not Authelia's security key"
+[ "$(stat -c '%a %U %G' /etc/authelia/configuration.yml)" = "440 authelia authelia" ] || fail "authelia configuration.yml perms: $(stat -c '%a %U %G' /etc/authelia/configuration.yml)"
+[ "$(stat -c '%a %U %G' /etc/authelia/users_database.yml)" = "640 authelia authelia" ] || fail "authelia users_database.yml perms: $(stat -c '%a %U %G' /etc/authelia/users_database.yml)"
+[ "$(stat -c '%a %U %G' /etc/sbox-pack/authelia-secrets.conf)" = "600 root root" ] || fail "authelia-secrets.conf perms"
+grep -qF "password: '\$argon2id\$" /etc/authelia/users_database.yml || fail "users_database.yml does not hold an Argon2id hash"
+if grep -qF -f /root/pw /etc/authelia/users_database.yml /etc/authelia/configuration.yml /etc/sbox-pack/authelia-secrets.conf; then fail "master password in clear in Authelia files"; fi
+sbox authelia check-config >/dev/null 2>&1 || fail "sbox authelia check-config"
+sbox authelia status | grep -q 'Policy:.*one_factor' || fail "sbox authelia status: $(sbox authelia status)"
+# Test CLI TOTP enrollment and totp-off before starting live 1FA tests.
+SBOX_NONINTERACTIVE=1 sbox authelia totp --method cli --no-verify >/tmp/totp.out 2>&1 || { cat /tmp/totp.out; fail "sbox authelia totp"; }
+grep -q 'Authenticator Key (Bitwarden TOTP secret):' /tmp/totp.out || fail "totp output lacked Base32 secret"
+sbox authelia status | grep -q 'Policy:.*two_factor' && sbox authelia status | grep -q 'TOTP enrolled: yes' || fail "totp did not activate two_factor"
+sbox authelia totp-off --yes >/tmp/totp-off.out 2>&1 || { cat /tmp/totp-off.out; fail "sbox authelia totp-off"; }
+sbox authelia status | grep -q 'Policy:.*one_factor' && sbox authelia status | grep -q 'TOTP enrolled: no' || fail "totp-off did not restore one_factor"
+rm -f /tmp/totp.out /tmp/totp-off.out
+
+runuser -u authelia -- authelia --config /etc/authelia/configuration.yml >/tmp/authelia.log 2>&1 &
+AUTHELIA_PID=$!
+for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:9091/authelia/api/health && break; sleep 0.2; done
+curl -fsS http://127.0.0.1:9091/authelia/api/health >/dev/null || { cat /tmp/authelia.log; fail "authelia did not start"; }
+acurl() { curl -sk --resolve "$host:443:127.0.0.1" "$@"; }
+
+# A file, not `return 200`: return runs before auth_request and would bypass it.
 mkdir -p /tmp/t && printf 'ok\n' >/tmp/t/index.html && chmod -R a+rX /tmp/t
 printf '%s\n' 'location /t/ {' '    include snippets/auth.conf;' '    alias /tmp/t/;' '}' >/etc/nginx/apps/zz-test.conf
 nginx -s reload && sleep 1
-got=$(curl -sk -w ' %{http_code}' https://127.0.0.1/t/)
-[ "${got##* }" = 401 ] || { nginx -T 2>/dev/null | grep -n -A3 'location /t/'; fail "basic auth is not required (got: $got)"; }
-( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/netrc )
-[ "$(curl -sk --netrc-file /root/netrc https://127.0.0.1/t/)" = ok ] || fail "the master login is refused"
-( umask 077; printf 'machine 127.0.0.1 login seed password wrong-password\n' >/root/netrc.bad )
-[ "$(curl -sk --netrc-file /root/netrc.bad -o /dev/null -w '%{http_code}' https://127.0.0.1/t/)" = 401 ] || fail "a wrong password is accepted"
-rm -f /etc/nginx/apps/zz-test.conf /root/netrc.bad; nginx -s reload
-ok "basic auth: 0640 root:www-data bcrypt file, login password works, a wrong one does not"
+got=$(acurl -o /dev/null -w '%{http_code} %{redirect_url}' "https://$host/t/")
+case "$got" in "302 https://$host/authelia/"*) ;; *) fail "authelia auth is not required (got: $got)" ;; esac
+wrong=$(acurl -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -d '{"username":"seed","password":"wrong-password"}' "https://$host/authelia/api/firstfactor")
+[ "$wrong" = 401 ] || fail "authelia accepted a wrong password (code $wrong)"
+right=$(acurl -c /root/authelia.cookies -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -d "{\"username\":\"seed\",\"password\":\"$(cat /root/pw)\"}" "https://$host/authelia/api/firstfactor")
+[ "$right" = 200 ] || fail "authelia refused the master login (code $right)"
+[ "$(acurl -b /root/authelia.cookies "https://$host/t/")" = ok ] || fail "authenticated Authelia session refused on /t/"
+rm -f /etc/nginx/apps/zz-test.conf; nginx -s reload
+ok "authelia: bare-metal APT repo, Argon2id users_database.yml, TOTP cli/totp-off, live auth_request redirect & session cookie"
 
 # Every app location in the repo, loaded together (as with every app
 # installed): nginx -t, then each one's auth as its comment states it.
-# Nothing listens behind them, so a location without basic auth answers 502
-# (or its redirect), one with basic auth 401.
+# Nothing listens behind them, so a location without auth answers 502 (or its
+# redirect), one with auth 302 to /authelia/.
 mkdir -p /tmp/apps.bak && cp -a /etc/nginx/apps/. /tmp/apps.bak/
 cp /src/src/nginx/apps/*.conf /etc/nginx/apps/
 # The http-level maps and zones some locations use (rtorrent.conf's CSRF map).
@@ -330,23 +358,23 @@ for f in /src/src/nginx/apps/*.conf; do
   # A regex location names the request to try in a "# Test request:" line.
   t=$(awk '/^# Test request: / { print $4; exit }' "$f")
   [ -z "$t" ] || req=$t
-  code=$(curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' "https://127.0.0.1${req}")
-  # A location that always answers one code says so ("# Test answer: 401",
-  # panel-logout.conf).
+  code=$(acurl -o /dev/null -w '%{http_code} %{redirect_url}' "https://$host${req}")
   want=$(awk '/^# Test answer: / { print $4; exit }' "$f")
   if [ -n "$want" ]; then
     [ "${code%% *}" = "$want" ] || fail "$(basename "$f"): $req answers $code, want $want"
   elif grep -Eqi '^#.*authenticated: yes' "$f"; then
-    # /panel sends a browser without a login to its login form instead.
-    [ "${code%% *}" = 401 ] || [ "$code" = "302 https://127.0.0.1/panel/login/" ] ||
-      fail "$(basename "$f"): $req answers $code without a login, want 401"
+    case "$code" in
+      "302 https://$host/authelia/"*) ;;
+      *) fail "$(basename "$f"): $req answers $code without a login, want 302 to /authelia/" ;;
+    esac
   else
-    code=${code%% *}
-    [ "$code" != 401 ] || fail "$(basename "$f"): $req asks for basic auth, but its comment says it has none"
+    case "$code" in
+      "302 https://$host/authelia/"*) fail "$(basename "$f"): $req redirects to Authelia, but its comment says it has no auth" ;;
+    esac
   fi
 done
 # A backend that echoes the Authorization header it gets: auth.conf must
-# drop it, so no app sees the master's password.
+# drop it, so no app sees any Authorization header.
 python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
@@ -357,51 +385,44 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", 8989), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-got=$(curl -sk --netrc-file /root/netrc https://127.0.0.1/sonarr/)
+got=$(acurl -b /root/authelia.cookies -H 'Authorization: Basic dGVzdDp0ZXN0' "https://$host/sonarr/")
 kill "$echo_pid"
 [ "$got" = "auth=" ] || fail "the backend got the Authorization header: $got"
-# rtorrent.conf is the exception: the rtorrent container checks the same
-# login again, so the header must arrive exactly once. Cross-site POSTs are
+# rtorrent.conf: behind Authelia (Authorization stripped), cross-site POSTs
 # refused at nginx (the image switches ruTorrent's own CSRF check off).
 python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
     def reply(self):
         n = len(self.headers.get_all("Authorization") or [])
-        first = (self.headers.get("Authorization") or "")[:6]
-        body = f"count={n} {first}".encode()
+        body = f"count={n}".encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     do_GET = do_POST = reply
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", 8080), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-got=$(curl -sk --netrc-file /root/netrc https://127.0.0.1/rutorrent/)
-[ "$got" = "count=1 Basic " ] || { kill "$echo_pid"; fail "rtorrent.conf: the container got: $got"; }
-code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' --data x=1 https://127.0.0.1/rutorrent/x)
+got=$(acurl -b /root/authelia.cookies -H 'Authorization: Basic dGVzdDp0ZXN0' "https://$host/rutorrent/")
+[ "$got" = "count=0" ] || { kill "$echo_pid"; fail "rtorrent.conf: the container got: $got"; }
+code=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' --data x=1 "https://$host/rutorrent/x")
 [ "$code" = 403 ] || { kill "$echo_pid"; fail "rtorrent.conf: a cross-site POST answered $code"; }
-code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://127.0.0.1' --data x=1 https://127.0.0.1/rutorrent/x)
+code=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{http_code}' -H "Origin: https://$host" --data x=1 "https://$host/rutorrent/x")
 [ "$code" = 200 ] || { kill "$echo_pid"; fail "rtorrent.conf: a same-site POST answered $code"; }
-# A browser add-on (Torrent to Web: POST php/addtorrent.php with Basic auth)
-# gets through with the login, and not without it; a web page whose Origin
-# only looks like one does not.
-code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' -F torrent_file=@/etc/hostname https://127.0.0.1/rutorrent/php/addtorrent.php)
-[ "$code" = 200 ] || { kill "$echo_pid"; fail "rtorrent.conf: an add-on's POST answered $code"; }
-code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' --data x=1 https://127.0.0.1/rutorrent/php/addtorrent.php)
-[ "$code" = 401 ] || { kill "$echo_pid"; fail "rtorrent.conf: an add-on's POST without the login answered $code"; }
-code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -F torrent_file=@/etc/hostname https://127.0.0.1/rutorrent/php/addtorrent.php)
+code=$(acurl -o /dev/null -w '%{http_code}' -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' --data x=1 "https://$host/rutorrent/php/addtorrent.php")
+[ "$code" = 302 ] || { kill "$echo_pid"; fail "rtorrent.conf: an unauthenticated POST answered $code, want 302"; }
+code=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{http_code}' -F torrent_file=@/etc/hostname "https://$host/rutorrent/php/addtorrent.php")
 [ "$code" = 200 ] || { kill "$echo_pid"; fail "rtorrent.conf: a POST without Origin and Referer answered $code"; }
-code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: null' --data x=1 https://127.0.0.1/rutorrent/x)
+code=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{http_code}' -H 'Origin: null' --data x=1 "https://$host/rutorrent/x")
 [ "$code" = 403 ] || { kill "$echo_pid"; fail "rtorrent.conf: a POST with Origin null answered $code"; }
-code=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' -H 'Origin: https://moz-extension.evil.example' --data x=1 https://127.0.0.1/rutorrent/x)
+code=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{http_code}' -H 'Origin: https://moz-extension.evil.example' --data x=1 "https://$host/rutorrent/x")
 kill "$echo_pid"
 [ "$code" = 403 ] || fail "rtorrent.conf: a look-alike Origin answered $code"
-# SFTPGo: WebClient (sftpgo.conf) behind the web login; static assets
-# (sftpgo-static.conf) and public shares (sftpgo-shares.conf) bypass basic auth.
+# SFTPGo: WebClient (sftpgo.conf) behind Authelia; static assets
+# (sftpgo-static.conf) and public shares (sftpgo-shares.conf) bypass auth.
 # Share directory listings (/dirs) and login (/login) are rate-limited; browse
 # and direct file downloads (/browse) are unbuffered and not rate-limited;
 # write methods (PUT/PATCH/DELETE) are refused and POST is capped at 64 KB.
-# No location may forward the master's Authorization header upstream.
+# No location may forward an Authorization header upstream.
 python3 -c '
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
@@ -416,31 +437,31 @@ http.server.ThreadingHTTPServer(("127.0.0.1", 8089), H).serve_forever()' &
 echo_pid=$!
 sleep 1
 sgfail() { kill "$echo_pid"; fail "$@"; }
-sg=https://127.0.0.1/sftpgo
+sg="https://$host/sftpgo"
 for p in / /web/client/login /web/client/files /web/client/shares /web/admin/login /web/client/pubshares; do
-  code=$(curl -sk -o /dev/null -w '%{http_code}' "${sg}${p}")
-  [ "$code" = 401 ] || sgfail "sftpgo: ${p} answers ${code} without the web login, want 401"
+  code=$(acurl -o /dev/null -w '%{http_code}' "${sg}${p}")
+  [ "$code" = 302 ] || sgfail "sftpgo: ${p} answers ${code} without Authelia login, want 302"
 done
-[ "$(curl -sk --netrc-file /root/netrc "${sg}/web/client/files")" = "GET auth=" ] || sgfail "sftpgo: WebClient with the web login"
+[ "$(acurl -b /root/authelia.cookies -H 'Authorization: Basic dGVzdDp0ZXN0' "${sg}/web/client/files")" = "GET auth=" ] || sgfail "sftpgo: WebClient with Authelia session"
 for p in /static/favicon.png /web/client/pubshares/abc123/browse /web/client/pubshares/abc123/dirs "/web/client/pubshares/abc123/browse?path=%2Fclip.mkv"; do
-  got=$(curl -sk "${sg}${p}")
+  got=$(acurl "${sg}${p}")
   [ "$got" = "GET auth=" ] || sgfail "sftpgo: ${p} without a login: ${got}"
-  got=$(curl -sk --netrc-file /root/netrc "${sg}${p}")
-  [ "$got" = "GET auth=" ] || sgfail "sftpgo: ${p} passed the web login on: ${got}"
+  got=$(acurl -H 'Authorization: Basic dGVzdDp0ZXN0' "${sg}${p}")
+  [ "$got" = "GET auth=" ] || sgfail "sftpgo: ${p} passed the Authorization header on: ${got}"
 done
-[ "$(curl -sk -X POST --data 'password=x' "${sg}/web/client/pubshares/abc123/login")" = "POST auth=" ] || sgfail "sftpgo: password unlock POST on share"
+[ "$(acurl -X POST --data 'password=x' "${sg}/web/client/pubshares/abc123/login")" = "POST auth=" ] || sgfail "sftpgo: password unlock POST on share"
 for m in PUT PATCH DELETE; do
   for p in /web/client/pubshares/abc123/browse /web/client/pubshares/abc123/dirs /static/favicon.png; do
-    code=$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${sg}${p}")
+    code=$(acurl -o /dev/null -w '%{http_code}' -X "$m" --data x "${sg}${p}")
     [ "$code" = 403 ] || sgfail "sftpgo: ${m} ${p} answers ${code}, want 403 (shares are read only)"
   done
 done
-code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST --data x "${sg}/static/favicon.png")
+code=$(acurl -o /dev/null -w '%{http_code}' -X POST --data x "${sg}/static/favicon.png")
 [ "$code" = 403 ] || sgfail "sftpgo: POST /static/favicon.png answers ${code}, want 403"
 # Share directory listings are rate-limited; direct file downloads are not.
-codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${sg}/web/client/pubshares/abc123/dirs" | sort | uniq -c | tr -s ' \n' ' ')
+codes=$(seq 120 | xargs -P 50 -I{} curl -sk --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{http_code}\n' "${sg}/web/client/pubshares/abc123/dirs" | sort | uniq -c | tr -s ' \n' ' ')
 case "$codes" in *" 429"*) ;; *) sgfail "sftpgo: share listings are not rate-limited ($codes)" ;; esac
-codes=$(seq 120 | xargs -P 50 -I{} curl -sk -o /dev/null -w '%{http_code}\n' "${sg}/web/client/pubshares/abc123/browse?path=%2Fclip.mkv" | sort | uniq -c | tr -s ' \n' ' ')
+codes=$(seq 120 | xargs -P 50 -I{} curl -sk --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{http_code}\n' "${sg}/web/client/pubshares/abc123/browse?path=%2Fclip.mkv" | sort | uniq -c | tr -s ' \n' ' ')
 [ "$codes" = " 120 200 " ] || sgfail "sftpgo: share file downloads are rate-limited ($codes)"
 kill "$echo_pid"
 nginx -T 2>/dev/null | awk '/location \/sftpgo\/web\/client\/pubshares\/ \{/,/^    }/' | grep -q 'proxy_buffering off;' || fail "sftpgo: share downloads are buffered"
@@ -459,13 +480,13 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", 65080), H).serve_forever()' &
 echo_pid=$!
 sleep 1
-page=$(curl -sk --netrc-file /root/netrc https://127.0.0.1/sabnzbd/wizard/two)
-loc=$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{redirect_url}' https://127.0.0.1/sabnzbd/go)
+page=$(acurl -b /root/authelia.cookies "https://$host/sabnzbd/wizard/two")
+loc=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{redirect_url}' "https://$host/sabnzbd/go")
 kill "$echo_pid"
 [ "$page" = '<a href="/sabnzbd">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd.conf did not rewrite the links: $page"
-[ "$loc" = "https://127.0.0.1/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
-rm -f /etc/nginx/apps/*.conf /root/netrc; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, auth as each file states, no Authorization header upstream (rutorrent: exactly once, cross-site POST refused; sabnzbd: internal links rewritten to /; sftpgo: WebClient behind the web login, shares public, read only, share listings rate-limited, downloads not)"
+[ "$loc" = "https://$host/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
+rm -f /etc/nginx/apps/*.conf; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
+ok "app locations: nginx -t with all of them, Authelia auth as each file states, no Authorization header upstream (rutorrent: cross-site POST refused; sabnzbd: internal links rewritten to /; sftpgo: WebClient behind Authelia, shares public, read only, share listings rate-limited, downloads not)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 # Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=
@@ -607,7 +628,7 @@ grep -qx 'port = 22,2222' /etc/fail2ban/jail.d/sbox.local || fail "sshd jail por
 [ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 9 ] || fail "expected 9 jails on (sshd, 6 nginx, vsftpd, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
 [ "$(awk '/^\[vsftpd\]/ { f = 1 } f && /^enabled/ { print; exit }' /etc/fail2ban/jail.d/sbox.local)" = "enabled = true" ] || fail "vsftpd jail off although vsftpd is installed"
 grep -qx 'ignoreip = 127.0.0.1/8 ::1 10.100.0.0/24 192.0.2.10 198.51.100.0/28' /etc/fail2ban/jail.d/00-ignoreip.local || fail "ignore list: $(grep ignoreip /etc/fail2ban/jail.d/00-ignoreip.local)"
-for f in nginx-sbox-probe nginx-sbox-applogin; do
+for f in authelia nginx-sbox-probe nginx-sbox-applogin; do
   for kind in match nomatch; do
     log=/src/src/fail2ban/tests/$f.$kind.log
     total=$(grep -c . "$log")
@@ -616,7 +637,7 @@ for f in nginx-sbox-probe nginx-sbox-applogin; do
     [ "$hit" = "$want" ] || fail "$f on $kind.log: $hit of $total lines matched, want $want"
   done
 done
-ok "fail2ban: config test, 9 jails on (vsftpd too), ignore list, both custom filters exact on their sample logs"
+ok "fail2ban: config test, 9 jails on (authelia + vsftpd too), ignore list, all custom filters exact on their sample logs"
 
 # docker app: docker-ce from Docker's repository (no daemon without systemd,
 # but the compose CLI checks files on its own), the master in group docker.
@@ -871,16 +892,8 @@ ok "openspeedtest: pinned tree, public page (no-store, HSTS, relative assets), 3
 # of a faster download when the link speed was unreadable at start).
 grep -q 'installed by sbox-pack' /etc/vnstat.conf && vnstat --showconfig | grep -qx 'MaxBandwidth 50000' || fail "vnstat.conf: $(vnstat --showconfig | grep -i bandwidth)"
 bash /src/src/scripts/migrations/0022-vnstat-max-bandwidth.sh >/tmp/m22.out 2>&1 && grep -q 'Unchanged: /etc/vnstat.conf' /tmp/m22.out || { cat /tmp/m22.out; fail "migration 0022 re-run"; }
-# Migration 0023 on a server from before the login form: the old panel.conf
-# (no redirect) and none of the form's nginx files.
-rm -f /etc/nginx/apps/panel-login.conf /etc/nginx/apps/panel-logout.conf /etc/nginx/apps/panel-redirect.conf /etc/nginx/conf.d/sbox-panel.conf
-sed -i '/sbox_panel_login_redirect) {/,/^    }/d' /etc/nginx/apps/panel.conf
-! grep -q 'return 302' /etc/nginx/apps/panel.conf && nginx -t 2>/dev/null || fail "test setup: old panel.conf"
-bash /src/src/scripts/migrations/0023-panel-login-form.sh >/tmp/m23.out 2>&1 || { cat /tmp/m23.out; fail "migration 0023"; }
-for f in apps/panel.conf apps/panel-login.conf apps/panel-logout.conf apps/panel-redirect.conf conf.d/sbox-panel.conf; do
-  cmp -s /opt/sbox-pack/nginx/$f /etc/nginx/$f || fail "migration 0023 did not install $f"
-done
-nginx -t 2>/dev/null && grep -q 'panel/login/' /tmp/m23.out || { cat /tmp/m23.out; fail "migration 0023: nginx -t or its notice"; }
+# Migration 0023 is a no-op (superseded by 0034-authelia.sh).
+bash /src/src/scripts/migrations/0023-panel-login-form.sh || fail "migration 0023 no-op"
 [ "$(getent passwd sboxdash | cut -d: -f6,7)" = "/nonexistent:/usr/sbin/nologin" ] || fail "sboxdash account: $(getent passwd sboxdash)"
 sd=/etc/sudoers.d/sbox-dash
 [ "$(stat -c '%a %U' $sd)" = "440 root" ] && visudo -cf $sd >/dev/null || fail "sudoers rule"
@@ -888,13 +901,15 @@ if grep -q '\*' $sd; then fail "wildcard in the sudoers rule"; fi
 # Container buttons: the unit is there; no Docker app installed here, so no line for one.
 [ -f '/etc/systemd/system/sbox-container@.service' ] || fail "sbox-container@.service is not installed"
 if grep -q 'sbox-container@' $sd; then fail "sudoers has container lines without a Docker app"; fi
-for line in "reload nginx.service" "restart nginx.service" "enable --now vsftpd.service" \
+for line in "reload nginx.service" "restart nginx.service" "restart authelia.service" "enable --now vsftpd.service" \
   "stop wg-quick@wg1000.service" "restart fail2ban.service" "restart vnstat.service"; do
   grep -q "/usr/bin/systemctl $line" $sd || fail "sudoers lacks: $line"
 done
 if grep -q "stop nginx.service" $sd; then fail "the dashboard may stop nginx"; fi
+if grep -q "stop authelia.service" $sd; then fail "the dashboard may stop authelia"; fi
 runuser -u sboxdash -- sudo -n -l /usr/bin/systemctl restart vsftpd.service >/dev/null || fail "sboxdash may not restart vsftpd"
-for cmd in "/usr/bin/systemctl stop ssh.service" "/usr/bin/systemctl stop nginx.service" "/bin/sh -c id" \
+runuser -u sboxdash -- sudo -n -l /usr/bin/systemctl restart authelia.service >/dev/null || fail "sboxdash may not restart authelia"
+for cmd in "/usr/bin/systemctl stop ssh.service" "/usr/bin/systemctl stop nginx.service" "/usr/bin/systemctl stop authelia.service" "/bin/sh -c id" \
   "/usr/bin/systemctl restart vsftpd.service --now"; do
   if runuser -u sboxdash -- sudo -n -l $cmd >/dev/null 2>&1; then fail "sboxdash may run: $cmd"; fi
 done
@@ -905,39 +920,25 @@ python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); asse
 install -d -o sboxdash -g sboxdash -m 0750 /var/lib/sbox-dash
 runuser -u sboxdash -- python3 -I /opt/sbox-pack/dashboard/sbox_dash.py --config /etc/sbox-dash/config.toml >/tmp/dash.log 2>&1 &
 for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8333/panel/ && break; sleep 0.2; done
-D="https://127.0.0.1/panel"
-( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/dash.netrc )
-dw() { curl -sk --netrc-file /root/dash.netrc -H "Host: $host" "$@"; }
-an() { curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' -H "Host: $host" "$@"; }
-# The login form: a browser without a login goes there, the form's own check
-# (X-Sbox-Login) and a wrong login get the 401, the form's files are public.
-[ "$(an $D/)" = "302 https://$host/panel/login/" ] || fail "/panel/ without a login: $(an $D/)"
-[ "$(an $D/api/overview)" = "302 https://$host/panel/login/" ] || fail "/panel/api without a login: $(an $D/api/overview)"
-[ "$(an -H 'X-Sbox-Login: 1' $D/)" = "401 " ] || fail "/panel/ for the form's check: $(an -H 'X-Sbox-Login: 1' $D/)"
-[ "$(an -u seed:wrong-password $D/)" = "401 " ] || fail "/panel/ with a wrong login"
-[ "$(an $D)" = "301 https://$host/panel/" ] || fail "/panel: $(an $D)"
-hdr=$(curl -sk -D - -o /tmp/login.html -H "Host: $host" $D/login/)
-printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q '<form id="login"' /tmp/login.html || fail "/panel/login/: $(printf '%s' "$hdr" | head -n 1)"
-printf '%s' "$hdr" | grep -qi "^content-security-policy: default-src 'none'; script-src 'self'" || fail "no CSP on /panel/login/"
-for f in login.js login.css; do
-  cmp -s <(curl -sk -H "Host: $host" $D/login/$f) /opt/sbox-pack/dashboard/login/$f || fail "/panel/login/$f is not the installed file"
-done
-: >/var/log/nginx/error.log
-hdr=$(curl -sk -D - -o /dev/null -u logout:logout -H "Host: $host" $D/logout)
-printf '%s' "$hdr" | head -n 1 | grep -q ' 401' && printf '%s' "$hdr" | grep -qi '^www-authenticate: Basic realm="sbox"' || fail "/panel/logout: $hdr"
-! grep -q logout /var/log/nginx/error.log || fail "the logout counts as a failed login: $(cat /var/log/nginx/error.log)"
-hdr=$(dw -D - -o /tmp/panel.html $D/)
-printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q '<title>sbox dashboard</title>' /tmp/panel.html || fail "/panel/ with the login: $(printf '%s' "$hdr" | head -n 1)"
+D="https://$host/panel"
+dw() { acurl -b /root/authelia.cookies "$@"; }
+an() { acurl -o /dev/null -w '%{http_code} %{redirect_url}' "$@"; }
+case "$(an "$D/")" in "302 https://$host/authelia/"*) ;; *) fail "/panel/ without a login: $(an "$D/")" ;; esac
+case "$(an "$D/api/overview")" in "302 https://$host/authelia/"*) ;; *) fail "/panel/api without a login: $(an "$D/api/overview")" ;; esac
+[ "$(an "$D")" = "301 https://$host/panel/" ] || fail "/panel: $(an "$D")"
+hdr=$(dw -D - -o /tmp/panel.html "$D/")
+printf '%s' "$hdr" | head -n 1 | grep -q ' 200' && grep -q '<title>sbox dashboard</title>' /tmp/panel.html || fail "/panel/ with Authelia session: $(printf '%s' "$hdr" | head -n 1)"
 printf '%s' "$hdr" | grep -qi "^content-security-policy: default-src 'none'; script-src 'sha256-" || fail "no CSP on /panel/"
-dw $D/api/overview | python3 -c 'import json, sys; o = json.load(sys.stdin); u = [s["unit"] for s in o["services"]]; assert "vsftpd.service" in u and "rtorrent@seed.service" not in u and "wg-quick@wg1000.service" in u and o["memory"]["total"] > 0, u; assert [l["path"] for l in o["links"]] == ["/speedtest/"], o["links"]' || fail "overview API (services, app links)"
+dw "$D/api/overview" | python3 -c 'import json, sys; o = json.load(sys.stdin); u = [s["unit"] for s in o["services"]]; assert "authelia.service" in u and "vsftpd.service" in u and "rtorrent@seed.service" not in u and "wg-quick@wg1000.service" in u and o["memory"]["total"] > 0, u; assert [l["path"] for l in o["links"]] == ["/speedtest/"], o["links"]' || fail "overview API (services, app links)"
 post() { dw -s -o /tmp/post.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@"; }
-[ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://evil.example" -d '{"unit":"vsftpd.service","action":"restart"}' $D/api/action)" = 403 ] || fail "foreign Origin accepted"
-[ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"ssh.service","action":"stop"}' $D/api/action)" = 403 ] || fail "non-whitelisted unit accepted"
-post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"vsftpd.service","action":"restart"}' $D/api/action >/dev/null
+[ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://evil.example" -d '{"unit":"vsftpd.service","action":"restart"}' "$D/api/action")" = 403 ] || fail "foreign Origin accepted"
+[ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"ssh.service","action":"stop"}' "$D/api/action")" = 403 ] || fail "non-whitelisted unit accepted"
+[ "$(post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"authelia.service","action":"stop"}' "$D/api/action")" = 403 ] || fail "authelia stop accepted"
+post -H 'X-Sbox-Dash: 1' -H "Origin: https://$host" -d '{"unit":"vsftpd.service","action":"restart"}' "$D/api/action" >/dev/null
 # No systemd in the container: systemctl fails, but sudo let it run.
 if grep -qi 'password is required' /tmp/post.out || ! grep -q "seed restart vsftpd.service" /tmp/dash.log; then cat /tmp/post.out /tmp/dash.log; fail "the whitelisted action did not reach systemctl via sudo"; fi
-pkill -u sboxdash -f sbox_dash.py; rm -f /root/dash.netrc
-ok "dashboard: sboxdash (nologin), sudoers 0440 validated and wildcard-free (whitelisted lines only), /panel behind basic auth with CSP, login form and logout, API, CSRF/whitelist refusals, action via sudo logged with the user"
+pkill -u sboxdash -f sbox_dash.py
+ok "dashboard: sboxdash (nologin), sudoers 0440 (authelia restart-only), /panel behind Authelia with CSP, API, CSRF/whitelist refusals, action via sudo logged with X-Remote-User"
 
 # rtorrent app (a container): no Docker daemon here, so `docker` is a stub that
 # logs; everything else is the real install script.
@@ -953,7 +954,8 @@ rc=/home/seed/docker/rtorrent/data/rtorrent/.rtorrent.rc
 grep -qx 'directory.default.set = /home/seed/torrents/rtorrent/' $rc && grep -qx 'dht.mode.set = auto' $rc && grep -qx 'protocol.pex.set = no' $rc && grep -qx 'throttle.min_peers.normal.set = 1' $rc && grep -qx 'throttle.max_peers.seed.set = -1' $rc && grep -qx 'throttle.max_downloads.global.set = 0' $rc && grep -qx 'system.file.allocate.set = 1' $rc && grep -qx 'pieces.hash.on_completion.set = no' $rc && grep -qx '#pieces.hash.on_completion.set = yes' $rc && grep -qx 'protocol.encryption.set = handshake_prefer,stream_allow' $rc && grep -qx '#protocol.encryption.set = allow_incoming,try_outgoing,enable_retry' $rc && grep -qx '#throttle.max_peers.normal.set = 100' $rc && grep -qx '#protocol.pex.set = yes' $rc && grep -qx '#trackers.use_udp.set = yes' $rc && ! grep -q '^trackers.use_udp' $rc && grep -Eqx 'pieces.memory.max.set = [0-9]+M' $rc || fail ".rtorrent.rc seed: $(cat $rc)"
 grep -q "^\$topDirectory = '/home/seed/torrents/';" /home/seed/docker/rtorrent/data/rutorrent/conf/users/seed/config.php || fail "ruTorrent user config"
 [ "$(stat -c '%a %U' /home/seed/docker/rtorrent/data/rtorrent/.rtorrent.rc /home/seed/torrents/rtorrent /home/seed/rwatch | sort -u | paste -sd,)" = "600 seed,750 seed" ] || fail "rtorrent files/dirs: $(stat -c '%a %U %n' $rc /home/seed/torrents/rtorrent /home/seed/rwatch)"
-for f in rutorrent rpc webdav; do
+[ ! -s /home/seed/docker/rtorrent/passwd/rutorrent.htpasswd ] && [ "$(stat -c '%a %U' /home/seed/docker/rtorrent/passwd/rutorrent.htpasswd)" = "600 seed" ] || fail "rutorrent.htpasswd should be 0 bytes 0600 (Authelia guards /rutorrent/)"
+for f in rpc webdav; do
   cmp -s /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/$f.htpasswd && [ "$(stat -c '%a %U' /home/seed/docker/rtorrent/passwd/$f.htpasswd)" = "600 seed" ] || fail "$f.htpasswd is not a 0600 copy of the login"
 done
 [ -f /etc/nginx/conf.d/sbox-rutorrent.conf ] && [ -f /etc/nginx/apps/rtorrent.conf ] && nginx -t 2>/dev/null || fail "rtorrent nginx files"
@@ -964,34 +966,53 @@ grep -v 'extension://' /etc/nginx/conf.d/sbox-rutorrent.conf >/tmp/rut-old.conf 
 bash /src/src/scripts/migrations/0020-rutorrent-addons.sh >/tmp/m20.out 2>&1 || { cat /tmp/m20.out; fail "migration 0020 failed"; }
 cmp -s /opt/sbox-pack/nginx/conf.d/sbox-rutorrent.conf /etc/nginx/conf.d/sbox-rutorrent.conf && nginx -t 2>/dev/null || fail "migration 0020 did not install the current sbox-rutorrent.conf"
 bash /src/src/scripts/migrations/0020-rutorrent-addons.sh >/dev/null 2>&1 || fail "migration 0020 is not idempotent"
-[ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/rutorrent/)" = 401 ] || fail "/rutorrent/ without a login"
-# A changed login reaches the copies with the next install run.
+[ "$(acurl -o /dev/null -w '%{http_code}' "https://$host/rutorrent/")" = 302 ] || fail "/rutorrent/ without Authelia login"
+# A changed login reaches rpc.htpasswd with the next install run.
 cp -p /etc/htpasswd.d/htpasswd.seed /tmp/ht.bak && printf 'seed:$2y$05$changedchangedchangedchangedchangedchangedchangedcha\n' >/etc/htpasswd.d/htpasswd.seed
 PATH=/tmp/stubbin:$PATH sbox install cli-tools >/dev/null 2>&1
 grep -q changed /home/seed/docker/rtorrent/passwd/rpc.htpasswd || fail "the htpasswd copies did not follow the login"
 cp -p /tmp/ht.bak /etc/htpasswd.d/htpasswd.seed && PATH=/tmp/stubbin:$PATH sbox install cli-tools >/dev/null 2>&1
-# sudo sbox passwd <master>: the new password in the Linux login, the web
-# login and ruTorrent's copies of it, the old one nowhere; the current
-# password again changes nothing there; never written anywhere. Then back
-# to the old one for the rest of the test.
+# Migration 0034: simulate a pre-Authelia server (no users_database.yml,
+# retired panel-login.conf, non-empty rutorrent.htpasswd) and verify migration
+# converts the $2y$ htpasswd hash into users_database.yml cleanly.
+rm -f /etc/authelia/users_database.yml
+touch /etc/nginx/apps/panel-login.conf /etc/nginx/apps/panel-logout.conf /etc/nginx/conf.d/sbox-panel.conf
+cp /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/rutorrent.htpasswd
+bash /src/src/scripts/migrations/0034-authelia.sh >/tmp/m34.out 2>&1 || { cat /tmp/m34.out; fail "migration 0034 failed"; }
+[ -f /etc/authelia/users_database.yml ] && grep -qF "password: '\$2b\$" /etc/authelia/users_database.yml || fail "migration 0034 did not migrate bcrypt hash"
+[ ! -e /etc/nginx/apps/panel-login.conf ] && [ ! -e /etc/nginx/apps/panel-logout.conf ] && [ ! -e /etc/nginx/conf.d/sbox-panel.conf ] || fail "migration 0034 left retired panel-login files"
+[ ! -s /home/seed/docker/rtorrent/passwd/rutorrent.htpasswd ] || fail "migration 0034 did not empty rutorrent.htpasswd"
+nginx -t 2>/dev/null || fail "migration 0034 broke nginx -t"
+# sudo sbox passwd <master>: updates Linux login, Authelia Argon2id hash,
+# htpasswd, and ruTorrent rpc/webdav copies; the old one nowhere; never logged.
 shadow_ok() { perl -e 'chomp(my $p = <STDIN>); exit(crypt($p, $ARGV[0]) eq $ARGV[0] ? 0 : 1)' "$(getent shadow seed | cut -d: -f2)"; }
 ht_ok() { htpasswd -v -i /etc/htpasswd.d/htpasswd.seed seed >/dev/null 2>&1; }
+authelia_pw_ok() {
+  local h
+  h=$(sed -n "s/^[[:space:]]*password: '\(.*\)'$/\1/p" /etc/authelia/users_database.yml | head -n 1)
+  authelia crypto hash validate --password "$(cat)" "$h" 2>/dev/null | grep -qx 'The password matches the digest.'
+}
+authelia_pw_ok </root/pw || fail "migrated Authelia bcrypt hash did not verify master password"
 ( umask 077; printf 'n3w-%s\n' "$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" >/root/newpw )
 PATH=/tmp/stubbin:$PATH sbox passwd seed --password-stdin </root/newpw >/tmp/mp.out 2>&1 || { tail -n 20 /tmp/mp.out; fail "sbox passwd seed"; }
 shadow_ok </root/newpw && ! shadow_ok </root/pw || fail "the Linux login did not get the new master password"
-ht_ok </root/newpw && ! ht_ok </root/pw || fail "the web login did not get the new master password"
+ht_ok </root/newpw && ! ht_ok </root/pw || fail "htpasswd did not get the new master password"
+authelia_pw_ok </root/newpw && ! authelia_pw_ok </root/pw || fail "Authelia users_database.yml did not get the new master password"
+grep -qF "password: '\$argon2id\$" /etc/authelia/users_database.yml || fail "sbox passwd did not upgrade Authelia hash to Argon2id"
 [ "$(stat -c '%a %U %G' /etc/htpasswd.d/htpasswd.seed)" = "640 root www-data" ] || fail "htpasswd is $(stat -c '%a %U %G' /etc/htpasswd.d/htpasswd.seed) after sbox passwd"
-for f in rutorrent rpc webdav; do
+for f in rpc webdav; do
   cmp -s /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/$f.htpasswd || fail "ruTorrent's $f.htpasswd did not follow the new master password"
 done
+[ ! -s /home/seed/docker/rtorrent/passwd/rutorrent.htpasswd ] || fail "rutorrent.htpasswd became non-empty after sbox passwd"
 grep -q 'Change by hand: programs elsewhere that log in as seed' /home/seed/install_log.txt || { tail -n 8 /home/seed/install_log.txt; fail "sbox passwd seed: no list of what to change by hand"; }
-if grep -rqsF -f /root/newpw /var/log/sbox-pack /etc/sbox-pack /etc/htpasswd.d /tmp/mp.out /home/seed/install_log.txt; then fail "the new master password was written somewhere"; fi
+if grep -rqsF -f /root/newpw /var/log/sbox-pack /etc/sbox-pack /etc/htpasswd.d /etc/authelia /tmp/mp.out /home/seed/install_log.txt; then fail "the new master password was written somewhere"; fi
 if ls -d /run/sbox-pack-pw.* >/dev/null 2>&1; then fail "the held password was left in /run"; fi
 PATH=/tmp/stubbin:$PATH sbox passwd seed --password-stdin </root/newpw >/tmp/mp.out 2>&1 && grep -q 'That is the current password of seed' /tmp/mp.out && shadow_ok </root/newpw || { tail -n 20 /tmp/mp.out; fail "sbox passwd seed with the current password"; }
-PATH=/tmp/stubbin:$PATH sbox passwd seed --password-stdin </root/pw >/tmp/mp.out 2>&1 && shadow_ok </root/pw && ht_ok </root/pw || { tail -n 20 /tmp/mp.out; fail "sbox passwd seed back to the old password"; }
+PATH=/tmp/stubbin:$PATH sbox passwd seed --password-stdin </root/pw >/tmp/mp.out 2>&1 && shadow_ok </root/pw && ht_ok </root/pw && authelia_pw_ok </root/pw || { tail -n 20 /tmp/mp.out; fail "sbox passwd seed back to the old password"; }
 cmp -s /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/rpc.htpasswd || fail "ruTorrent's copy did not follow the second change"
-rm -f /root/newpw
-ok "sbox passwd <master>: Linux login, web login and ruTorrent's copies take the new password (the old one fails), the current one again changes nothing, never written anywhere"
+rm -f /root/newpw /root/authelia.cookies
+kill "$AUTHELIA_PID" 2>/dev/null || true
+ok "sbox passwd <master> + migration 0034: Linux, Authelia (bcrypt migration -> Argon2id), and ruTorrent rpc/webdav updated"
 PATH=/tmp/stubbin:$PATH sbox remove rtorrent >/tmp/rt2.out 2>&1 || { cat /tmp/rt2.out; fail "sbox remove rtorrent"; }
 [ ! -e /etc/nginx/conf.d/sbox-rutorrent.conf ] && [ ! -e /etc/nginx/apps/rtorrent.conf ] && [ -f $rc ] || fail "remove: nginx files left, or config deleted"
 grep -q 'compose stop rtorrent' /tmp/docker.log || fail "remove: container not stopped"

@@ -1,0 +1,4 @@
+time="2026-12-12T07:30:57Z" level=info msg="Authelia v4.39.28 is starting"
+time="2026-12-12T07:30:57Z" level=info msg="Startup complete"
+time="2026-12-12T07:30:59Z" level=info msg="Access to https://box.example.com/panel/ (method GET) is not authorized to user <anonymous>, responding with status code 401 with location redirect to https://box.example.com/authelia/?rd=https%3A%2F%2Fbox.example.com%2Fpanel%2F&rm=GET" method=GET path=/api/authz/auth-request path_raw=/authelia/api/authz/auth-request remote_ip=203.0.113.10
+time="2026-12-12T07:31:02Z" level=info msg="Successful 1FA authentication attempt by user 'seed'" method=POST path=/api/firstfactor path_raw=/authelia/api/firstfactor remote_ip=198.51.100.42

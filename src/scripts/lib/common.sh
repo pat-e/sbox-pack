@@ -2805,6 +2805,10 @@ sbox_master_password_change() {
       rm -f -- "${tmp}"
       sbox_rtorrent_passwd_refresh
     fi
+    if [[ -f "${SBOX_AUTHELIA_USERS}" ]] || sbox_marker_installed nginx; then
+      log "Authelia web login: ${SBOX_AUTHELIA_USERS}."
+      sbox_authelia_set_password "${user}" pw
+    fi
   fi
   sbox_hold_password pw
   pw=""
@@ -3778,6 +3782,29 @@ Good to know
   (torrents) or sonarr (SABnzbd), Prowlarr's get prowlarr. That keeps them
   apart from what you download by hand.
 EOF
+  if sbox_marker_installed nginx; then
+    local auth_policy
+    auth_policy=$(sbox_authelia_policy)
+    if [[ "${auth_policy}" == two_factor ]]; then
+      _step "Web login & 2FA (Authelia) (already enabled)"
+      cat <<EOF
+Web apps on https://${host}/ are protected by Authelia (username + password
++ TOTP 2FA). Portal: https://${host}/authelia/
+  Status:             sudo sbox authelia status
+  Rotate/replace TOTP: sudo sbox authelia totp
+  Turn TOTP off (1FA): sudo sbox authelia totp-off
+EOF
+    else
+      _step "Web login & 2FA (Authelia): enable TOTP"
+      cat <<EOF
+Web apps on https://${host}/ are protected by Authelia (currently username +
+password only). To add TOTP 2FA (e.g. Bitwarden / Authenticator app), run:
+  sudo sbox authelia totp
+You can choose Terminal (QR code + key in SSH) or Browser enrollment, and
+turn TOTP off again at any time with: sudo sbox authelia totp-off
+EOF
+    fi
+  fi
   if [[ -n "${has[prowlarr]:-}" ]]; then
     _step "Prowlarr: add your indexers"
     cat <<EOF
@@ -3893,10 +3920,11 @@ sbox_guide_write() {
 }
 
 # ---------------------------------------------------------------------------
-# rtorrent app (a container with its own nginx). Its ruTorrent and XMLRPC
-# check the master's login a second time, with copies of the one htpasswd
-# file in ~/docker/rtorrent/passwd (the container reads them on every request).
-# sbox_finish keeps the copies equal to /etc/htpasswd.d/htpasswd.<master>.
+# rtorrent app (a container with its own nginx). ruTorrent's browser UI on
+# 127.0.0.1:8080 trusts host nginx + Authelia, so rutorrent.htpasswd is kept
+# empty (0 bytes, which tells the container to drop its own Basic Auth prompt).
+# XMLRPC (rtorrent:8000/RPC2) and WebDAV keep copies of the master's htpasswd
+# file so Sonarr and Prowlarr still authenticate on the Compose network.
 # ---------------------------------------------------------------------------
 
 sbox_rtorrent_passwd_refresh() {
@@ -3906,13 +3934,17 @@ sbox_rtorrent_passwd_refresh() {
   src="/etc/htpasswd.d/htpasswd.${user}"
   dir="$(sbox_docker_dir)/rtorrent/passwd"
   if sbox_dry_run; then
-    log "Would copy ${src} to ${dir}/{rutorrent,rpc,webdav}.htpasswd."
+    log "Would keep ${dir}/rutorrent.htpasswd empty (Authelia guards /rutorrent/) and copy ${src} to ${dir}/{rpc,webdav}.htpasswd."
     return 0
   fi
   [[ -f "${src}" ]] || die "${src} is missing (the nginx app creates it)."
   group=$(id -gn "${user}")
   [[ -d "${dir}" ]] || sbox_master_dir "${dir}"
-  for f in rutorrent rpc webdav; do
+  [[ ! -L "${dir}/rutorrent.htpasswd" ]] || die "refusing to write ${dir}/rutorrent.htpasswd: it is a symlink"
+  if [[ ! -f "${dir}/rutorrent.htpasswd" || -s "${dir}/rutorrent.htpasswd" ]]; then
+    install -m 0600 -o "${user}" -g "${group}" /dev/null "${dir}/rutorrent.htpasswd"
+  fi
+  for f in rpc webdav; do
     if ! cmp -s "${src}" "${dir}/${f}.htpasswd"; then
       [[ ! -L "${dir}/${f}.htpasswd" ]] || die "refusing to write ${dir}/${f}.htpasswd: it is a symlink"
       install -m 0600 -o "${user}" -g "${group}" "${src}" "${dir}/${f}.htpasswd"
@@ -4021,6 +4053,7 @@ sbox_dash_units() {
   local full="start stop restart enable disable"
   if sbox_marker_installed nginx; then
     printf '%s\n' "nginx.service|nginx|reload restart"
+    printf '%s\n' "authelia.service|Authelia|restart"
   fi
   if sbox_marker_installed vsftpd; then
     printf '%s\n' "vsftpd.service|vsftpd (FTP)|${full}"
@@ -4144,16 +4177,13 @@ sbox_dash_render_sudoers() {
   } >"${dest}"
 }
 
-# The dashboard's nginx files (install/dashboard.sh, migration 0023): /panel
-# behind the web login, its login form /panel/login/, /panel/logout (the Log
-# out link), /panel -> /panel/, and the map that sends a browser without a
-# login to the form. The map first:
-# panel.conf uses its variable, so nginx -t fails without it.
+# The dashboard's nginx files: /panel behind Authelia (snippets/auth.conf) and
+# /panel -> /panel/. Any retired Basic Auth login form files are removed.
 sbox_dash_nginx_install() {
   local root f
   root=$(sbox_root)
-  sbox_install_file "${root}/nginx/conf.d/sbox-panel.conf" /etc/nginx/conf.d/sbox-panel.conf 0644
-  for f in panel.conf panel-login.conf panel-logout.conf panel-redirect.conf; do
+  sbox_run rm -f /etc/nginx/apps/panel-login.conf /etc/nginx/apps/panel-logout.conf /etc/nginx/conf.d/sbox-panel.conf
+  for f in panel.conf panel-redirect.conf; do
     sbox_install_file "${root}/nginx/apps/${f}" "/etc/nginx/apps/${f}" 0644
   done
   sbox_nginx_reload
@@ -4192,6 +4222,249 @@ sbox_dash_refresh() {
       systemctl restart sbox-dash.service
     fi
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Authelia (bare-metal web auth manager, part of the nginx app).
+# Installed from Authelia's official Debian APT repo, runs as authelia.service
+# on 127.0.0.1:9091 under /authelia. Secrets live in /etc/sbox-pack/
+# authelia-secrets.conf (0600 root:root) and are rendered into
+# /etc/authelia/configuration.yml (0440 authelia:authelia) without tracking or
+# printing diffs. Passwords are always hashed via stdin/PTY, never in argv.
+# ---------------------------------------------------------------------------
+
+SBOX_AUTHELIA_FPR="192085915BD608A458AC58DCE461FA1531286EEA"
+SBOX_AUTHELIA_KEY_URL="https://www.authelia.com/keys/authelia-security.gpg"
+SBOX_AUTHELIA_CONF="/etc/authelia/configuration.yml"
+SBOX_AUTHELIA_USERS="/etc/authelia/users_database.yml"
+SBOX_AUTHELIA_SECRETS="/etc/sbox-pack/authelia-secrets.conf"
+
+sbox_authelia_as_user() {
+  runuser -u authelia -- "$@"
+}
+
+sbox_authelia_policy() {
+  local p
+  p=$(sbox_conf_get SBOX_AUTHELIA_POLICY 2>/dev/null || true)
+  if [[ "${p}" == two_factor ]]; then
+    printf 'two_factor\n'
+  else
+    printf 'one_factor\n'
+  fi
+}
+
+sbox_authelia_has_totp() {
+  local user=$1 out
+  [[ -f "${SBOX_AUTHELIA_CONF}" ]] || return 1
+  getent passwd authelia >/dev/null 2>&1 || return 1
+  out=$(sbox_authelia_as_user authelia storage user totp export uri --config "${SBOX_AUTHELIA_CONF}" 2>/dev/null || true)
+  grep -Eq "^otpauth://totp/([^?]*:)?${user}\?" <<<"${out}"
+}
+
+sbox_authelia_totp_delete() {
+  local user=$1
+  [[ -f "${SBOX_AUTHELIA_CONF}" ]] || return 0
+  sbox_authelia_migrate_db
+  sbox_authelia_as_user authelia storage user totp delete "${user}" --config "${SBOX_AUTHELIA_CONF}" >/dev/null 2>&1 || true
+}
+
+sbox_authelia_migrate_db() {
+  if sbox_dry_run; then
+    log "Would initialize /var/lib/authelia/db.sqlite3 schema."
+    return 0
+  fi
+  install -d -m 0750 -o authelia -g authelia /var/lib/authelia
+  local out rc=0
+  out=$(sbox_authelia_as_user authelia storage migrate up --config "${SBOX_AUTHELIA_CONF}" 2>&1) || rc=$?
+  if ((rc != 0)) && ! grep -q "schema already up to date" <<<"${out}"; then
+    die "authelia storage migrate up failed: ${out}"
+  fi
+}
+
+sbox_authelia_install_pkg() {
+  local root
+  root=$(sbox_root)
+  sbox_install_keyring "${SBOX_AUTHELIA_KEY_URL}" /etc/apt/keyrings/authelia.gpg "${SBOX_AUTHELIA_FPR}"
+  sbox_install_file "${root}/authelia/authelia.sources" /etc/apt/sources.list.d/sbox-authelia.sources 0644
+  # Authelia's postinst invokes systemd-sysusers and systemd-tmpfiles. Real
+  # Debian 13 hosts ship them with systemd; minimal containers need the
+  # standalone helpers so dpkg --configure succeeds.
+  if ! command -v systemd-sysusers >/dev/null 2>&1; then
+    pkg_install systemd-standalone-sysusers systemd-standalone-tmpfiles
+  fi
+  sbox_pkg_update || die "apt-get update failed after adding Authelia's repository."
+  pkg_install authelia qrencode python3 || die "installing authelia failed."
+  if ! sbox_dry_run; then
+    install -d -m 0750 -o authelia -g authelia /var/lib/authelia
+  fi
+  sbox_install_file "${root}/authelia/authelia.service.d-sbox.conf" /etc/systemd/system/authelia.service.d/sbox.conf 0644
+  sbox_systemctl daemon-reload
+}
+
+sbox_authelia_ensure_secrets() {
+  if sbox_dry_run; then
+    log "Would ensure Authelia secrets in ${SBOX_AUTHELIA_SECRETS} (0600 root:root)."
+    return 0
+  fi
+  if [[ -f "${SBOX_AUTHELIA_SECRETS}" ]]; then
+    chmod 0600 "${SBOX_AUTHELIA_SECRETS}"
+    return 0
+  fi
+  install -d -m 0755 /etc/sbox-pack
+  local tmp s1 s2 s3
+  s1=$(openssl rand -hex 48)
+  s2=$(openssl rand -hex 48)
+  s3=$(openssl rand -hex 48)
+  tmp=$(mktemp)
+  (
+    umask 077
+    printf 'AUTHELIA_SESSION_SECRET=%s\nAUTHELIA_STORAGE_KEY=%s\nAUTHELIA_JWT_SECRET=%s\n' \
+      "${s1}" "${s2}" "${s3}" >"${tmp}"
+  )
+  install -m 0600 -o root -g root "${tmp}" "${SBOX_AUTHELIA_SECRETS}"
+  rm -f -- "${tmp}"
+}
+
+sbox_authelia_host() {
+  local host=${1:-$(sbox_web_host)}
+  # Authelia requires session.cookies[].domain to have at least one dot (or be
+  # an IP address). Before Let's Encrypt sets a public domain, a fresh host may
+  # only have a single-label hostname; append .local until sbox-le-install.sh
+  # switches both nginx and Authelia to the real FQDN.
+  if [[ "${host}" == *.* ]]; then
+    printf '%s\n' "${host}"
+  else
+    printf '%s.local\n' "${host}"
+  fi
+}
+
+sbox_authelia_render_config() {
+  local host=${1:-$(sbox_web_host)} policy=${2:-$(sbox_authelia_policy)} root cookie_host err
+  root=$(sbox_root)
+  cookie_host=$(sbox_authelia_host "${host}")
+  if sbox_dry_run; then
+    log "Would render ${SBOX_AUTHELIA_CONF} for ${cookie_host} (policy: ${policy})."
+    return 0
+  fi
+  sbox_authelia_ensure_secrets
+  local AUTHELIA_SESSION_SECRET="" AUTHELIA_STORAGE_KEY="" AUTHELIA_JWT_SECRET=""
+  # shellcheck disable=SC1090
+  source "${SBOX_AUTHELIA_SECRETS}"
+  [[ -n "${AUTHELIA_SESSION_SECRET}" && -n "${AUTHELIA_STORAGE_KEY}" && -n "${AUTHELIA_JWT_SECRET}" ]] ||
+    die "${SBOX_AUTHELIA_SECRETS} is incomplete."
+  local content tmp
+  content=$(<"${root}/authelia/configuration.yml")
+  content=${content//@HOST@/${cookie_host}}
+  content=${content//@POLICY@/${policy}}
+  content=${content//@SESSION_SECRET@/${AUTHELIA_SESSION_SECRET}}
+  content=${content//@STORAGE_KEY@/${AUTHELIA_STORAGE_KEY}}
+  content=${content//@JWT_SECRET@/${AUTHELIA_JWT_SECRET}}
+  if [[ "${content}" =~ @[A-Z][A-Z0-9_]*@ ]]; then
+    die "authelia/configuration.yml: placeholder ${BASH_REMATCH[0]} has no value"
+  fi
+  tmp=$(mktemp)
+  (
+    umask 077
+    printf '%s\n' "${content}" >"${tmp}"
+  )
+  install -d -m 0755 -o authelia -g authelia /etc/authelia
+  install -m 0440 -o authelia -g authelia "${tmp}" "${SBOX_AUTHELIA_CONF}"
+  rm -f -- "${tmp}"
+  err=$(sbox_authelia_as_user authelia validate-config --config "${SBOX_AUTHELIA_CONF}" 2>&1) ||
+    die "authelia validate-config failed for ${SBOX_AUTHELIA_CONF}: ${err}"
+}
+
+# Hash a password read from one line on stdin into an Argon2id digest via
+# Authelia's own CLI over a private PTY (so the password never appears in
+# process arguments or environment variables).
+sbox_authelia_hash_stdin() {
+  python3 -c '
+import os, pty, select, subprocess, sys, termios, time
+pw = sys.stdin.readline().rstrip("\r\n")
+if not pw:
+    sys.exit(1)
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    ["authelia", "crypto", "hash", "generate", "argon2", "--no-confirm"],
+    stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+)
+os.close(slave)
+buf = b""
+sent = False
+deadline = time.monotonic() + 20.0
+while time.monotonic() < deadline:
+    if not sent and b":" in buf:
+        # Wait until term.ReadPassword disables ECHO so our write never races
+        # its tcsetattr call.
+        if not (termios.tcgetattr(master)[3] & termios.ECHO):
+            os.write(master, (pw + "\n").encode("utf-8"))
+            sent = True
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    elif proc.poll() is not None:
+        break
+os.close(master)
+rc = proc.wait(timeout=10)
+text = buf.decode("utf-8", "replace")
+if rc != 0:
+    sys.stderr.write(text)
+    sys.exit(rc)
+for line in text.splitlines():
+    if line.strip().startswith("Digest:"):
+        print(line.split(None, 1)[1].strip())
+        sys.exit(0)
+sys.stderr.write(text)
+sys.exit(1)
+'
+}
+
+sbox_authelia_write_user_hash() {
+  local user=$1 hash=$2 host tmp
+  host=$(sbox_authelia_host)
+  if sbox_dry_run; then
+    log "Would write ${SBOX_AUTHELIA_USERS} (0640 authelia:authelia) for ${user}."
+    return 0
+  fi
+  install -d -m 0755 -o authelia -g authelia /etc/authelia
+  tmp=$(mktemp)
+  (
+    umask 077
+    cat >"${tmp}" <<EOF
+# /etc/authelia/users_database.yml, managed by sbox-pack (0640 authelia:authelia).
+# Only the master user is listed here; FTP-only accounts (sbox adduser) stay out.
+users:
+  ${user}:
+    disabled: false
+    displayname: "${user}"
+    password: '${hash}'
+    email: "${user}@${host}"
+    groups:
+      - admins
+EOF
+  )
+  install -m 0640 -o authelia -g authelia "${tmp}" "${SBOX_AUTHELIA_USERS}"
+  rm -f -- "${tmp}"
+}
+
+sbox_authelia_set_password() {
+  local user=$1
+  local -n _apw=$2
+  if sbox_dry_run; then
+    log "Would hash ${user}'s password with Argon2id and write ${SBOX_AUTHELIA_USERS}."
+    return 0
+  fi
+  local hash
+  hash=$(printf '%s\n' "${_apw}" | sbox_authelia_hash_stdin) ||
+    die "authelia could not hash the password for ${user}."
+  [[ "${hash}" == \$argon2id\$* ]] || die "unexpected Authelia hash output."
+  sbox_authelia_write_user_hash "${user}" "${hash}"
 }
 
 # ---------------------------------------------------------------------------

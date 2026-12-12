@@ -1,0 +1,13 @@
+# Installed by sbox-pack's nginx app to
+# /etc/apt/sources.list.d/sbox-authelia.sources.
+# Official Debian APT repository from the Authelia project:
+# https://www.authelia.com/integration/deployment/bare-metal/#debian
+# The key in /etc/apt/keyrings/authelia.gpg is only Authelia's security key
+# 1920 8591 5BD6 08A4 58AC 58DC E461 FA15 3128 6EEA, exported from a
+# throwaway keyring.
+Types: deb
+URIs: https://apt.authelia.com
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/authelia.gpg

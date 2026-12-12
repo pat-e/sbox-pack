@@ -1,6 +1,6 @@
 # <img src="docs/icon.svg" width="30" height="30" alt="" align="top"> sbox-pack
 
-Installer and manager for fresh **Debian 13 (amd64)** seedbox and media servers. A whiptail TUI and the `sbox` CLI set up Docker web apps in a single Compose stack behind native **nginx + Let's Encrypt**, with **nftables**, **fail2ban**, **vsftpd**, **WireGuard**, and a lightweight server dashboard.
+Installer and manager for fresh **Debian 13 (amd64)** seedbox and media servers. A whiptail TUI and the `sbox` CLI set up Docker web apps in a single Compose stack behind native **nginx + Authelia (1FA/2FA TOTP) + Let's Encrypt**, with **nftables**, **fail2ban**, **vsftpd**, **WireGuard**, and a lightweight server dashboard.
 
 ## Install
 
@@ -23,7 +23,7 @@ sudo bash install.sh
 
 ## Stack
 
-- **Host services:** nginx + certbot, nftables, fail2ban, vsftpd (FTP over TLS, chrooted FTP-only users), WireGuard exit node, dashboard (`/panel/`), OpenSpeedTest (`/speedtest/`), rclone, CLI tools (`glances`, `btop`, `htop`, `fastfetch`, `eza`, `pwsh`).
+- **Host services:** nginx + bare-metal Authelia (optional TOTP 2FA) + certbot, nftables, fail2ban, vsftpd (FTP over TLS, chrooted FTP-only users), WireGuard exit node, dashboard (`/panel/`), OpenSpeedTest (`/speedtest/`), rclone, CLI tools (`glances`, `btop`, `htop`, `fastfetch`, `eza`, `pwsh`).
 - **Docker apps** *(single `~/docker/docker-compose.yml` with profiles)*: Sonarr, Prowlarr, SABnzbd, qBittorrent, qui, rTorrent / ruTorrent, Syncthing, FlareSolverr, SFTPGo, FileZilla, JDownloader, Jellyfin *(optional)*, Website *(nginx + PHP in Docker, optional)*.
 
 All web apps share one hostname (`https://<host>/<app>/`) behind a unified login, with container web UIs bound to `127.0.0.1` only.
@@ -38,6 +38,7 @@ sudo sbox update [--check]      # update sbox-pack, apt packages, and containers
 sbox list                       # show installed and available apps
 sudo sbox adduser <name>        # create an FTP-only user
 sudo sbox wg peer add <name>    # add a WireGuard peer
+sudo sbox authelia totp         # set up (or rotate) TOTP 2FA (totp-off disables)
 ```
 
 Dashboard: `https://<host>/panel/`

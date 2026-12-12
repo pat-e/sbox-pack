@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# sbox-authelia — manage Authelia web authentication and TOTP (2FA).
+#
+# Invoked via `sudo sbox authelia <command> [options]`.
+#
+# Subcommands:
+#   status                         show service state, 1FA/2FA policy, TOTP enrollment
+#   totp [--method cli|browser]    enroll (or replace) TOTP for the master user and
+#        [--no-verify]             enable two_factor authentication
+#   totp-off [--yes]               disable TOTP (remove stored secret) and switch back
+#                                  to one_factor (username + password only)
+#   check-config                   validate /etc/authelia/configuration.yml
+#
+# Options:
+#   --dry-run   print what would change without modifying anything
+#   -h, --help  show this help
+#
+# Exit codes: 0 ok, 1 error, 2 usage.
+
+set -Eeuo pipefail
+
+SBOX_ROOT="${SBOX_ROOT:-/opt/sbox-pack}"
+export SBOX_ROOT
+# shellcheck source=scripts/lib/common.sh
+source "${SBOX_ROOT}/scripts/lib/common.sh"
+
+AUTHELIA_CONF="/etc/authelia/configuration.yml"
+AUTHELIA_NOTIFY="/var/lib/authelia/notification.txt"
+
+usage() {
+  cat <<'EOF'
+Usage: sudo sbox authelia <command> [options]
+
+  status                         show Authelia state, policy (1FA/2FA), TOTP status
+  totp [--method cli|browser]    set up (or rotate) TOTP 2FA (e.g. Bitwarden)
+       [--no-verify]             and switch Authelia to two_factor mode
+  totp-off [--yes]               remove stored TOTP secret and switch back to
+                                 one_factor (username + password only)
+  check-config                   run `authelia validate-config`
+
+Options:
+  --dry-run   show what would change
+  -h, --help  show this help
+EOF
+}
+
+# Verify a 6-digit RFC 6238 SHA1 TOTP code against a Base32 secret (passed on
+# stdin so it never appears in process arguments). Allows +-1 step (30 s skew),
+# matching configuration.yml's `skew: 1`.
+verify_totp_code() {
+  local code=$1 secret=$2
+  [[ "${code}" =~ ^[0-9]{6}$ ]] || return 1
+  printf '%s\n%s\n' "${secret}" "${code}" | python3 -c '
+import base64, hashlib, hmac, struct, sys, time
+lines = sys.stdin.read().splitlines()
+if len(lines) < 2:
+    sys.exit(1)
+secret_b32, code = lines[0].strip().upper(), lines[1].strip()
+pad = (-len(secret_b32)) % 8
+key = base64.b32decode(secret_b32 + "=" * pad)
+step = int(time.time()) // 30
+for offset in (-1, 0, 1):
+    msg = struct.pack(">Q", step + offset)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    idx = digest[-1] & 0x0F
+    val = (struct.unpack(">I", digest[idx:idx + 4])[0] & 0x7FFFFFFF) % 1000000
+    if f"{val:06d}" == code:
+        sys.exit(0)
+sys.exit(1)
+'
+}
+
+# Ask the user to pick Terminal (default) or Browser for TOTP enrollment.
+ask_totp_method() {
+  local choice=""
+  if sbox_have_whiptail; then
+    choice=$(whiptail --title "sbox-pack — TOTP (2FA) Setup" \
+      --menu "Choose how to enroll your authenticator (e.g. Bitwarden):" 14 74 2 \
+      "cli" "Terminal (recommended) — QR code + plain key right here" \
+      "browser" "Browser — enroll on https://$(sbox_web_host)/authelia/" \
+      3>&1 1>&2 2>&3) || return 1
+    printf '%s\n' "${choice}"
+    return 0
+  fi
+  printf '\nChoose how to enroll your authenticator (e.g. Bitwarden):\n' >/dev/tty
+  printf '  [1] Terminal (recommended) — QR code + plain key right here\n' >/dev/tty
+  printf '  [2] Browser                — enroll on https://%s/authelia/\n' "$(sbox_web_host)" >/dev/tty
+  printf 'Selection [1]: ' >/dev/tty
+  read -r choice </dev/tty || return 1
+  case "${choice:-1}" in
+    1 | cli | terminal) printf 'cli\n' ;;
+    2 | browser | web) printf 'browser\n' ;;
+    *)
+      warn "Unknown choice '${choice}'; expected 1 or 2."
+      return 1
+      ;;
+  esac
+}
+
+cmd_status() {
+  local user host policy svc="inactive" totp="no"
+  user=$(master_user)
+  host=$(sbox_web_host)
+  policy=$(sbox_authelia_policy)
+  if sbox_systemd_running; then
+    svc=$(systemctl is-active authelia.service 2>/dev/null || true)
+    [[ -n "${svc}" ]] || svc="inactive"
+  else
+    svc="no systemd"
+  fi
+  if [[ -f "${AUTHELIA_CONF}" ]] && sbox_authelia_has_totp "${user}"; then
+    totp="yes"
+  fi
+  printf 'Authelia portal: https://%s/authelia/\n' "${host}"
+  printf 'Service:         %s\n' "${svc}"
+  printf 'Policy:          %s (%s)\n' "${policy}" \
+    "$([[ "${policy}" == two_factor ]] && printf 'username + password + TOTP' || printf 'username + password only')"
+  printf 'Master user:     %s (TOTP enrolled: %s)\n' "${user}" "${totp}"
+}
+
+cmd_check_config() {
+  sbox_require_root "authelia check-config"
+  [[ -f "${AUTHELIA_CONF}" ]] || die "${AUTHELIA_CONF} is missing."
+  sbox_authelia_as_user authelia validate-config --config "${AUTHELIA_CONF}"
+}
+
+enroll_browser() {
+  local user=$1 host=$2 prev_policy=$3 had_totp=0
+  if sbox_authelia_has_totp "${user}"; then
+    had_totp=1
+  fi
+  if sbox_dry_run; then
+    log "Would switch Authelia temporarily to two_factor, guide browser TOTP enrollment via ${AUTHELIA_NOTIFY}, and persist two_factor."
+    return 0
+  fi
+  sbox_systemd_running || die "Browser enrollment requires running authelia.service (systemd). Use --method cli instead."
+
+  # If the user already had a TOTP device, remove it first so Authelia shows
+  # the fresh registration flow immediately after 1FA login.
+  if ((had_totp)); then
+    sbox_authelia_totp_delete "${user}"
+  fi
+
+  local committed=0
+  # Roll back to the previous policy if the user aborts or SSH drops before
+  # enrollment finishes, so they are never locked out.
+  _authelia_browser_rollback() {
+    rm -f -- "${AUTHELIA_NOTIFY}"
+    if ((committed == 0)); then
+      warn "Browser TOTP enrollment did not finish; restoring Authelia policy '${prev_policy}'."
+      sbox_authelia_render_config "${host}" "${prev_policy}"
+      sbox_systemctl restart authelia.service
+    fi
+  }
+  trap '_authelia_browser_rollback' EXIT
+
+  rm -f -- "${AUTHELIA_NOTIFY}"
+  install -m 0600 -o authelia -g authelia /dev/null "${AUTHELIA_NOTIFY}"
+  sbox_authelia_render_config "${host}" two_factor
+  sbox_systemctl restart authelia.service
+
+  printf '\nBrowser TOTP enrollment for %s:\n' "${user}"
+  printf '  1. Open https://%s/authelia/ in your browser.\n' "${host}"
+  printf '  2. Log in with username "%s" and your password.\n' "${user}"
+  printf '  3. Click "Not registered yet?" / "Register device" for One-Time Password.\n'
+  printf '  4. Wait here — the one-time verification link will appear automatically.\n'
+  printf '     (Press Ctrl-C at any time to cancel and restore %s.)\n\n' "${prev_policy}"
+
+  local link="" seen_link="" i
+  while true; do
+    if sbox_authelia_has_totp "${user}"; then
+      break
+    fi
+    if [[ -s "${AUTHELIA_NOTIFY}" ]]; then
+      link=$(grep -Eo 'https://[^[:space:]]+' "${AUTHELIA_NOTIFY}" | tail -n 1 || true)
+      if [[ -n "${link}" && "${link}" != "${seen_link}" ]]; then
+        seen_link=${link}
+        printf 'Verification link (open this in your browser to see the QR code):\n\n  %s\n\n' "${link}"
+        printf 'Waiting for you to finish scanning/adding it in the browser...\n'
+      fi
+    fi
+    for i in 1 2; do
+      sleep 1
+      if sbox_authelia_has_totp "${user}"; then
+        break 2
+      fi
+    done
+  done
+
+  committed=1
+  trap - EXIT
+  rm -f -- "${AUTHELIA_NOTIFY}"
+  sbox_conf_set SBOX_AUTHELIA_POLICY two_factor
+  sbox_guide_write
+  log "TOTP enrolled via browser for ${user}. Authelia is now in two_factor mode."
+}
+
+enroll_cli() {
+  local user=$1 host=$2 prev_policy=$3 verify=$4
+  if sbox_dry_run; then
+    log "Would generate a TOTP secret for ${user} (issuer ${host}), show QR + Base32 key, verify a 6-digit code, and switch Authelia to two_factor."
+    return 0
+  fi
+
+  sbox_authelia_migrate_db
+  local out uri secret
+  out=$(sbox_authelia_as_user authelia storage user totp generate "${user}" \
+    --config "${AUTHELIA_CONF}" --issuer "${host}" --force) ||
+    die "authelia could not generate a TOTP configuration for ${user}."
+  uri=$(printf '%s\n' "${out}" | grep -Eo 'otpauth://[^'"'"'[:space:]]+' | head -n 1 || true)
+  [[ -n "${uri}" ]] || die "could not read otpauth:// URI from authelia output."
+  secret=$(printf '%s\n' "${uri}" | sed -n 's/.*[?&]secret=\([^&]*\).*/\1/p')
+  [[ -n "${secret}" ]] || die "could not extract Base32 secret from otpauth:// URI."
+
+  # Print directly to stdout (not via `log`), so the TOTP secret is never
+  # written to /var/log/sbox-pack/install.log.
+  printf '\n=== TOTP (2FA) setup for %s (%s) ===\n\n' "${user}" "${host}"
+  if command -v qrencode >/dev/null 2>&1; then
+    printf '%s' "${uri}" | qrencode -t ansiutf8
+    printf '\n'
+  fi
+  printf 'Authenticator Key (Bitwarden TOTP secret):\n  %s\n\n' "${secret}"
+  printf 'Full otpauth URI:\n  %s\n\n' "${uri}"
+  printf 'In Bitwarden:\n'
+  printf '  - Desktop / Browser extension: Edit your %s login -> paste the Authenticator Key\n' "${host}"
+  printf '    into "Authenticator Key (TOTP)" -> Save.\n'
+  printf '  - Mobile app: tap the camera icon on "Authenticator Key (TOTP)" and scan the QR code.\n\n'
+
+  if ((verify)) && ! sbox_noninteractive; then
+    local code=""
+    while true; do
+      printf 'Enter the 6-digit code shown in Bitwarden (or "b" for browser setup, "q" to cancel): ' >/dev/tty
+      read -r code </dev/tty || code="q"
+      code=${code//[[:space:]]/}
+      case "${code}" in
+        q | Q)
+          sbox_authelia_totp_delete "${user}"
+          secret=""
+          uri=""
+          warn "TOTP setup cancelled; secret removed. Authelia stays in ${prev_policy} mode."
+          return 1
+          ;;
+        b | B)
+          sbox_authelia_totp_delete "${user}"
+          secret=""
+          uri=""
+          enroll_browser "${user}" "${host}" "${prev_policy}"
+          return $?
+          ;;
+      esac
+      if verify_totp_code "${code}" "${secret}"; then
+        printf 'Code verified.\n' >/dev/tty
+        break
+      fi
+      printf 'That code did not match. Check your device clock and try again.\n' >/dev/tty
+    done
+  fi
+  secret=""
+  uri=""
+
+  sbox_conf_set SBOX_AUTHELIA_POLICY two_factor
+  sbox_authelia_render_config "${host}" two_factor
+  sbox_systemctl restart authelia.service
+  sbox_guide_write
+  log "TOTP enabled for ${user}. Authelia is now in two_factor mode."
+}
+
+cmd_totp() {
+  local method="" verify=1
+  while (($#)); do
+    case "$1" in
+      --method)
+        [[ $# -ge 2 ]] || usage_error "--method needs cli or browser"
+        method=$2
+        shift 2
+        ;;
+      --no-verify)
+        verify=0
+        shift
+        ;;
+      --dry-run)
+        export SBOX_DRY_RUN=1
+        shift
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) usage_error "unknown option for totp: $1" ;;
+    esac
+  done
+  sbox_require_root "authelia totp"
+  [[ -f "${AUTHELIA_CONF}" ]] || die "${AUTHELIA_CONF} is missing. Install the nginx app first."
+
+  local user host prev_policy
+  user=$(master_user)
+  host=$(sbox_web_host)
+  prev_policy=$(sbox_authelia_policy)
+
+  if [[ -z "${method}" ]]; then
+    if sbox_noninteractive; then
+      method=${SBOX_AUTHELIA_TOTP:-cli}
+      [[ "${method}" == cli || "${method}" == browser ]] ||
+        usage_error "non-interactive totp needs --method cli|browser (or SBOX_AUTHELIA_TOTP=cli|browser)"
+    else
+      method=$(ask_totp_method) || {
+        log "TOTP setup cancelled."
+        return 0
+      }
+    fi
+  fi
+
+  case "${method}" in
+    cli) enroll_cli "${user}" "${host}" "${prev_policy}" "${verify}" ;;
+    browser) enroll_browser "${user}" "${host}" "${prev_policy}" ;;
+    *) usage_error "unknown --method: ${method} (expected cli or browser)" ;;
+  esac
+}
+
+cmd_totp_off() {
+  local yes=0
+  while (($#)); do
+    case "$1" in
+      --yes | -y)
+        yes=1
+        shift
+        ;;
+      --dry-run)
+        export SBOX_DRY_RUN=1
+        shift
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) usage_error "unknown option for totp-off: $1" ;;
+    esac
+  done
+  sbox_require_root "authelia totp-off"
+  [[ -f "${AUTHELIA_CONF}" ]] || die "${AUTHELIA_CONF} is missing."
+
+  local user host
+  user=$(master_user)
+  host=$(sbox_web_host)
+
+  if sbox_dry_run; then
+    log "Would delete ${user}'s stored TOTP secret and switch Authelia to one_factor (username + password only)."
+    return 0
+  fi
+
+  if ((!yes)) && ! sbox_noninteractive; then
+    ask_yesno "Disable TOTP (2FA) for ${user}?
+
+This deletes the stored TOTP secret and switches web logins back to username + password only (one_factor). You can re-enable TOTP anytime with: sudo sbox authelia totp" || {
+      log "Cancelled; TOTP stays enabled."
+      return 0
+    }
+  fi
+
+  sbox_authelia_totp_delete "${user}"
+  rm -f -- "${AUTHELIA_NOTIFY}"
+  sbox_conf_set SBOX_AUTHELIA_POLICY one_factor
+  sbox_authelia_render_config "${host}" one_factor
+  sbox_systemctl restart authelia.service
+  sbox_guide_write
+  log "TOTP disabled for ${user}. Authelia is now in one_factor mode (username + password only)."
+}
+
+main() {
+  local cmd=${1:-}
+  case "${cmd}" in
+    "" | -h | --help | help)
+      usage
+      exit 0
+      ;;
+    status)
+      shift
+      [[ "${1:-}" != -h && "${1:-}" != --help ]] || { usage; exit 0; }
+      sbox_require_root "authelia status"
+      cmd_status
+      ;;
+    totp)
+      shift
+      cmd_totp "$@"
+      ;;
+    totp-off)
+      shift
+      cmd_totp_off "$@"
+      ;;
+    check-config)
+      shift
+      cmd_check_config
+      ;;
+    *)
+      usage_error "unknown authelia command: ${cmd}. See sbox authelia --help"
+      ;;
+  esac
+}
+
+main "$@"

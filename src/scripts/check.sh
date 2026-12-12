@@ -176,24 +176,19 @@ if command -v node >/dev/null 2>&1; then
     src/dashboard/static/index.html >"${js}"
   node --check "${js}" || { rm -f "${js}"; die "src/dashboard/static/index.html: the script does not parse"; }
   rm -f "${js}"
-  node --check src/dashboard/login/login.js || die "src/dashboard/login/login.js: the script does not parse"
 else
   printf '  node is not installed; skipped\n'
 fi
 
 # nginx app locations (nginx/apps/*.conf): each states whether it is
 # authenticated, and one behind auth.conf must not use `return`, which runs
-# before auth_basic and would bypass the login (docs/apps/nginx.md). The two
-# exceptions: `return 403;` only refuses (rtorrent.conf's CSRF check), and
-# panel.conf's redirect to the login form only answers a request that sent
-# no login at all (conf.d/sbox-panel.conf).
+# before auth_request and would bypass the login (docs/apps/nginx.md). The one
+# exception: `return 403;` only refuses (rtorrent.conf's CSRF check).
 printf 'nginx location rules\n'
 for f in "${PUBLIC[@]}"; do
   [[ "${f}" == src/nginx/apps/*.conf ]] || continue
   grep -Eqi '^[[:space:]]*#.*authenticated:' "${f}" || die "${f}: say in a comment whether it is authenticated (\"# Authenticated: yes|no, because ...\")."
-  # shellcheck disable=SC2016 # $host is nginx's variable, matched literally
-  if grep -q 'snippets/auth.conf' "${f}" && grep -E '^[[:space:]]*return[[:space:]]' "${f}" | grep -Ev '^[[:space:]]*return[[:space:]]+403;[[:space:]]*$' |
-    grep -Fvxq '        return 302 https://$host/panel/login/;'; then
+  if grep -q 'snippets/auth.conf' "${f}" && grep -E '^[[:space:]]*return[[:space:]]' "${f}" | grep -Evq '^[[:space:]]*return[[:space:]]+403;[[:space:]]*$'; then
     die "${f}: 'return' in a location behind auth.conf bypasses the login. Proxy or serve files instead."
   fi
 done
@@ -286,6 +281,7 @@ scan "public files contain key material, a password hash or an API key" \
   -e '\$2[aby]\$[0-9]{2}\$[./0-9A-Za-z]{53}' \
   -e '\$[56]\$[^$[:space:]]{1,16}\$[./0-9A-Za-z]{43}' \
   -e '\$y\$[./0-9A-Za-z]+\$[./0-9A-Za-z]+\$[./0-9A-Za-z]{43}' \
+  -e '\$argon2(id|i|d)\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$[./0-9A-Za-z+]+\$[./0-9A-Za-z+]+' \
   -e '(PrivateKey|PresharedKey)[[:space:]]*=[[:space:]]*[A-Za-z0-9+/]{43}=' \
   -e "(api[_-]?key)[\"'>[:space:]]*[:=]?[\"'[:space:]]*[0-9a-f]{32}" \
   -e 'gh[pousr]_[A-Za-z0-9]{36}' \

@@ -532,7 +532,16 @@ underlines=$(grep -c '^Step ' <<<"${out}")
 # Every heading is underlined to its own length.
 awk '/^Step [0-9]+\. / { h = length($0); getline; if (length($0) != h || $0 !~ /^-+$/) bad = 1 } END { exit bad }' <<<"${out}" || fail "guide headings not underlined"
 ! grep -Eq '[0-9a-f]{32}' <<<"${out}" || fail "the guide contains something like a key"
+# With nginx installed: Authelia 2FA step reflects one_factor vs two_factor.
+touch "${SBOX_MARKERS}/nginx"
+out=$(guide)
+[[ "${out}" == *"Step 1. Web login & 2FA (Authelia): enable TOTP"* && "${out}" == *"sudo sbox authelia totp"* ]] || fail "guide with nginx (1FA): ${out}"
+SBOX_CONF="${work}/guide-sbox.conf"
+printf 'SBOX_AUTHELIA_POLICY=two_factor\n' >"${SBOX_CONF}"
+out=$(guide)
+[[ "${out}" == *"Step 1. Web login & 2FA (Authelia) (already enabled)"* && "${out}" == *"sudo sbox authelia totp-off"* ]] || fail "guide with nginx (2FA): ${out}"
+rm -f "${SBOX_CONF}"
 rm -rf "${SBOX_MARKERS}"
-ok "step-by-step guide: only installed apps, numbered, exact values, no keys"
+ok "step-by-step guide: only installed apps, numbered, exact values, no keys, Authelia 1FA/2FA state"
 
 printf 'registry tests passed\n'

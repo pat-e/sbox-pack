@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# remove/nginx.sh — stop serving the sbox-pack website.
+# remove/nginx.sh — stop serving the sbox-pack website and Authelia portal.
 #
 # sbox remove nginx runs this only when no installed app needs nginx any
-# more. It stops and disables nginx and unlinks the site. The nginx package
-# stays (sbox-pack does not remove software). Config, the password file and
-# certificates stay unless --purge, which deletes sbox-pack's nginx files,
+# more. It stops and disables nginx and authelia and unlinks the site. The
+# nginx and authelia packages stay (sbox-pack does not remove software).
+# Config, Authelia's database/secrets, the password file and certificates stay
+# unless --purge, which deletes sbox-pack's nginx and Authelia files,
 # /etc/htpasswd.d/htpasswd.<master>, /etc/nginx/ssl and the deploy hook.
 # Let's Encrypt's own copy of the certificate and its account stay in
 # /etc/letsencrypt; `sudo certbot delete --cert-name <host>` removes them.
@@ -35,20 +36,25 @@ done
 sbox_require_root "removing nginx"
 MASTER=$(master_user)
 
-sbox_systemctl disable --now nginx.service
+sbox_systemctl disable --now nginx.service authelia.service
 sbox_run rm -f /etc/nginx/sites-enabled/sbox.conf
 
 if ((purge)); then
-  log "Purging sbox-pack's nginx files, the web password file and the certificate copies."
+  log "Purging sbox-pack's nginx and Authelia files, the password file and the certificate copies."
   sbox_run rm -f /etc/nginx/sites-available/sbox.conf \
     /etc/nginx/snippets/ssl-params.conf /etc/nginx/snippets/proxy.conf \
-    /etc/nginx/snippets/auth.conf /etc/nginx/snippets/acme-challenge.conf \
-    /etc/nginx/snippets/website.conf \
+    /etc/nginx/snippets/auth.conf /etc/nginx/snippets/authelia-location.conf \
+    /etc/nginx/snippets/acme-challenge.conf /etc/nginx/snippets/website.conf \
     /etc/nginx/conf.d/sbox-websocket.conf /etc/nginx/conf.d/sbox-cloudflare.conf \
     "/etc/htpasswd.d/htpasswd.${MASTER}" \
-    /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy
-  sbox_run rm -rf -- "${SBOX_NGINX_SSL}" /var/www/acme
+    /etc/letsencrypt/renewal-hooks/deploy/sbox-deploy \
+    /etc/systemd/system/authelia.service.d/sbox.conf \
+    /etc/apt/sources.list.d/sbox-authelia.sources \
+    /etc/apt/keyrings/authelia.gpg \
+    "${SBOX_AUTHELIA_SECRETS}"
+  sbox_run rm -rf -- "${SBOX_NGINX_SSL}" /var/www/acme /etc/authelia /var/lib/authelia
+  sbox_systemctl daemon-reload
   log "Let's Encrypt's certificate and account stay in /etc/letsencrypt (sudo certbot delete --cert-name <host>)."
 else
-  log "nginx is stopped. Its config, the password file and the certificates stay; --purge removes them."
+  log "nginx and Authelia are stopped. Their configs, secrets and certificates stay; --purge removes them."
 fi

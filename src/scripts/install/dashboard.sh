@@ -16,9 +16,8 @@
 #   - sbox-container@.service: the container buttons (start, stop, restart of
 #     an installed Docker app), a root oneshot per button press; installed by
 #     sbox_dash_refresh
-#   - nginx: /panel (basic auth), its login form /panel/login/ (static files
-#     from dashboard/login/, the one part without a login) and the map in
-#     conf.d/sbox-panel.conf that sends a browser without a login to the form
+#   - nginx: /panel (protected by Authelia via snippets/auth.conf) and
+#     /panel -> /panel/ redirect
 # The health data (RAID, SMART, disks, certificates, WireGuard, fail2ban) comes
 # from sbox-health.timer of the base app.
 #

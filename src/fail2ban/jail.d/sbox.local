@@ -13,9 +13,11 @@ mode = aggressive
 port = @SSH_PORTS@
 maxretry = 3
 
-# Basic-auth failures on every protected location, the dashboard included.
-[nginx-http-auth]
+# Failed web logins (1FA password and 2FA TOTP) in Authelia's systemd journal.
+[authelia]
 enabled = @NGINX@
+backend = systemd
+journalmatch = _SYSTEMD_UNIT=authelia.service
 port = http,https
 
 # Scanners looking for well-known admin pages.

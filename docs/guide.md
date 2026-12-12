@@ -1,6 +1,6 @@
 # User Guide
 
-sbox-pack builds a fresh **Debian 13 (trixie, amd64)** server into a seedbox / media server using native host services (nginx, certbot, nftables, fail2ban, vsftpd, WireGuard) and Docker web apps managed through one Compose file.
+sbox-pack builds a fresh **Debian 13 (trixie, amd64)** server into a seedbox / media server using native host services (nginx, Authelia, certbot, nftables, fail2ban, vsftpd, WireGuard) and Docker web apps managed through one Compose file.
 
 - Fresh Debian 13 only — it never migrates, converts, or removes an existing panel or setup.
 - All configs, unit files, and scripts live in this repository.
@@ -62,11 +62,11 @@ The TUI creates a master account — or adopts an existing login user (such as t
 
 - Added to group `sudo` with password required (never `NOPASSWD`).
 - Only user allowed over SSH (`AllowUsers`) and only FTP user exempt from chroot.
-- Its password is also written to `/etc/htpasswd.d/htpasswd.<master>` for nginx basic auth.
+- Its password is written as an Argon2id hash to `/etc/authelia/users_database.yml` for bare-metal **Authelia** web authentication (with optional TOTP 2FA, e.g. Bitwarden / Authenticator app, and 30-day Remember Me), plus `/etc/htpasswd.d/htpasswd.<master>` for internal rTorrent XMLRPC.
 
-**Single sign-on:** once authenticated to nginx, Sonarr, Prowlarr, SABnzbd, Syncthing, and qBittorrent open without a second browser prompt. Apps that cannot delegate auth to nginx use the master username and password directly:
+**Single sign-on & 2FA:** once authenticated at `https://<host>/authelia/`, Sonarr, Prowlarr, SABnzbd, Syncthing, ruTorrent, FileZilla, JDownloader, the dashboard, and qBittorrent open without a second browser prompt. During install you can enroll TOTP right away (Terminal QR + Base32 key, or Browser) or later via `sudo sbox authelia totp`, and disable it anytime with `sudo sbox authelia totp-off`. Apps that cannot delegate auth to nginx use the master username and password directly:
 - **qui** and **Jellyfin** have their own login screens.
-- **SFTPGo** sits behind both nginx basic auth and its own WebClient login because it has full read/write access to the master home directory (share links remain public; see [apps/sftpgo.md](apps/sftpgo.md)).
+- **SFTPGo** sits behind both Authelia and its own WebClient login because it has full read/write access to the master home directory (share links remain public; see [apps/sftpgo.md](apps/sftpgo.md)).
 - **Sonarr / Prowlarr** authenticate to qBittorrent and rTorrent using the master login; **qui** connects to qBittorrent via API key.
 
 Only password hashes are stored. Run `sudo sbox logins` to re-apply app logins at any time.
@@ -86,7 +86,7 @@ Pass `--answers <file>` (or environment variables) for non-interactive runs. The
 
 | App | Description | Runtime |
 |---|---|---|
-| `nginx` | Reverse proxy + Let's Encrypt (`certbot`, auto-renewal) | Native |
+| `nginx` | Reverse proxy + bare-metal Authelia (1FA/2FA TOTP) + Let's Encrypt (`certbot`, auto-renewal) | Native |
 | `nftables` | Default-drop firewall (`table inet sbox`), Docker-safe, auto-revert | Native |
 | `fail2ban` | SSH, nginx, and FTP jails using nftables bans | Native |
 | `vsftpd` | FTP over TLS, chrooted FTP-only users | Native |
@@ -107,7 +107,7 @@ After every install, remove, or update, sbox-pack generates **`~/step_by_step_gu
 Default download layout and categories:
 - **SABnzbd** downloads to `~/Downloads/incomplete` and `~/Downloads/complete` (matching host paths so Sonarr can hardlink/move files), with `~/Downloads/import` as a watched `.nzb` folder. Categories `sonarr` and `prowlarr` are pre-created.
 - **Torrents** use category/label `tv-sonarr` (Sonarr) and `prowlarr` (Prowlarr).
-- **ruTorrent browser add-ons** (e.g. Torrent to Web): point to `https://<host>/rutorrent` with the master web login. nginx enforces cross-site POST protection while allowing browser extension origins.
+- **Web 2FA (Authelia):** `~/step_by_step_guide.txt` shows whether TOTP is active or pending (`sudo sbox authelia totp` / `totp-off`).
 
 See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `docker` group security trade-off, image choices, and per-app defaults.
 
@@ -131,13 +131,16 @@ See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `d
 | `sudo sbox fixperms <name>` | Fix ownership/permissions in an FTP user's home |
 | `sudo sbox wg peer add\|list\|show\|remove\|sync` | Manage WireGuard peers (`--qr` prints QR codes) |
 | `sudo sbox wg --status` | Show WireGuard interface, peers, forwarding, and NAT status |
+| `sudo sbox authelia status` | Show Authelia state, active policy (`one_factor` / `two_factor`), and TOTP enrollment |
+| `sudo sbox authelia totp` | Enroll or rotate TOTP 2FA (Terminal QR/key or Browser) and enable `two_factor` |
+| `sudo sbox authelia totp-off` | Remove stored TOTP secret and switch back to `one_factor` (password only) |
 
 Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 
 ### Rotating the master password
 
 `sudo sbox passwd <master>` prompts twice and updates:
-- Linux login (SSH, sudo, FTP) and nginx / ruTorrent htpasswd files.
+- Linux login (SSH, sudo, FTP), Authelia (`/etc/authelia/users_database.yml`, Argon2id), and rTorrent XMLRPC htpasswd.
 - App logins for SFTPGo, qui, Jellyfin (before its setup wizard completes), and qBittorrent.
 - Download client credentials in Sonarr and Prowlarr that connect to local qBittorrent or rTorrent as the master user.
 
@@ -158,7 +161,7 @@ Targeting specific Docker apps (`sudo sbox update sonarr qbittorrent`) runs only
 
 ## Dashboard
 
-Available at `https://<host>/panel/`. Unauthenticated requests redirect to `/panel/login/`, which validates your master web credentials against nginx basic auth so the browser caches them for all apps in the session (fail2ban counts failed attempts the same way).
+Available at `https://<host>/panel/`. Unauthenticated requests redirect to Authelia (`https://<host>/authelia/`), which validates your master login (and TOTP code when enabled) and issues a shared session cookie across all apps (`authelia.service` is restart-only in the dashboard, never stoppable).
 
 Pages:
 - **Overview:** CPU usage, RAM, IOWait, uptime, open alerts, service & container controls, system summary (`fastfetch` + global IPv6), disk usage, live network speed, and vnStat totals.
