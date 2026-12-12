@@ -7,7 +7,9 @@
 #   without a GUI login, qBittorrent open only for the gateway nginx uses;
 #   SFTPGo signs in through Authelia (OpenID Connect: the whole redirect
 #   flow through nginx, the container reaching nginx by host-gateway; its
-#   own password form is closed); qui and qBittorrent (for other containers)
+#   own password form is closed; its WebClient hides 2FA, Change password and
+#   the key/API key controls, migration 0036 applies that to an old record
+#   with TOTP on and keeps the shares); qui and qBittorrent (for other containers)
 #   take the master login and refuse a wrong one. `sbox logins` re-applies and
 #   refuses a wrong master password; migration 0005 converts an old setup.
 #   Sonarr gets ~/tv as its root folder (install, migration 0012). Jellyfin (a 1 GB image) is left out; its wizard helper
@@ -95,6 +97,30 @@ sg_oidc() {
     -d "{\"username\":\"seed\",\"password\":\"$1\"}" "https://${sg_ahost}/authelia/api/firstfactor")" = 200 ] || return 1
   [ "$(sg_curl -b /tmp/sgcj -c /tmp/sgcj -L -o /dev/null -w '%{url_effective}' "https://${sg_ahost}/sftpgo/web/client/oidclogin")" = "https://${sg_ahost}/sftpgo/web/client/files" ]
 }
+# SFTPGo's WebClient as the signed-in user sees it (the cookie jar sg_oidc
+# leaves). hidden: 2FA and Change password are gone from the menu, Shares
+# stays, the 2FA page is refused, and Profile has no SSH key / TLS certificate
+# sections and a disabled API key checkbox (filters.web_client, migration
+# 0036); shown: the same links are there (a record from before 0036).
+sg_ui() {
+  local mode=$1 base="https://${sg_ahost}/sftpgo/web/client" files profile mfa
+  files=$(sg_curl -b /tmp/sgcj "${base}/files")
+  profile=$(sg_curl -b /tmp/sgcj "${base}/profile")
+  mfa=$(sg_curl -b /tmp/sgcj -o /dev/null -w '%{http_code}' "${base}/mfa")
+  grep -q 'title.shares' <<<"${files}" || { echo "no Shares link"; return 1; }
+  if [ "${mode}" = hidden ]; then
+    ! grep -q 'title.two_factor_auth_short' <<<"${files}" || { echo "2FA link shown"; return 1; }
+    ! grep -q 'title.change_password' <<<"${files}" || { echo "Change password shown"; return 1; }
+    [ "${mfa}" = 403 ] || { echo "GET /web/client/mfa: ${mfa}"; return 1; }
+    ! grep -q 'id="public_keys"' <<<"${profile}" || { echo "SSH public keys shown on Profile"; return 1; }
+    ! grep -q 'id="tls_certs"' <<<"${profile}" || { echo "TLS certificates shown on Profile"; return 1; }
+    grep 'id="idAllowAPIKeyAuth"' <<<"${profile}" | grep -q 'disabled="disabled"' || { echo "API key checkbox is not disabled"; return 1; }
+  else
+    grep -q 'title.two_factor_auth_short' <<<"${files}" && grep -q 'title.change_password' <<<"${files}" || { echo "2FA / Change password missing"; return 1; }
+    [ "${mfa}" = 200 ] || { echo "GET /web/client/mfa: ${mfa}"; return 1; }
+    grep -q 'id="public_keys"' <<<"${profile}" && grep -q 'id="tls_certs"' <<<"${profile}" || { echo "key sections missing on Profile"; return 1; }
+  fi
+}
 check_access() {
   local got
   # qBittorrent: no login from the gateway (nginx); other containers log in.
@@ -150,6 +176,7 @@ sleep 1
 sgurl=https://${sg_ahost}/sftpgo
 [ "$(sg_curl -o /dev/null -w '%{http_code}' "${sgurl}/web/client/login")" = 302 ] || fail "sftpgo: login page without the web login"
 sg_oidc "${pw}" && [ "$(sg_curl -b /tmp/sgcj -o /dev/null -w '%{http_code}' "${sgurl}/web/client/login")" = 200 ] || fail "sftpgo: login page with the web login"
+sg_ui hidden >/tmp/sgui.out || fail "sftpgo: WebClient restrictions: $(cat /tmp/sgui.out)"
 install -d -o seed -g seed /home/seed/sgshare
 head -c 300000 /dev/urandom >/home/seed/sgshare/clip.mkv; chown seed:seed /home/seed/sgshare/clip.mkv
 docker stop sftpgo >/dev/null
@@ -168,6 +195,25 @@ for m in DELETE PUT PATCH; do
   [ "$(sg_curl -o /dev/null -w '%{http_code}' -X "$m" --data x "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")" = 403 ] || fail "sftpgo: ${m} on a share"
 done
 [ "$(sg_curl -o /dev/null -w '%{http_code}' "${sgurl}/web/client/pubshares/nope1234/browse")" = 404 ] || fail "sftpgo: unknown share"
+# Migration 0036 on a record from before it: no web_client flags and SFTPGo's
+# own TOTP on (SFTPGo refuses mfa-disabled for such a user, so the loaddata
+# switches TOTP off in the same run). The share made above must survive.
+docker stop sftpgo >/dev/null
+printf '%s' '{"users":[{"username":"seed","password":"old-record-password-1","status":1,"home_dir":"/srv/home","permissions":{"/":["*"]},"filters":{"totp_config":{"enabled":true,"config_name":"Default","secret":{"status":"Plain","payload":"JBSWY3DPEHPK3PXP"},"protocols":["HTTP"]}}}]}' >/home/seed/docker/sftpgo/.old.json
+chown seed:seed /home/seed/docker/sftpgo/.old.json
+runuser -u seed -- docker compose -f /home/seed/docker/docker-compose.yml --env-file /home/seed/docker/.env run --rm --no-deps -T sftpgo \
+  sftpgo initprovider --loaddata-from /var/lib/sftpgo/.old.json --loaddata-mode 0 --loaddata-clean >/dev/null || fail "sftpgo: could not make the pre-0036 record"
+docker start sftpgo >/dev/null && wait_apps
+sg_oidc "${pw}" && sg_ui shown >/tmp/sgui.out || fail "sftpgo: pre-0036 record does not show the WebClient controls: $(cat /tmp/sgui.out)"
+for run in 1 2; do
+  bash /opt/sbox-pack/scripts/migrations/0036-sftpgo-webclient.sh >/tmp/mig36.out 2>&1 || { tail -n 20 /tmp/mig36.out; fail "migration 0036 (run ${run})"; }
+  wait_apps
+  sg_oidc "${pw}" && sg_ui hidden >/tmp/sgui.out || fail "sftpgo: after migration 0036 (run ${run}): $(cat /tmp/sgui.out)"
+  [ "$(sg_curl -o /dev/null -w '%{http_code}' "${sgurl}/web/client/pubshares/testclip1/browse")" = 200 ] || fail "sftpgo: share lost by migration 0036 (run ${run})"
+  [ ! -e /home/seed/docker/sftpgo/.load.json ] || fail "sftpgo: leftover .load.json after migration 0036"
+done
+! sg_login "old-record-password-1" || fail "sftpgo: the pre-0036 password still opens the password form"
+ok "migration 0036: WebClient controls hidden (TOTP record included), share kept, idempotent"
 rm -rf /home/seed/sgshare /tmp/sghead /tmp/sgpart /tmp/sgfull
 grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /home/seed/install_log.txt || fail "no single sign-on note"
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"

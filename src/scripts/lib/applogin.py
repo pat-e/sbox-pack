@@ -342,7 +342,12 @@ def sftpgo_loaddata(user: str, password: str | None = None) -> str:
     nobody ever sees, so the password form cannot open it (a record from
     before OpenID Connect gets its old password replaced). An admin record
     must exist as well, or SFTPGo redirects every page to its first-admin
-    setup; WebAdmin and the REST API are off, and its password is random too."""
+    setup; WebAdmin and the REST API are off, and its password is random too.
+    filters.web_client hides what Authelia replaces (SFTPGo's own 2FA,
+    password change/reset, SSH key, TLS certificate and API key auth: SFTP,
+    FTP, WebDAV and the REST API are off). SFTPGo refuses mfa-disabled while
+    the user has its own TOTP on, so totp_config.enabled is set false first
+    (the same loaddata run updates both)."""
     payload = {
         "admins": [{
             "username": user,
@@ -356,6 +361,17 @@ def sftpgo_loaddata(user: str, password: str | None = None) -> str:
             "status": 1,
             "home_dir": "/srv/home",
             "permissions": {"/": ["*"]},
+            "filters": {
+                "totp_config": {"enabled": False},
+                "web_client": [
+                    "mfa-disabled",
+                    "password-change-disabled",
+                    "password-reset-disabled",
+                    "publickey-change-disabled",
+                    "tls-cert-change-disabled",
+                    "api-key-auth-change-disabled",
+                ],
+            },
         }],
     }
     return json.dumps(payload) + "\n"
