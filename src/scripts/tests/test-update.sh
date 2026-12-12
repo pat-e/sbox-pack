@@ -385,26 +385,31 @@ grep -q "${B} is the newest release" /tmp/up2.out || fail "second update did not
 [ "$(wc -l </var/lib/sbox-pack/update-test-migration.log)" -eq 1 ] || fail "the migration ran twice"
 [ "$(sha256sum <"$rb")" = "$rb_before" ] || fail "same-version update overwrote rollback_steps.txt"
 ok "second update: up to date, migration not repeated, rollback_steps.txt preserved"
-# A failed migration runs again on the next update, also on a same-version
-# run whose SHA256SUMS lists it (v0.1.3's 0014 was skipped that way): the
-# <name>.failed marker. Tested on the runner directly, with a migration that
-# fails while /tmp/mig-fail exists.
+# A failed migration runs again on the next update, AND every migration queued
+# after it runs too, also on a same-version run whose SHA256SUMS lists them all
+# (v0.1.3's 0014 and v0.1.47's 0031..0034 were skipped before .pending existed).
+# Tested on the runner directly, with 0098 failing while /tmp/mig-fail exists
+# and 0099 queued right behind it.
 mig=/opt/sbox-pack/scripts/migrations/0098-retry-test.sh
+mig2=/opt/sbox-pack/scripts/migrations/0099-after-retry.sh
 printf '%s\n' '#!/usr/bin/env bash' '[ ! -e /tmp/mig-fail ] || exit 1' 'echo ran >>/tmp/mig-ran' >"${mig}"
+printf '%s\n' '#!/usr/bin/env bash' 'echo after >>/tmp/mig-after' >"${mig2}"
 migrun() { bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_run_migrations /tmp/prev-sums' >/tmp/mig.out 2>&1; }
 cp /opt/sbox-pack/SHA256SUMS /tmp/prev-sums
 touch /tmp/mig-fail
 if migrun; then fail "a failing migration passed"; fi
-printf '%s  %s\n' 0000 scripts/migrations/0098-retry-test.sh >>/tmp/prev-sums
-[ -f /var/lib/sbox-pack/migrations/0098-retry-test.sh.failed ] && [ ! -e /var/lib/sbox-pack/migrations/0098-retry-test.sh ] || fail "no .failed marker after a failed migration"
+printf '%s  %s\n' 0000 scripts/migrations/0098-retry-test.sh 0000 scripts/migrations/0099-after-retry.sh >>/tmp/prev-sums
+[ -f /var/lib/sbox-pack/migrations/0098-retry-test.sh.failed ] && [ ! -e /var/lib/sbox-pack/migrations/0098-retry-test.sh ] && [ ! -e /var/lib/sbox-pack/migrations/0098-retry-test.sh.pending ] || fail "bad markers after a failed migration"
+[ -f /var/lib/sbox-pack/migrations/0099-after-retry.sh.pending ] && [ ! -e /var/lib/sbox-pack/migrations/0099-after-retry.sh ] || fail "no .pending marker on migration queued after failed one"
 grep -q 'it runs again then' /tmp/mig.out || { cat /tmp/mig.out; fail "no retry message"; }
 rm /tmp/mig-fail
 migrun || { cat /tmp/mig.out; fail "the failed migration was not retried"; }
 [ "$(cat /tmp/mig-ran)" = ran ] && [ -f /var/lib/sbox-pack/migrations/0098-retry-test.sh ] && [ ! -e /var/lib/sbox-pack/migrations/0098-retry-test.sh.failed ] || fail "markers after the retry"
+[ "$(cat /tmp/mig-after)" = after ] && [ -f /var/lib/sbox-pack/migrations/0099-after-retry.sh ] && [ ! -e /var/lib/sbox-pack/migrations/0099-after-retry.sh.pending ] || fail "queued migration after failed one did not run on retry"
 migrun || fail "third run"
-[ "$(wc -l </tmp/mig-ran)" -eq 1 ] || fail "the retried migration ran twice"
-rm -f "${mig}" /var/lib/sbox-pack/migrations/0098-retry-test.sh /tmp/mig-ran /tmp/prev-sums
-ok "a failed migration leaves a .failed marker and runs again on the next update, once"
+[ "$(wc -l </tmp/mig-ran)" -eq 1 ] && [ "$(wc -l </tmp/mig-after)" -eq 1 ] || fail "a retried migration ran twice"
+rm -f "${mig}" "${mig2}" /var/lib/sbox-pack/migrations/0098-retry-test.sh /var/lib/sbox-pack/migrations/0099-after-retry.sh /tmp/mig-ran /tmp/mig-after /tmp/prev-sums
+ok "a failed migration leaves .failed, queued ones keep .pending, and all run on the next update, once"
 
 sbox rollback >/tmp/rb.out 2>&1 || { cat /tmp/rb.out; fail "sbox rollback"; }
 [ "$(cat /opt/sbox-pack/VERSION)" = "${A}" ] && [ "$(cat /opt/sbox-pack.prev/VERSION)" = "${B}" ] || fail "rollback did not swap"

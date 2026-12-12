@@ -3079,32 +3079,49 @@ sbox_commit_tree() {
 
 # Run each migration of this tree that the previous release did not have
 # (its SHA256SUMS does not list it), once. Markers keep a rerun after an
-# interruption from running one twice. A failed one leaves <name>.failed:
-# the next `sbox update` is a same-version run whose "previous" SHA256SUMS
-# already lists it, and the marker makes that run try it again.
+# interruption from running one twice. Every migration queued for a run gets a
+# <name>.pending marker before any migration runs (and a failed one becomes
+# <name>.failed): the next `sbox update` is a same-version run whose "previous"
+# SHA256SUMS already lists them all, and the markers make that run retry the
+# failed migration and finish every migration that was queued after it.
 sbox_run_migrations() {
   local prev_sums=$1 f name dir="${SBOX_STATE}/migrations"
   shopt -s nullglob
   local -a all=("$(sbox_root)"/scripts/migrations/[0-9][0-9][0-9][0-9]-*.sh)
   shopt -u nullglob
+  local -a todo=()
   for f in "${all[@]+"${all[@]}"}"; do
     name=$(basename "${f}")
     [[ -f "${dir}/${name}" ]] && continue
-    if [[ ! -f "${dir}/${name}.failed" && -f "${prev_sums}" ]] &&
+    if [[ ! -f "${dir}/${name}.failed" && ! -f "${dir}/${name}.pending" && -f "${prev_sums}" ]] &&
       awk -v p="scripts/migrations/${name}" '$2 == p { found = 1 } END { exit !found }' "${prev_sums}"; then
       continue
     fi
+    todo+=("${f}")
+  done
+  ((${#todo[@]})) || return 0
+  if ! sbox_dry_run; then
+    install -d -m 0755 "${dir}"
+    for f in "${todo[@]}"; do
+      name=$(basename "${f}")
+      if [[ ! -f "${dir}/${name}.failed" && ! -f "${dir}/${name}.pending" ]]; then
+        printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}.pending"
+      fi
+    done
+  fi
+  for f in "${todo[@]}"; do
+    name=$(basename "${f}")
     log "Migration ${name}."
     if sbox_dry_run; then
       continue
     fi
-    install -d -m 0755 "${dir}"
     if ! bash "${f}"; then
       printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}.failed"
+      rm -f -- "${dir}/${name}.pending"
       die "migration ${name} failed. Fix the cause and run sudo sbox update again; it runs again then, finished migrations do not."
     fi
     printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}"
-    rm -f -- "${dir}/${name}.failed"
+    rm -f -- "${dir}/${name}.failed" "${dir}/${name}.pending"
     if [[ -n "${SBOX_ROLLBACK_MIGRATIONS:-}" ]]; then
       printf '%s\n' "${name}" >>"${SBOX_ROLLBACK_MIGRATIONS}"
     fi
@@ -3378,9 +3395,15 @@ sbox_update_done() {
 
 # Everything after the self-update: run by the new tree.
 sbox_update_rest() {
-  local prev_sums=$1 app hook docker_rc=0 root from_tag="" to_tag="" rb_dir=""
+  local prev_sums=$1 app hook docker_rc=0 root from_tag="" to_tag="" rb_dir="" has_pending_mig=0
   root=$(sbox_root)
-  if [[ "${prev_sums}" == "${root}.prev/SHA256SUMS" && -f "${root}.prev/VERSION" ]] && ! sbox_dry_run; then
+  shopt -s nullglob
+  local -a pending_migs=("${SBOX_STATE}/migrations/"*.failed "${SBOX_STATE}/migrations/"*.pending)
+  shopt -u nullglob
+  if ((${#pending_migs[@]})); then
+    has_pending_mig=1
+  fi
+  if { [[ "${prev_sums}" == "${root}.prev/SHA256SUMS" ]] || ((has_pending_mig)); } && [[ -f "${root}.prev/VERSION" ]] && ! sbox_dry_run; then
     from_tag=$(<"${root}.prev/VERSION")
     to_tag=$(sbox_installed_tag)
     rb_dir=$(mktemp -d /run/sbox-pack-rb.XXXXXX)
@@ -5079,6 +5102,9 @@ sbox_fail2ban_refresh() {
   fi
   local before=""
   [[ -f "${SBOX_F2B_JAIL}" ]] && before=$(<"${SBOX_F2B_JAIL}")
+  if [[ "${nginx}" == true && ! -f /etc/fail2ban/filter.d/authelia.conf && -f "${SBOX_ROOT}/fail2ban/filter.d/authelia.conf" ]]; then
+    sbox_install_file "${SBOX_ROOT}/fail2ban/filter.d/authelia.conf" /etc/fail2ban/filter.d/authelia.conf 0644
+  fi
   sbox_render_template "${SBOX_ROOT}/fail2ban/jail.d/sbox.local" "${SBOX_F2B_JAIL}" 0644 \
     "SSH_PORTS=$(sbox_ssh_ports_csv)" "NGINX=${nginx}" "VSFTPD=${vsftpd}"
   if sbox_dry_run; then
