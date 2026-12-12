@@ -374,13 +374,17 @@ grep -q "^Checked [0-9]* files of ${B} against its SHA256SUMS" /tmp/up.out || fa
 [ ! -e /opt/sbox-pack/scripts/install/sonarr.sh ] || fail "the update fetched an app that is not installed"
 [ "$(stat -c '%a %U' /opt/sbox-pack /opt/sbox-pack/scripts/sbox | paste -sd,)" = "755 root,755 root" ] || fail "tree modes"
 grep -q "sbox update ${A} -> ${B} (${B})" /home/seed/install_log.txt && grep -q "updated from ${A} to ${B}" /home/seed/install_log.txt || fail "no update notes"
+rb=/home/seed/rollback_steps.txt
+[ "$(stat -c '%a %U' "$rb")" = "600 seed" ] && grep -q "rollback steps (${B} -> ${A})" "$rb" && grep -q 'sudo sbox rollback' "$rb" && grep -q '0001-update-test.sh' "$rb" || { cat "$rb" 2>&1; fail "rollback_steps.txt missing or wrong after ${A} -> ${B}"; }
 grep -q 'apt-get full-upgrade' /tmp/up.out || fail "packages were not upgraded"
-ok "sbox update: ${B} checked and installed, ${A} kept as .prev, migrations ran, notes written, packages upgraded"
+ok "sbox update: ${B} checked and installed, ${A} kept as .prev, migrations ran, rollback_steps.txt written, notes written, packages upgraded"
 
+rb_before=$(sha256sum <"$rb")
 sbox update >/tmp/up2.out 2>&1 || { tail -n 20 /tmp/up2.out; fail "second sbox update"; }
 grep -q "${B} is the newest release" /tmp/up2.out || fail "second update did not see itself as newest"
 [ "$(wc -l </var/lib/sbox-pack/update-test-migration.log)" -eq 1 ] || fail "the migration ran twice"
-ok "second update: up to date, migration not repeated"
+[ "$(sha256sum <"$rb")" = "$rb_before" ] || fail "same-version update overwrote rollback_steps.txt"
+ok "second update: up to date, migration not repeated, rollback_steps.txt preserved"
 # A failed migration runs again on the next update, also on a same-version
 # run whose SHA256SUMS lists it (v0.1.3's 0014 was skipped that way): the
 # <name>.failed marker. Tested on the runner directly, with a migration that

@@ -544,4 +544,21 @@ rm -f "${SBOX_CONF}"
 rm -rf "${SBOX_MARKERS}"
 ok "step-by-step guide: only installed apps, numbered, exact values, no keys, Authelia 1FA/2FA state"
 
+# ~/rollback_steps.txt: rendered for a single-step version rollback, with and
+# without migration-specific undo steps.
+rb_migs="${work}/rb-migs"
+rb_extra="${work}/rb-extra"
+: >"${rb_migs}"
+: >"${rb_extra}"
+out=$(sbox_rollback_render v0.1.45 v0.1.46 alice sbox.example.com "${rb_migs}" "${rb_extra}")
+[[ "${out}" == *"sbox-pack: rollback steps (v0.1.46 -> v0.1.45)"* && "${out}" == *"sudo sbox rollback"* && "${out}" == *"No config migrations ran"* ]] || fail "rollback guide without migrations: ${out}"
+printf '0034-authelia.sh\n' >"${rb_migs}"
+SBOX_ROLLBACK_EXTRA="${rb_extra}" sbox_rollback_add "Undo 0034-authelia.sh" <<'EOF'
+  sudo systemctl disable --now authelia.service
+EOF
+out=$(sbox_rollback_render v0.1.45 v0.1.46 alice sbox.example.com "${rb_migs}" "${rb_extra}")
+[[ "${out}" == *"- 0034-authelia.sh"* && "${out}" == *"Undo 0034-authelia.sh"* && "${out}" == *"sudo systemctl disable --now authelia.service"* ]] || fail "rollback guide with migration steps: ${out}"
+rm -f "${rb_migs}" "${rb_extra}"
+ok "rollback guide: renders version pair, migrations, and migration undo steps"
+
 printf 'registry tests passed\n'

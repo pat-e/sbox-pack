@@ -155,7 +155,7 @@ At the end, it prints anything you still need to update manually (external FTP/m
 3. **System packages:** `apt-get full-upgrade` (keeps modified config files).
 4. **App hooks:** runs per-app update hooks (`rclone`, `syncthing`).
 5. **Docker images:** checks remote digests via `docker buildx imagetools inspect` and pulls only images that actually changed (with retries on registry rate limits). Each updated app is stopped, its config backed up to `~/backup/docker/<app>-before-update.7z` (skip with `--no-backup`), and recreated on the new image. Unchanged containers stay running, and dangling images are pruned.
-6. **Refresh:** reloads firewall, fail2ban, dashboard config, and `~/step_by_step_guide.txt`.
+6. **Refresh:** reloads firewall, fail2ban, dashboard config, `~/step_by_step_guide.txt`, and writes **`~/rollback_steps.txt`** with the exact steps to return to the previous release (including any manual commands to undo migrations that ran during that upgrade; same-version package/container updates leave `~/rollback_steps.txt` untouched).
 
 Targeting specific Docker apps (`sudo sbox update sonarr qbittorrent`) runs only step 5 (plus any app hook) for those apps; stopped containers stay stopped unless their image changed.
 

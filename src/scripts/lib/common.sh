@@ -3105,6 +3105,9 @@ sbox_run_migrations() {
     fi
     printf 'tag=%s\ndate=%s\n' "$(sbox_installed_tag)" "$(date -Is)" >"${dir}/${name}"
     rm -f -- "${dir}/${name}.failed"
+    if [[ -n "${SBOX_ROLLBACK_MIGRATIONS:-}" ]]; then
+      printf '%s\n' "${name}" >>"${SBOX_ROLLBACK_MIGRATIONS}"
+    fi
   done
 }
 
@@ -3375,7 +3378,18 @@ sbox_update_done() {
 
 # Everything after the self-update: run by the new tree.
 sbox_update_rest() {
-  local prev_sums=$1 app hook docker_rc=0
+  local prev_sums=$1 app hook docker_rc=0 root from_tag="" to_tag="" rb_dir=""
+  root=$(sbox_root)
+  if [[ "${prev_sums}" == "${root}.prev/SHA256SUMS" && -f "${root}.prev/VERSION" ]] && ! sbox_dry_run; then
+    from_tag=$(<"${root}.prev/VERSION")
+    to_tag=$(sbox_installed_tag)
+    rb_dir=$(mktemp -d /run/sbox-pack-rb.XXXXXX)
+    chmod 0700 "${rb_dir}"
+    export SBOX_ROLLBACK_MIGRATIONS="${rb_dir}/migrations"
+    export SBOX_ROLLBACK_EXTRA="${rb_dir}/extra"
+    : >"${SBOX_ROLLBACK_MIGRATIONS}"
+    : >"${SBOX_ROLLBACK_EXTRA}"
+  fi
   sbox_run_migrations "${prev_sums}"
   # apt-get update only warns when a package list cannot be refreshed and
   # then uses the old one, so the upgrade would find nothing new while
@@ -3403,6 +3417,11 @@ sbox_update_rest() {
     bash "$(sbox_root)/scripts/update-docker.sh" || docker_rc=$?
   fi
   sbox_finish
+  if [[ -n "${rb_dir}" ]]; then
+    sbox_rollback_write "${from_tag}" "${to_tag}" "${SBOX_ROLLBACK_MIGRATIONS}" "${SBOX_ROLLBACK_EXTRA}"
+    rm -rf -- "${rb_dir}"
+    unset SBOX_ROLLBACK_MIGRATIONS SBOX_ROLLBACK_EXTRA
+  fi
   sbox_release_cache_prune
   # The dashboard runs from the tree, so a new release needs a restart.
   if sbox_marker_installed dashboard && sbox_systemd_running && ! sbox_dry_run; then
@@ -3916,6 +3935,105 @@ sbox_guide_write() {
     fi
   else
     warn "could not write ~/${SBOX_GUIDE_NAME}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# ~/rollback_steps.txt: rewritten on every sbox-pack version upgrade to hold
+# the exact commands needed to return to the single previous version
+# (/opt/sbox-pack.prev), including any manual steps to undo migrations that
+# ran during that update.
+# ---------------------------------------------------------------------------
+
+SBOX_ROLLBACK_NAME="rollback_steps.txt"
+
+# Called by a migration script during `sbox update` to record server-tailored
+# rollback instructions (reads body from stdin, $1 is a short section title).
+sbox_rollback_add() {
+  local title=$1
+  [[ -n "${SBOX_ROLLBACK_EXTRA:-}" ]] || return 0
+  {
+    printf '\n%s\n%s\n' "${title}" "${title//?/-}"
+    cat
+  } >>"${SBOX_ROLLBACK_EXTRA}"
+}
+
+# Render ~/rollback_steps.txt to stdout.
+# $1 from_tag, $2 to_tag, $3 master user, $4 web host,
+# $5 optional file listing migrations that ran, $6 optional file of extra steps.
+sbox_rollback_render() {
+  local from_tag=$1 to_tag=$2 user=$3 host=$4 mig_file=${5:-} extra_file=${6:-}
+  local h m
+  h="sbox-pack: rollback steps (${to_tag} -> ${from_tag})"
+  printf '%s\n%s\n' "${h}" "${h//?/=}"
+  cat <<EOF
+Host:    ${host}
+Updated: $(date '+%Y-%m-%d %H:%M %Z')
+Current: ${to_tag}
+Target:  ${from_tag} (kept in /opt/sbox-pack.prev)
+
+This file is rewritten after every sbox-pack version upgrade and covers
+rolling back ONLY the most recent update (${to_tag} -> ${from_tag}).
+Same-version package/container updates leave this file untouched.
+
+Step 1. Switch /opt/sbox-pack back to ${from_tag}
+--------------------------------------------------
+  sudo sbox rollback
+
+This swaps /opt/sbox-pack with /opt/sbox-pack.prev (${from_tag}) and updates
+the /usr/local/sbin/sbox symlinks.
+EOF
+  if [[ -n "${mig_file}" && -s "${mig_file}" ]]; then
+    printf '\nStep 2. Migrations that ran during this update\n'
+    printf '%s\n' '----------------------------------------------'
+    printf 'The following migration(s) ran when updating to %s:\n' "${to_tag}"
+    while IFS= read -r m; do
+      [[ -n "${m}" ]] && printf '  - %s\n' "${m}"
+    done <"${mig_file}"
+    if [[ -n "${extra_file}" && -s "${extra_file}" ]]; then
+      printf '\nsudo sbox rollback does not automatically undo config migrations.\n'
+      printf 'Run the steps below AFTER Step 1 to restore %s behavior:\n' "${from_tag}"
+      cat "${extra_file}"
+    else
+      printf '\nNo manual migration undo steps are required for this update.\n'
+      printf 'If you want these migrations to run again on a future re-upgrade, remove\n'
+      printf 'their markers under /var/lib/sbox-pack/migrations/.\n'
+    fi
+  else
+    printf '\nStep 2. Migrations\n'
+    printf '%s\n' '------------------'
+    printf 'No config migrations ran during this update; Step 1 is sufficient for\n'
+    printf 'sbox-pack itself.\n'
+  fi
+  cat <<EOF
+
+Step 3. Packages & Docker containers (optional)
+-----------------------------------------------
+sudo sbox rollback does not downgrade Debian packages or Docker images.
+- If a Docker app misbehaves after an image update, its pre-update config
+  backup is in ~/backup/docker/<app>-before-update.7z (owned by ${user}),
+  and you can pin an older image tag in ~/docker/docker-compose.override.yml.
+EOF
+}
+
+# Write ~/rollback_steps.txt as the master user (0600, atomic), matching
+# sbox_guide_write so a symlink in the home directory cannot redirect root.
+sbox_rollback_write() {
+  local from_tag=$1 to_tag=$2 mig_file=${3:-} extra_file=${4:-} user home f
+  if [[ "$(id -u)" -ne 0 ]] || sbox_dry_run; then
+    return 0
+  fi
+  user=$(sbox_conf_get SBOX_MASTER 2>/dev/null) || return 0
+  sbox_username_valid "${user}" || return 0
+  home=$(getent passwd "${user}" | cut -d: -f6)
+  [[ -n "${home}" && -d "${home}" ]] || return 0
+  f="${home}/${SBOX_ROLLBACK_NAME}"
+  # shellcheck disable=SC2016
+  if sbox_rollback_render "${from_tag}" "${to_tag}" "${user}" "$(sbox_web_host)" "${mig_file}" "${extra_file}" |
+    runuser -u "${user}" -- sh -c 'umask 077; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "${f}" 2>/dev/null; then
+    sbox_note "Rollback steps to return to ${from_tag}: ~/${SBOX_ROLLBACK_NAME}"
+  else
+    warn "could not write ~/${SBOX_ROLLBACK_NAME}"
   fi
 }
 

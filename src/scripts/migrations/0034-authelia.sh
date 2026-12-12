@@ -82,3 +82,39 @@ fi
 
 sbox_nginx_reload
 sbox_note "Authelia is now active as the web login manager (https://${HOST}/authelia/, currently 1FA password-only). Enable TOTP 2FA (e.g. Bitwarden) anytime with: sudo sbox authelia totp"
+
+# Record server-tailored rollback steps in ~/rollback_steps.txt so reverting
+# back to HTTP Basic Auth on the previous version is copy-pasteable.
+{
+  printf 'Restore nginx HTTP Basic Auth (from the previous release):\n\n'
+  printf '  sudo systemctl disable --now authelia.service\n'
+  rm_files="/etc/nginx/snippets/authelia-location.conf"
+  if sbox_marker_installed fail2ban; then
+    rm_files+=" /etc/fail2ban/filter.d/authelia.conf"
+  fi
+  printf '  sudo rm -f %s\n' "${rm_files}"
+  printf '  sudo rm -f /var/lib/sbox-pack/migrations/0034-authelia.sh\n'
+  printf '  sudo sbox install nginx --reinstall\n'
+  if sbox_marker_installed dashboard; then
+    printf '  sudo sbox install dashboard --reinstall\n'
+  fi
+  if sbox_marker_installed rtorrent; then
+    printf '  sudo sbox install rtorrent --reinstall\n'
+  fi
+  if sbox_marker_installed fail2ban; then
+    printf '  sudo sbox install fail2ban --reinstall\n'
+  fi
+  if sbox_marker_installed rtorrent; then
+    printf '\nThen, as %s (without sudo), restart rtorrent so it re-enables rutorrent.htpasswd:\n\n' "${MASTER}"
+    printf '  cd ~/docker && docker compose restart rtorrent\n'
+  fi
+  cat <<EOF
+
+Notes:
+- /etc/htpasswd.d/htpasswd.${MASTER} was preserved untouched, so your Basic Auth
+  login works again immediately after reinstalling nginx.
+- /etc/authelia, /var/lib/authelia, and /etc/sbox-pack/authelia-secrets.conf
+  remain on disk (inactive) in case you re-upgrade later; delete them if you
+  no longer want them.
+EOF
+} | sbox_rollback_add "Undo 0034-authelia.sh (return to nginx HTTP Basic Auth)"
