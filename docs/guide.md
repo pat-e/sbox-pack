@@ -107,6 +107,7 @@ After every install, remove, or update, sbox-pack generates **`~/step_by_step_gu
 Default download layout and categories:
 - **SABnzbd** downloads to `~/Downloads/incomplete` and `~/Downloads/complete` (matching host paths so Sonarr can hardlink/move files), with `~/Downloads/import` as a watched `.nzb` folder. Categories `sonarr` and `prowlarr` are pre-created.
 - **Torrents** use category/label `tv-sonarr` (Sonarr) and `prowlarr` (Prowlarr).
+- **ruTorrent browser add-ons** (e.g. `DASPRiD/Torrent-to-Web`): an add-only door at `https://<host>/rtorrent-add` is enabled by default with a dedicated random app token saved in `~/rtorrent-door.txt` (mode `0600`, never your master password). Only `php/addtorrent.php` is reachable there; manage with `sudo sbox rtorrent add-door status|rotate|off|on`.
 - **Web 2FA (Authelia):** `~/step_by_step_guide.txt` shows whether TOTP is active or pending (`sudo sbox authelia totp` / `totp-off`).
 
 See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `docker` group security trade-off, image choices, and per-app defaults.
@@ -134,6 +135,7 @@ See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `d
 | `sudo sbox authelia status` | Show Authelia state, active policy (`one_factor` / `two_factor`), and TOTP enrollment |
 | `sudo sbox authelia totp` | Enroll or rotate TOTP 2FA (Terminal QR/key or Browser) and enable `two_factor` |
 | `sudo sbox authelia totp-off` | Remove stored TOTP secret and switch back to `one_factor` (password only) |
+| `sudo sbox rtorrent add-door on\|off\|rotate\|status` | Manage the ruTorrent add-only door (`/rtorrent-add`, token in `~/rtorrent-door.txt`) |
 
 Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 

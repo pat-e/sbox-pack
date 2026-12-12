@@ -26,6 +26,7 @@ Only the locations below skip `snippets/auth.conf`:
 |---|---|
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt HTTP-01 validation |
 | `= /authelia`, `^~ /authelia/` | Authelia login portal, TOTP verification, and `/authelia/logout` endpoint |
+| `= /rtorrent-add/php/addtorrent.php` | Add-only second door for browser add-ons (e.g. Torrent to Web), guarded by its own random HTTP Basic Auth token in `/etc/htpasswd.d/rtorrent-add` (`~/rtorrent-door.txt`, never the master password), CSRF check, `limit_req`, `GET`/`POST` only, `2 MB` body cap, and fail2ban `nginx-http-auth`. Managed via `sudo sbox rtorrent add-door on\|off\|rotate\|status` |
 | `^~ /sftpgo/static/`, `^~ /sftpgo/web/client/pubshares/` (`GET`/`HEAD`, plus `POST` ≤ 64 KB for share unlock/zip) | Public read-only share links (valid share ID required; `/dirs` and `/login` rate-limited, file downloads/streams unbuffered and unlimited). WebClient (`/sftpgo/`) remains behind Authelia + SFTPGo's login ([sftpgo.md](sftpgo.md)) |
 | `/jellyfin` | Uses Jellyfin's own auth so TV/mobile clients work. `/jellyfin/startup*` stays behind Authelia to protect the first-run wizard |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | Authenticated by Sonarr's API key (returns `401` without it) |
@@ -56,6 +57,7 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/panel` | `dashboard` | `http://127.0.0.1:8333` (`sbox-dash`, passes `X-Remote-User` from Authelia) | Authelia |
 | `/speedtest/` | `openspeedtest` | Static files in `/srv/openspeedtest` ([speedtest/README.md](../../src/speedtest/README.md)) | None (public, rate/conn-limited) |
 | `/rutorrent/` | `rtorrent` | `http://127.0.0.1:8080/` (container nginx; cross-site POSTs blocked in `sbox-rutorrent.conf`) | Authelia (internal XMLRPC `rtorrent:8000/RPC2` keeps `rpc.htpasswd`) |
+| `/rtorrent-add/php/addtorrent.php` | `rtorrent` | `http://127.0.0.1:8080/php/addtorrent.php` (add-only, `GET`/`POST`, CSRF + `limit_req`) | Dedicated HTTP Basic Auth app token (`~/rtorrent-door.txt`, managed via `sudo sbox rtorrent add-door`) |
 | `/` | `website` *(optional)* | `http://127.0.0.1:8088` (`snippets/website.conf`, strips `Authorization`) | None (public isolated container; `404` when not installed) |
 
 For custom location files (`my-*.conf`) and extra domains, see [website.md](../website.md).

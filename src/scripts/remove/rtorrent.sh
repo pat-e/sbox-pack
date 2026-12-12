@@ -30,6 +30,14 @@ for arg in "$@"; do
 done
 
 sbox_require_root "removing rtorrent"
+# Remove the add-only door before conf.d/sbox-rutorrent.conf (which defines its
+# map and rate-limit zone). Token and ~/rtorrent-door.txt go on --purge.
+if [[ -f "${SBOX_RT_DOOR_CONF}" ]]; then
+  sbox_run rm -f -- "${SBOX_RT_DOOR_CONF}"
+fi
+if ((purge)); then
+  sbox_rtorrent_add_door_off
+fi
 # Removes the container and /rutorrent/ (which uses the map), then the map.
 sbox_docker_app_remove rtorrent "${purge}"
 if [[ -f /etc/nginx/conf.d/sbox-rutorrent.conf ]]; then

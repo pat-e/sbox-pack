@@ -42,6 +42,7 @@ Usage: sbox <command> [options]
   sbox authelia status         Authelia status, 1FA/2FA policy and TOTP state
   sbox authelia totp           set up or rotate TOTP 2FA (Terminal or Browser)
   sbox authelia totp-off       disable TOTP and switch back to password-only (1FA)
+  sbox rtorrent add-door ...   manage ruTorrent add-only door (on|off|rotate|status)
 
 sbox adduser creates FTP-only accounts. It does not create a login user.
 Commands that change the system need root (sudo sbox ...).
@@ -362,6 +363,40 @@ cmd_authelia() {
   fi
   sbox_marker_installed nginx || die "the nginx app (with Authelia) is not installed: sudo sbox install nginx"
   exec bash "${SBOX_ROOT}/authelia/sbox-authelia" "$@"
+}
+
+cmd_rtorrent() {
+  if [[ $# -eq 0 || "$1" == -h || "$1" == --help ]]; then
+    cat <<'EOF'
+Usage: sudo sbox rtorrent add-door <on|off|rotate|status> [--dry-run]
+
+Manage the add-only HTTP Basic Auth door (/rtorrent-add/php/addtorrent.php)
+for browser add-ons such as Torrent to Web. Uses a dedicated random token
+saved in ~/rtorrent-door.txt (0600), never the master password.
+EOF
+    return 0
+  fi
+  [[ "$1" == add-door ]] || usage_error "unknown rtorrent command: $1 (expected: add-door)"
+  shift
+  local sub=${1:-}
+  [[ -n "${sub}" ]] || usage_error "sbox rtorrent add-door needs: on, off, rotate or status"
+  shift
+  while (($#)); do
+    case "$1" in
+      --dry-run) export SBOX_DRY_RUN=1; shift ;;
+      -h | --help) cmd_rtorrent --help; return 0 ;;
+      *) usage_error "unknown option for rtorrent add-door: $1" ;;
+    esac
+  done
+  sbox_require_root "sbox rtorrent add-door"
+  sbox_marker_installed rtorrent || die "the rtorrent app is not installed: sudo sbox install rtorrent"
+  case "${sub}" in
+    on) SBOX_RT_DOOR_SHOW=1 sbox_rtorrent_add_door_on on ;;
+    rotate) sbox_rtorrent_add_door_on rotate ;;
+    off) sbox_rtorrent_add_door_off ;;
+    status) sbox_rtorrent_add_door_status ;;
+    *) usage_error "unknown add-door action: ${sub} (expected: on, off, rotate or status)" ;;
+  esac
 }
 
 cmd_update() {
@@ -792,6 +827,10 @@ main() {
       shift
       cmd_authelia "$@"
       ;;
+    rtorrent)
+      shift
+      cmd_rtorrent "$@"
+      ;;
     passwd)
       shift
       if is_master_arg "$@"; then
@@ -818,7 +857,7 @@ main() {
 sbox_timed() {
   [[ -z "${SBOX_TIMED:-}" ]] || return 1
   case "${1:-}" in
-    -h | --help | help | list | users | authelia) return 1 ;;
+    -h | --help | help | list | users | authelia | rtorrent) return 1 ;;
   esac
   local arg
   for arg in "$@"; do

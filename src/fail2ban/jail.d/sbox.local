@@ -20,6 +20,11 @@ backend = systemd
 journalmatch = _SYSTEMD_UNIT=authelia.service
 port = http,https
 
+# Basic-auth failures on the ruTorrent add-only door (/rtorrent-add/).
+[nginx-http-auth]
+enabled = @NGINX@
+port = http,https
+
 # Scanners looking for well-known admin pages.
 [nginx-botsearch]
 enabled = @NGINX@

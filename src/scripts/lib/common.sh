@@ -3892,6 +3892,18 @@ Save. Sonarr then rejects releases whose name ends in one of these
 extensions: a TV episode never does, malware often pretends to.
 EOF
   fi
+  if [[ -n "${has[rtorrent]:-}" ]]; then
+    _step "ruTorrent: browser add-on (Torrent to Web)"
+    cat <<EOF
+An add-only second door (https://${host}/rtorrent-add) is enabled for
+browser add-ons that cannot complete Authelia 2FA. It uses a dedicated
+random app token (never your master password) and can only add torrents:
+  Credentials:  ~/${SBOX_RT_DOOR_FILE} (mode 0600, readable only by ${user})
+  Status:       sudo sbox rtorrent add-door status
+  New token:    sudo sbox rtorrent add-door rotate
+  Disable:      sudo sbox rtorrent add-door off
+EOF
+  fi
   if [[ -n "${has[qui]:-}" && -n "${has[qbittorrent]:-}" ]]; then
     _step "qui: connect qBittorrent"
     cat <<EOF
@@ -3951,7 +3963,11 @@ SBOX_ROLLBACK_NAME="rollback_steps.txt"
 # rollback instructions (reads body from stdin, $1 is a short section title).
 sbox_rollback_add() {
   local title=$1
-  [[ -n "${SBOX_ROLLBACK_EXTRA:-}" ]] || return 0
+  if [[ -z "${SBOX_ROLLBACK_EXTRA:-}" ]]; then
+    # Drain stdin so a piped caller under `set -o pipefail` never gets SIGPIPE.
+    cat >/dev/null
+    return 0
+  fi
   {
     printf '\n%s\n%s\n' "${title}" "${title//?/-}"
     cat
@@ -4068,6 +4084,121 @@ sbox_rtorrent_passwd_refresh() {
       install -m 0600 -o "${user}" -g "${group}" "${src}" "${dir}/${f}.htpasswd"
     fi
   done
+}
+
+# ---------------------------------------------------------------------------
+# ruTorrent add-only door (/rtorrent-add/php/addtorrent.php) for browser
+# add-ons like Torrent to Web. Uses a dedicated random bcrypt token in
+# /etc/htpasswd.d/rtorrent-add (never the master password) and writes the
+# connection details to ~/rtorrent-door.txt (0600, owned by the master user).
+# Managed via `sudo sbox rtorrent add-door on|off|rotate|status`.
+# ---------------------------------------------------------------------------
+
+SBOX_RT_DOOR_CONF="/etc/nginx/apps/rtorrent-add.conf"
+SBOX_RT_DOOR_HT="/etc/htpasswd.d/rtorrent-add"
+SBOX_RT_DOOR_FILE="rtorrent-door.txt"
+
+sbox_rtorrent_add_door_write_txt() {
+  local user=$1 home=$2 host=$3 token=$4 f
+  f="${home}/${SBOX_RT_DOOR_FILE}"
+  # shellcheck disable=SC2016
+  cat <<EOF | runuser -u "${user}" -- sh -c 'umask 077; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "${f}"
+sbox-pack: ruTorrent add-only door (for Torrent to Web)
+=======================================================
+This file holds a dedicated app token (mode 0600, readable only by ${user}).
+It is NOT your master password and works ONLY on /rtorrent-add/php/addtorrent.php
+to add torrents or magnet links (no torrent list, no delete, no settings).
+
+Browser add-on settings (DASPRiD/Torrent-to-Web):
+  Client:    ruTorrent
+  URL:       https://${host}/rtorrent-add
+  Username:  ${user}
+  Password:  ${token}
+
+Manage this door:
+  Status:    sudo sbox rtorrent add-door status
+  New token: sudo sbox rtorrent add-door rotate
+  Disable:   sudo sbox rtorrent add-door off
+EOF
+}
+
+sbox_rtorrent_add_door_on() {
+  local mode=${1:-on} user home host token="" tmp root
+  user=$(master_user)
+  home=$(sbox_master_home)
+  host=$(sbox_web_host)
+  root=$(sbox_root)
+  if sbox_dry_run; then
+    log "Would enable ${SBOX_RT_DOOR_CONF} with a dedicated app token in ${SBOX_RT_DOOR_HT} and ~/${SBOX_RT_DOOR_FILE}."
+    return 0
+  fi
+  install -d -m 0750 -o root -g www-data /etc/htpasswd.d
+  # Ensure conf.d/sbox-rutorrent.conf (with the rate-limit zone) is up to date.
+  sbox_install_file "${root}/nginx/conf.d/sbox-rutorrent.conf" /etc/nginx/conf.d/sbox-rutorrent.conf 0644
+  if [[ "${mode}" == rotate || ! -f "${SBOX_RT_DOOR_HT}" || ! -f "${home}/${SBOX_RT_DOOR_FILE}" ]]; then
+    token=$(openssl rand -base64 24 | tr -d '/+=')
+    tmp=$(mktemp)
+    printf '%s\n' "${token}" | htpasswd -i -B -c "${tmp}" "${user}" >/dev/null 2>&1 || {
+      rm -f -- "${tmp}"
+      token=""
+      die "htpasswd could not write ${SBOX_RT_DOOR_HT}."
+    }
+    install -m 0640 -o root -g www-data "${tmp}" "${SBOX_RT_DOOR_HT}"
+    rm -f -- "${tmp}"
+    sbox_rtorrent_add_door_write_txt "${user}" "${home}" "${host}" "${token}"
+    # Print to stdout (never via `log`) so the token stays out of install.log.
+    if [[ "${mode}" == rotate || "${SBOX_RT_DOOR_SHOW:-0}" == 1 ]]; then
+      printf '\nruTorrent add-only door (saved in ~/%s, mode 0600):\n' "${SBOX_RT_DOOR_FILE}"
+      printf '  URL:       https://%s/rtorrent-add\n' "${host}"
+      printf '  Username:  %s\n' "${user}"
+      printf '  Password:  %s\n\n' "${token}"
+    fi
+    token=""
+  fi
+  sbox_install_file "${root}/nginx/apps/rtorrent-add.conf" "${SBOX_RT_DOOR_CONF}" 0644
+  sbox_nginx_reload
+  sbox_note "ruTorrent add-only door (for Torrent to Web): https://${host}/rtorrent-add (token in ~/${SBOX_RT_DOOR_FILE}, 0600). Rotate or disable: sudo sbox rtorrent add-door rotate|off"
+}
+
+sbox_rtorrent_add_door_off() {
+  local user home f
+  user=$(master_user)
+  home=$(sbox_master_home)
+  f="${home}/${SBOX_RT_DOOR_FILE}"
+  if sbox_dry_run; then
+    log "Would remove ${SBOX_RT_DOOR_CONF}, ${SBOX_RT_DOOR_HT} and ${f}."
+    return 0
+  fi
+  local reload=0
+  if [[ -f "${SBOX_RT_DOOR_CONF}" ]]; then
+    rm -f -- "${SBOX_RT_DOOR_CONF}"
+    reload=1
+  fi
+  rm -f -- "${SBOX_RT_DOOR_HT}"
+  if [[ -e "${f}" || -L "${f}" ]]; then
+    runuser -u "${user}" -- rm -f -- "${f}" 2>/dev/null || true
+  fi
+  if ((reload)); then
+    sbox_nginx_reload
+  fi
+  log "ruTorrent add-only door disabled (/rtorrent-add/ removed, token deleted)."
+}
+
+sbox_rtorrent_add_door_status() {
+  local user home host state="disabled" txt_state="absent"
+  user=$(master_user)
+  home=$(sbox_master_home)
+  host=$(sbox_web_host)
+  if [[ -f "${SBOX_RT_DOOR_CONF}" && -f "${SBOX_RT_DOOR_HT}" ]]; then
+    state="enabled"
+  fi
+  if [[ -f "${home}/${SBOX_RT_DOOR_FILE}" ]]; then
+    txt_state="present"
+  fi
+  printf 'ruTorrent add-only door: %s\n' "${state}"
+  printf 'URL:                     https://%s/rtorrent-add\n' "${host}"
+  printf 'Username:                %s\n' "${user}"
+  printf 'Credentials file:        %s (%s)\n' "${home}/${SBOX_RT_DOOR_FILE}" "${txt_state}"
 }
 
 # ---------------------------------------------------------------------------

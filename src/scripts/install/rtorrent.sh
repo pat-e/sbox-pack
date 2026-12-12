@@ -76,9 +76,13 @@ else
 fi
 
 SBOX_RT_INSTALLING=1 sbox_rtorrent_passwd_refresh
-# The map rtorrent.conf uses must exist before nginx loads the location.
+# The map and rate-limit zone rtorrent.conf / rtorrent-add.conf use must exist
+# before nginx loads the locations.
 sbox_install_file "${SBOX_ROOT}/nginx/conf.d/sbox-rutorrent.conf" /etc/nginx/conf.d/sbox-rutorrent.conf 0644
 sbox_docker_app_install rtorrent
+# Enable the add-only door (/rtorrent-add/php/addtorrent.php) with a dedicated
+# app token in ~/rtorrent-door.txt (0600) for browser add-ons (Torrent to Web).
+sbox_rtorrent_add_door_on on
 
 sbox_note "rtorrent app done: https://$(sbox_web_host)/rutorrent/ (your web login). Peers: 61963/tcp."
 sbox_note "Sonarr's download client: rTorrent, host rtorrent, port 8000, URL path RPC2, no SSL, your web login."

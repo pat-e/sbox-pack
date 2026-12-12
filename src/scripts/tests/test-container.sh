@@ -625,7 +625,7 @@ ls /home/seed/backup/*/usr/local/sbin/sbox-alert >/dev/null 2>&1 || { cat /tmp/m
 bash /src/src/scripts/migrations/0024-tools-as-links.sh >/tmp/m24.out 2>&1 && [ "$(grep -c '^Unchanged: /usr/local/sbin/' /tmp/m24.out)" = 2 ] || { cat /tmp/m24.out; fail "migration 0024 re-run"; }
 fail2ban-client -t >/dev/null 2>&1 || fail "fail2ban-client -t rejects the config"
 grep -qx 'port = 22,2222' /etc/fail2ban/jail.d/sbox.local || fail "sshd jail ports: $(grep '^port' /etc/fail2ban/jail.d/sbox.local | head -1)"
-[ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 9 ] || fail "expected 9 jails on (sshd, 6 nginx, vsftpd, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
+[ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 10 ] || fail "expected 10 jails on (sshd, authelia, 6 nginx, vsftpd, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
 [ "$(awk '/^\[vsftpd\]/ { f = 1 } f && /^enabled/ { print; exit }' /etc/fail2ban/jail.d/sbox.local)" = "enabled = true" ] || fail "vsftpd jail off although vsftpd is installed"
 grep -qx 'ignoreip = 127.0.0.1/8 ::1 10.100.0.0/24 192.0.2.10 198.51.100.0/28' /etc/fail2ban/jail.d/00-ignoreip.local || fail "ignore list: $(grep ignoreip /etc/fail2ban/jail.d/00-ignoreip.local)"
 for f in authelia nginx-sbox-probe nginx-sbox-applogin; do
@@ -637,7 +637,7 @@ for f in authelia nginx-sbox-probe nginx-sbox-applogin; do
     [ "$hit" = "$want" ] || fail "$f on $kind.log: $hit of $total lines matched, want $want"
   done
 done
-ok "fail2ban: config test, 9 jails on (authelia + vsftpd too), ignore list, all custom filters exact on their sample logs"
+ok "fail2ban: config test, 10 jails on (authelia + nginx-http-auth + vsftpd too), ignore list, all custom filters exact on their sample logs"
 
 # docker app: docker-ce from Docker's repository (no daemon without systemd,
 # but the compose CLI checks files on its own), the master in group docker.
@@ -967,6 +967,48 @@ bash /src/src/scripts/migrations/0020-rutorrent-addons.sh >/tmp/m20.out 2>&1 || 
 cmp -s /opt/sbox-pack/nginx/conf.d/sbox-rutorrent.conf /etc/nginx/conf.d/sbox-rutorrent.conf && nginx -t 2>/dev/null || fail "migration 0020 did not install the current sbox-rutorrent.conf"
 bash /src/src/scripts/migrations/0020-rutorrent-addons.sh >/dev/null 2>&1 || fail "migration 0020 is not idempotent"
 [ "$(acurl -o /dev/null -w '%{http_code}' "https://$host/rutorrent/")" = 302 ] || fail "/rutorrent/ without Authelia login"
+# ruTorrent add-only door (/rtorrent-add/php/addtorrent.php) with dedicated token:
+# enabled by default, credentials in ~/rtorrent-door.txt (0600 seed, never master pw).
+door_txt=/home/seed/rtorrent-door.txt
+[ "$(stat -c '%a %U' "$door_txt")" = "600 seed" ] && [ "$(stat -c '%a %U %G' /etc/htpasswd.d/rtorrent-add)" = "640 root www-data" ] || fail "rtorrent add-door file perms"
+door_tok=$(awk '/^  Password:[[:space:]]+/ { print $2; exit }' "$door_txt")
+[ "${#door_tok}" -ge 20 ] && [ "$door_tok" != "$(cat /root/pw)" ] || fail "rtorrent add-door token invalid or equals master password"
+if grep -rqsF "$door_tok" /var/log/sbox-pack /home/seed/install_log.txt; then fail "rtorrent add-door token leaked to logs"; fi
+python3 -c '
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def reply(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n: self.rfile.read(n)
+        body = ("ok auth=" + self.headers.get("Authorization", "")).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    do_GET = do_POST = reply
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 8080), H).serve_forever()' &
+door_pid=$!
+sleep 1
+dfail() { kill "$door_pid" 2>/dev/null || true; fail "$@"; }
+[ "$(acurl -o /dev/null -w '%{http_code}' "https://$host/rtorrent-add/php/addtorrent.php")" = 401 ] || dfail "add-door without token"
+[ "$(acurl -u "seed:$(cat /root/pw)" -o /dev/null -w '%{http_code}' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = 401 ] || dfail "add-door accepted master password"
+[ "$(acurl -u "seed:${door_tok}" -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = "ok auth=" ] || dfail "add-door valid POST from extension failed"
+[ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = 403 ] || dfail "add-door allowed cross-site POST"
+[ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' -X DELETE "https://$host/rtorrent-add/php/addtorrent.php")" = 403 ] || dfail "add-door allowed DELETE"
+[ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' "https://$host/rtorrent-add/")" = 404 ] || dfail "add-door exposed /rtorrent-add/"
+sbox rtorrent add-door status | grep -q 'enabled' || dfail "add-door status not enabled"
+sbox rtorrent add-door rotate >/tmp/door-rot.out 2>&1 || dfail "add-door rotate"
+door_tok2=$(awk '/^  Password:[[:space:]]+/ { print $2; exit }' "$door_txt")
+[ -n "$door_tok2" ] && [ "$door_tok2" != "$door_tok" ] || dfail "add-door rotate did not change token"
+[ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = 401 ] || dfail "old add-door token still works"
+[ "$(acurl -u "seed:${door_tok2}" -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = "ok auth=" ] || dfail "rotated add-door token refused"
+sbox rtorrent add-door off >/dev/null 2>&1 || dfail "add-door off"
+sleep 1
+[ ! -e /etc/nginx/apps/rtorrent-add.conf ] && [ ! -e /etc/htpasswd.d/rtorrent-add ] && [ ! -e "$door_txt" ] || dfail "add-door off left files behind"
+[ "$(acurl -o /dev/null -w '%{http_code}' "https://$host/rtorrent-add/php/addtorrent.php")" = 404 ] || dfail "add-door still reachable after off"
+sbox rtorrent add-door on >/dev/null 2>&1 || dfail "add-door on"
+[ -f /etc/nginx/apps/rtorrent-add.conf ] && [ -f "$door_txt" ] || dfail "add-door on did not restore files"
+kill "$door_pid" 2>/dev/null || true
+rm -f /tmp/door-rot.out
+ok "rtorrent add-door: dedicated token in ~/rtorrent-door.txt (0600), exact-path POST/GET only, CSRF+404 enforced, rotate/off/on"
 # A changed login reaches rpc.htpasswd with the next install run.
 cp -p /etc/htpasswd.d/htpasswd.seed /tmp/ht.bak && printf 'seed:$2y$05$changedchangedchangedchangedchangedchangedchangedcha\n' >/etc/htpasswd.d/htpasswd.seed
 PATH=/tmp/stubbin:$PATH sbox install cli-tools >/dev/null 2>&1
@@ -1014,7 +1056,7 @@ rm -f /root/newpw /root/authelia.cookies
 kill "$AUTHELIA_PID" 2>/dev/null || true
 ok "sbox passwd <master> + migration 0034: Linux, Authelia (bcrypt migration -> Argon2id), and ruTorrent rpc/webdav updated"
 PATH=/tmp/stubbin:$PATH sbox remove rtorrent >/tmp/rt2.out 2>&1 || { cat /tmp/rt2.out; fail "sbox remove rtorrent"; }
-[ ! -e /etc/nginx/conf.d/sbox-rutorrent.conf ] && [ ! -e /etc/nginx/apps/rtorrent.conf ] && [ -f $rc ] || fail "remove: nginx files left, or config deleted"
+[ ! -e /etc/nginx/conf.d/sbox-rutorrent.conf ] && [ ! -e /etc/nginx/apps/rtorrent.conf ] && [ ! -e /etc/nginx/apps/rtorrent-add.conf ] && [ -f $rc ] || fail "remove: nginx files left, or config deleted"
 grep -q 'compose stop rtorrent' /tmp/docker.log || fail "remove: container not stopped"
 rm -rf /tmp/stubbin /tmp/docker.log /tmp/ht.bak
 ok "rtorrent (container): compose service with public 61963, seeds with the home paths, 0600 copies of the login that follow it, nginx files, 401, remove"

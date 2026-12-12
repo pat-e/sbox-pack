@@ -59,15 +59,19 @@ if sbox_marker_installed dashboard; then
 fi
 
 # rTorrent/ruTorrent: drop duplicate container Basic Auth on port 8080 while
-# keeping rpc.htpasswd enabled for Sonarr/Prowlarr on rtorrent:8000/RPC2.
+# keeping rpc.htpasswd enabled for Sonarr/Prowlarr on rtorrent:8000/RPC2, and
+# enable the add-only second door (/rtorrent-add/) with a dedicated token in
+# ~/rtorrent-door.txt for browser add-ons (Torrent to Web).
 if sbox_marker_installed rtorrent; then
   rt_was_nonempty=0
   rt_pw="$(sbox_docker_dir)/rtorrent/passwd/rutorrent.htpasswd"
   if [[ -s "${rt_pw}" ]]; then
     rt_was_nonempty=1
   fi
+  sbox_install_file "${SBOX_ROOT}/nginx/conf.d/sbox-rutorrent.conf" /etc/nginx/conf.d/sbox-rutorrent.conf 0644
   sbox_install_file "${SBOX_ROOT}/nginx/apps/rtorrent.conf" /etc/nginx/apps/rtorrent.conf 0644
   sbox_rtorrent_passwd_refresh
+  sbox_rtorrent_add_door_on on
   if ((rt_was_nonempty)) && ! sbox_dry_run && command -v docker >/dev/null 2>&1 &&
     docker inspect -f '{{.State.Running}}' rtorrent 2>/dev/null | grep -qx true; then
     log "Restarting rtorrent container so it applies the empty rutorrent.htpasswd."
@@ -92,7 +96,13 @@ sbox_note "Authelia is now active as the web login manager (https://${HOST}/auth
   if sbox_marker_installed fail2ban; then
     rm_files+=" /etc/fail2ban/filter.d/authelia.conf"
   fi
+  if sbox_marker_installed rtorrent; then
+    rm_files+=" /etc/nginx/apps/rtorrent-add.conf /etc/htpasswd.d/rtorrent-add"
+  fi
   printf '  sudo rm -f %s\n' "${rm_files}"
+  if sbox_marker_installed rtorrent; then
+    printf '  rm -f ~/%s\n' "${SBOX_RT_DOOR_FILE}"
+  fi
   printf '  sudo rm -f /var/lib/sbox-pack/migrations/0034-authelia.sh\n'
   printf '  sudo sbox install nginx --reinstall\n'
   if sbox_marker_installed dashboard; then
