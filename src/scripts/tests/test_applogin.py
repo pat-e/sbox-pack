@@ -128,6 +128,12 @@ class OtherAppsTest(unittest.TestCase):
         self.assertEqual(doc["users"][0]["password"], "p w&%")
         self.assertEqual(doc["users"][0]["home_dir"], "/srv/home")
         self.assertEqual(doc["admins"][0]["username"], "seed")
+        self.assertGreaterEqual(len(doc["admins"][0]["password"]), 40)
+        # OpenID Connect sign-in: no password given = a random, unknown one.
+        a = json.loads(applogin.sftpgo_loaddata("seed"))["users"][0]["password"]
+        b = json.loads(applogin.sftpgo_loaddata("seed"))["users"][0]["password"]
+        self.assertGreaterEqual(len(a), 40)
+        self.assertNotEqual(a, b)
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802 (http.server's name)

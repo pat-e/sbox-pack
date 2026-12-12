@@ -159,6 +159,17 @@ fi
 # The dashboard accepts POSTs only from the web host.
 sbox_dash_refresh
 sbox_nginx_reload
+# SFTPGo's OpenID Connect settings name the host and trust its certificate
+# (the system CAs now cover Let's Encrypt, so the placeholder drops out of its
+# bundle): rewrite them and restart it on the new host, after nginx serves
+# the new certificate (SFTPGo fetches Authelia's discovery document at start).
+# The guide loses its "switch to a real certificate" step.
+if sbox_marker_installed sftpgo; then
+  if sbox_sftpgo_oidc_refresh "${host}"; then
+    sbox_compose up -d --force-recreate sftpgo
+  fi
+  sbox_guide_write
+fi
 # vsftpd names the same certificate; it reads it only at start.
 if sbox_marker_installed vsftpd; then
   sbox_vsftpd_render "${host}"

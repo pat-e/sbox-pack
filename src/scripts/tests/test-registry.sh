@@ -541,8 +541,23 @@ printf 'SBOX_AUTHELIA_POLICY=two_factor\n' >"${SBOX_CONF}"
 out=$(guide)
 [[ "${out}" == *"Step 1. Web login & 2FA (Authelia) (already enabled)"* && "${out}" == *"sudo sbox authelia totp-off"* ]] || fail "guide with nginx (2FA): ${out}"
 rm -f "${SBOX_CONF}"
+# SFTPGo signs in through Authelia and trusts the self-signed placeholder
+# until Let's Encrypt is there: the guide says so, and stops saying it once
+# certbot manages a certificate for the web host (SBOX_LE_DIR/renewal/<host>.conf).
 rm -rf "${SBOX_MARKERS}"
-ok "step-by-step guide: only installed apps, numbered, exact values, no keys, Authelia 1FA/2FA state"
+mkdir -p "${SBOX_MARKERS}"
+touch "${SBOX_MARKERS}/sftpgo"
+export SBOX_LE_DIR="${work}/letsencrypt"
+out=$(guide)
+[[ "${out}" == *"Step 1. SFTPGo: switch its sign-in to a real certificate"* && "${out}" == *"sudo sbox install letsencrypt"* &&
+  "${out}" == *"temporary self-signed certificate"* ]] || fail "guide with sftpgo, no Let's Encrypt: ${out}"
+mkdir -p "${SBOX_LE_DIR}/renewal"
+: >"${SBOX_LE_DIR}/renewal/sbox.example.com.conf"
+out=$(guide)
+[[ "${out}" != *"SFTPGo"* && "${out}" != *"sbox install letsencrypt"* && "${out}" == *"Nothing to connect"* ]] || fail "guide with sftpgo and Let's Encrypt: ${out}"
+unset SBOX_LE_DIR
+rm -rf "${SBOX_MARKERS}"
+ok "step-by-step guide: only installed apps, numbered, exact values, no keys, Authelia 1FA/2FA state, SFTPGo's Let's Encrypt hint"
 
 # ~/rollback_steps.txt: rendered for a single-step version rollback, with and
 # without migration-specific undo steps.
@@ -560,5 +575,46 @@ out=$(sbox_rollback_render v0.1.45 v0.1.46 alice sbox.example.com "${rb_migs}" "
 [[ "${out}" == *"- 0034-authelia.sh"* && "${out}" == *"Undo 0034-authelia.sh"* && "${out}" == *"sudo systemctl disable --now authelia.service"* ]] || fail "rollback guide with migration steps: ${out}"
 rm -f "${rb_migs}" "${rb_extra}"
 ok "rollback guide: renders version pair, migrations, and migration undo steps"
+
+# Authelia's OpenID Connect client secret digest (shape; test-container.sh
+# lets `authelia crypto hash validate` check it) and the placeholder
+# certificate's names (dot-less hosts also get <host>.local, which Authelia's
+# cookie domain and SFTPGo's TLS check use).
+h1=$(printf '%s\n' 'secret-one' | sbox_authelia_pbkdf2_stdin)
+h2=$(printf '%s\n' 'secret-one' | sbox_authelia_pbkdf2_stdin)
+[[ "${h1}" =~ ^\$pbkdf2-sha512\$310000\$[A-Za-z0-9./]{22}\$[A-Za-z0-9./]{86}$ ]] || fail "pbkdf2 digest shape: ${h1}"
+[[ "${h1}" != "${h2}" ]] || fail "pbkdf2 digests share a salt"
+python3 -I - "${h1}" <<'PYEOF2' || fail "pbkdf2 digest does not match its secret"
+import base64, hashlib, sys
+_, alg, rounds, salt, digest = sys.argv[1].split("$")
+def b(x):
+    return base64.b64decode(x.replace(".", "+") + "=" * (-len(x) % 4))
+assert alg == "pbkdf2-sha512"
+assert hashlib.pbkdf2_hmac("sha512", b"secret-one", b(salt), int(rounds), 64) == b(digest)
+PYEOF2
+[[ "$(sbox_selfsigned_san sboxvm)" == "DNS:sboxvm,DNS:sboxvm.local" ]] || fail "san of a dot-less host: $(sbox_selfsigned_san sboxvm)"
+[[ "$(sbox_selfsigned_san sbox.example.com)" == "DNS:sbox.example.com" ]] || fail "san of an FQDN"
+[[ "$(sbox_selfsigned_san 192.0.2.7)" == "IP:192.0.2.7" ]] || fail "san of an address"
+# A placeholder certificate of a dot-less host names <host>.local; one made
+# before OpenID Connect is replaced once, a name with a dot is left alone.
+export SBOX_NGINX_SSL="${work}/ssl"
+sbox_nginx_selfsigned sboxvm >/dev/null
+openssl x509 -noout -ext subjectAltName -in "${SBOX_NGINX_SSL}/sboxvm/fullchain.pem" | grep -qF 'DNS:sboxvm.local' || fail "placeholder certificate lacks DNS:sboxvm.local"
+sbox_cert_selfsigned "${SBOX_NGINX_SSL}/sboxvm/fullchain.pem" || fail "placeholder certificate is not seen as self-signed"
+! sbox_nginx_selfsigned_san_fix sboxvm >/dev/null || fail "a placeholder with the .local name was replaced"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=oldbox -addext subjectAltName=DNS:oldbox \
+  -keyout "${work}/old.key" -out "${work}/old.pem" >/dev/null 2>&1
+mkdir -p "${SBOX_NGINX_SSL}/oldbox"
+cp "${work}/old.key" "${SBOX_NGINX_SSL}/oldbox/key.pem"
+cp "${work}/old.pem" "${SBOX_NGINX_SSL}/oldbox/fullchain.pem"
+sbox_nginx_selfsigned_san_fix oldbox >/dev/null || fail "an old placeholder certificate was not replaced"
+openssl x509 -noout -ext subjectAltName -in "${SBOX_NGINX_SSL}/oldbox/fullchain.pem" | grep -qF 'DNS:oldbox.local' || fail "the replaced placeholder lacks DNS:oldbox.local"
+mkdir -p "${SBOX_NGINX_SSL}/box.example.com"
+cp "${work}/old.key" "${SBOX_NGINX_SSL}/box.example.com/key.pem"
+cp "${work}/old.pem" "${SBOX_NGINX_SSL}/box.example.com/fullchain.pem"
+! sbox_nginx_selfsigned_san_fix box.example.com >/dev/null || fail "a certificate of a host with a dot was replaced"
+cmp -s "${work}/old.pem" "${SBOX_NGINX_SSL}/box.example.com/fullchain.pem" || fail "a certificate of a host with a dot changed"
+unset SBOX_NGINX_SSL
+ok "OIDC client secret digest, placeholder certificate names (.local, one-time fix)"
 
 printf 'registry tests passed\n'

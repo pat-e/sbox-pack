@@ -15,12 +15,12 @@ Every network has outbound internet access. Host nginx still reaches each contai
 
 ## Why segment networks
 
-nginx basic auth protects external traffic, while Sonarr, Prowlarr, SABnzbd, and Syncthing rely on single sign-on with no second internal login ([guide.md](../guide.md)). Without network segmentation, a compromised headless browser in FlareSolverr or a bug in JDownloader could hit Syncthing's unauthenticated GUI over the Docker bridge and expose `~/.ssh` or other home files.
+Authelia (`snippets/auth.conf`) protects external traffic, while Sonarr, Prowlarr, SABnzbd, and Syncthing rely on single sign-on with no second internal login ([guide.md](../guide.md)). Without network segmentation, a compromised headless browser in FlareSolverr or a bug in JDownloader could hit Syncthing's unauthenticated GUI over the Docker bridge and expose `~/.ssh` or other home files.
 
 Accepted trade-offs:
 - **FlareSolverr ↔ Prowlarr:** share `flaresolverr` because Prowlarr must call FlareSolverr; this is the smallest group that keeps that integration working.
 - **`default` group:** Sonarr, Prowlarr, SABnzbd, rTorrent, qBittorrent, and qui need to talk to one another.
-- **`browser` group:** JDownloader, FileZilla, and SFTPGo already have read/write access to the home directory; SFTPGo's WebClient also requires its own login behind basic auth ([sftpgo.md](sftpgo.md)).
+- **`browser` group:** JDownloader, FileZilla, and SFTPGo already have read/write access to the home directory; SFTPGo's WebClient signs in via Authelia OIDC behind `snippets/auth.conf` ([sftpgo.md](sftpgo.md)).
 
 ## Updates and overrides
 

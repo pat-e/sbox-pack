@@ -2020,19 +2020,23 @@ sbox_bashrc_block() {
 #   Syncthing          no GUI login of its own
 #   qBittorrent        login bypass only for the Docker gateway (nginx); other
 #                      containers (Sonarr, Prowlarr) still use the master login
+#   SFTPGo             OpenID Connect through Authelia ("Sign in with
+#                      OpenID"; sbox_sftpgo_oidc_refresh). The master user's
+#                      record in sftpgo.db gets a random password nobody
+#                      knows, so only the Authelia login opens it. Public
+#                      share links under /sftpgo/web/client/pubshares/ stay
+#                      open.
 # Apps that require their own auth use the master user and password: qui,
-# Jellyfin, qBittorrent (for internal clients), and SFTPGo (WebClient behind
-# nginx basic auth + its own login; public share links under
-# /sftpgo/web/client/pubshares/). Only password hashes are stored; passwords
-# travel on stdin. Per-app helpers live in scripts/lib/applogin.py (run as
-# master user).
+# Jellyfin and qBittorrent (for internal clients). Only password hashes are
+# stored; passwords travel on stdin. Per-app helpers live in
+# scripts/lib/applogin.py (run as master user).
 # ---------------------------------------------------------------------------
 
 SBOX_LOGIN_APPS="jellyfin prowlarr qbittorrent qui sftpgo sonarr syncthing"
 # The apps whose setup needs the master password (a login of their own).
-SBOX_LOGIN_PW_APPS="jellyfin qbittorrent qui sftpgo"
-# The apps that trust nginx's web login.
-SBOX_SSO_APPS="prowlarr qbittorrent sonarr syncthing"
+SBOX_LOGIN_PW_APPS="jellyfin qbittorrent qui"
+# The apps that trust the web login (SFTPGo through OpenID Connect).
+SBOX_SSO_APPS="prowlarr qbittorrent sftpgo sonarr syncthing"
 
 sbox_app_needs_password() {
   case " ${SBOX_LOGIN_PW_APPS} " in
@@ -2545,6 +2549,10 @@ sbox_app_sso() {
   fi
   dir=$(sbox_docker_dir)
   case "${app}" in
+    sftpgo)
+      sbox_sftpgo_oidc_setup
+      return 0
+      ;;
     sonarr | prowlarr)
       local port=8989 ver=v3
       [[ "${app}" == prowlarr ]] && port=9696 ver=v1
@@ -2566,6 +2574,129 @@ sbox_app_sso() {
       ;;
   esac
   sbox_note "${label}: no second login; the web login is enough (single sign-on)."
+}
+
+# SFTPGo signs its users in through Authelia (OpenID Connect), so it needs no
+# password of the master user. Authelia's side (the "sftpgo" client in
+# /etc/authelia/configuration.yml: redirect URIs of the cookie host, secret as
+# a PBKDF2 digest) is rendered by sbox_authelia_render_config. SFTPGo's side,
+# which holds the plain client secret, lives in files of the master user's
+# ~/docker/sftpgo, never in ~/docker/.env or docker-compose.yml:
+#   oidc.env       0600; Compose's env_file (required: false in
+#                  docker/compose.d/sftpgo.yml) for the OIDC settings and
+#                  SSL_CERT_FILE; rewritten whole on every refresh
+#   ca-bundle.pem  0644; the system CAs plus the certificate nginx serves for
+#                  the web host. SFTPGo (Go) fetches
+#                  https://<host>/authelia/.well-known/openid-configuration
+#                  at start, so it must trust that certificate: Let's Encrypt
+#                  through the system CAs, the self-signed placeholder through
+#                  the appended file. SSL_CERT_FILE replaces Go's root set.
+# The container reaches nginx through extra_hosts (<host>:host-gateway), so a
+# Cloudflare proxy, a NAT without hairpinning or a ".local" name do not matter;
+# SBOX_AUTHELIA_HOST in ~/docker/.env (a name, no secret) feeds that line.
+# Refreshed by the sftpgo install, `sbox logins`, migration 0035 and the Let's
+# Encrypt installer (new host name and certificate).
+
+# sbox_sftpgo_oidc_refresh [web host]: (re)write oidc.env, ca-bundle.pem and
+# SBOX_AUTHELIA_HOST for the host, and make sure Authelia knows the client for
+# that host (rendering its configuration and restarting it when not). Does not
+# touch the container: the caller recreates it. Returns 1 (and logs why) when
+# Authelia is not installed, 0 otherwise.
+sbox_sftpgo_oidc_refresh() {
+  local host=${1:-$(sbox_web_host)} cookie_host user group dir secret bundle env tmp
+  cookie_host=$(sbox_authelia_host "${host}")
+  if sbox_dry_run; then
+    log "Would write ~/docker/sftpgo/oidc.env (0600) and ca-bundle.pem for ${cookie_host} and set SBOX_AUTHELIA_HOST."
+    return 0
+  fi
+  if [[ ! -f "${SBOX_AUTHELIA_CONF}" ]]; then
+    log "Authelia is not installed yet; SFTPGo's OpenID Connect sign-in waits for it."
+    return 1
+  fi
+  sbox_authelia_ensure_secrets
+  if ! grep -qF "https://${cookie_host}/sftpgo/web/oidc/redirect" "${SBOX_AUTHELIA_CONF}"; then
+    log "Teaching Authelia the SFTPGo client for ${cookie_host}."
+    sbox_authelia_render_config "${host}"
+    sbox_systemctl restart authelia.service
+    sbox_systemd_running && _sbox_wait_url "http://127.0.0.1:9091/authelia/api/health" 30 || true
+  fi
+  user=$(master_user)
+  group=$(id -gn "${user}")
+  dir="$(sbox_docker_dir)/sftpgo"
+  [[ -d "${dir}" && ! -L "${dir}" ]] || die "${dir} is missing; install the sftpgo app first."
+  secret=$(_sbox_authelia_secret_get AUTHELIA_SFTPGO_CLIENT_SECRET)
+  [[ -n "${secret}" ]] || die "${SBOX_AUTHELIA_SECRETS} has no AUTHELIA_SFTPGO_CLIENT_SECRET."
+  env="${dir}/oidc.env"
+  bundle="${dir}/ca-bundle.pem"
+  [[ ! -L "${env}" && ! -L "${bundle}" ]] || die "refusing to write ${dir}: oidc.env or ca-bundle.pem is a symlink."
+  tmp=$(mktemp "${dir}/.tmp.XXXXXX")
+  (
+    umask 077
+    {
+      printf '%s\n' "# sbox-pack: SFTPGo's OpenID Connect sign-in through Authelia (Compose env_file of the" \
+        "# sftpgo service; 0600 because of the client secret). Rewritten by sudo sbox logins," \
+        "# sudo sbox update and the Let's Encrypt installer: do not edit."
+      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_ID=sftpgo\n'
+      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_SECRET=%s\n' "${secret}"
+      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://%s/authelia\n' "${cookie_host}"
+      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__REDIRECT_BASE_URL=https://%s\n' "${cookie_host}"
+      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__USERNAME_FIELD=preferred_username\n'
+      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__SCOPES=openid,profile,email\n'
+      # Web client: the OpenID button only. The master user's password in
+      # sftpgo.db is random and unknown, so the form could not log in anyway.
+      printf 'SFTPGO_HTTPD__BINDINGS__0__ENABLED_LOGIN_METHODS=2\n'
+      printf 'SSL_CERT_FILE=/var/lib/sftpgo/ca-bundle.pem\n'
+    } >"${tmp}"
+  )
+  chown "${user}:${group}" "${tmp}"
+  mv -f -- "${tmp}" "${env}"
+  tmp=$(mktemp "${dir}/.tmp.XXXXXX")
+  {
+    cat /etc/ssl/certs/ca-certificates.crt 2>/dev/null || true
+    [[ -f "${SBOX_NGINX_SSL}/${host}/fullchain.pem" ]] && cat "${SBOX_NGINX_SSL}/${host}/fullchain.pem"
+  } >"${tmp}" || true
+  [[ -s "${tmp}" ]] || {
+    rm -f -- "${tmp}"
+    die "no CA certificates found for SFTPGo (/etc/ssl/certs/ca-certificates.crt)."
+  }
+  chmod 0644 "${tmp}"
+  chown "${user}:${group}" "${tmp}"
+  mv -f -- "${tmp}" "${bundle}"
+  sbox_conf_set SBOX_AUTHELIA_HOST "${cookie_host}" "$(sbox_compose_env_file)"
+}
+
+# sbox_sftpgo_oidc_setup: the whole SFTPGo sign-in: the files above, the
+# master user's record in sftpgo.db (new, or updated with the shares kept),
+# the container recreated on the new settings, and a check that SFTPGo came
+# up with the OpenID button. SFTPGo exits at start when Authelia's discovery
+# document cannot be fetched, hence the check and the logs in the error.
+sbox_sftpgo_oidc_setup() {
+  local user dir url rc=0 page
+  if sbox_dry_run; then
+    log "Would set up SFTPGo's OpenID Connect sign-in through Authelia and the master user's record."
+    return 0
+  fi
+  sbox_sftpgo_oidc_refresh || {
+    sbox_note "SFTPGo: its OpenID sign-in needs Authelia (the nginx app); sudo sbox logins sftpgo finishes it."
+    return 0
+  }
+  user=$(master_user)
+  dir="$(sbox_docker_dir)/sftpgo"
+  url="http://127.0.0.1:8089/sftpgo"
+  sbox_compose stop sftpgo
+  _sbox_applogin sftpgo-loaddata "${dir}/.load.json" "${user}"
+  sbox_compose run --rm --no-deps -T sftpgo sftpgo initprovider \
+    --loaddata-from /var/lib/sftpgo/.load.json --loaddata-mode 0 --loaddata-clean >/dev/null 2>&1 || rc=$?
+  rm -f -- "${dir}/.load.json"
+  ((rc == 0)) || die "SFTPGo initprovider could not create the record of ${user}."
+  sbox_compose up -d --force-recreate sftpgo
+  if ! _sbox_wait_url "${url}/static/favicon.png" 120; then
+    warn "$(docker logs --tail 5 sftpgo 2>&1 | sed 's/^/  /')"
+    die "SFTPGo did not start with the OpenID settings (it needs https://$(sbox_authelia_host)/authelia reachable from the container; see: docker logs sftpgo)."
+  fi
+  page=$(curl -s --max-time 10 "${url}/web/client/login" || true)
+  grep -qi 'oidc' <<<"${page}" || die "SFTPGo's login page has no OpenID button (see: docker logs sftpgo)."
+  sbox_note "SFTPGo: sign in with \"Sign in with OpenID\" (Authelia; one click when you are signed in to Authelia already). The master user's SFTPGo password is random and unknown on purpose."
 }
 
 # sbox_sonarr_rootfolder [--if-running]: ~/tv (the folder the sonarr app
@@ -2642,8 +2773,9 @@ sbox_sabnzbd_arr() {
   esac
 }
 
-# sftpgo uses `sftpgo initprovider --loaddata-from ... --loaddata-clean`
-# inside sbox_app_login (no seed config file needed).
+# SFTPGo: the OpenID Connect sign-in and the master user's record in
+# sftpgo.db (sbox_sftpgo_oidc_setup, below; `sftpgo initprovider
+# --loaddata-from ... --loaddata-clean`, no seed config file needed).
 
 # sbox_app_login <app> [fresh]: the app's login as decided above: single
 # sign-on where it can (sbox_app_sso), else the master user and password.
@@ -2682,20 +2814,6 @@ sbox_app_login() {
       sbox_note "qBittorrent login for other apps (Sonarr, Prowlarr): ${user} with the master password. qui uses qBittorrent's API key instead (~/step_by_step_guide.txt)."
       sbox_app_sso qbittorrent
       return 0
-      ;;
-    sftpgo)
-      local data="${dir}/sftpgo" load="${dir}/sftpgo/.load.json" url="http://127.0.0.1:8089/sftpgo" rc=0
-      sbox_master_dir "${data}"
-      sbox_compose stop sftpgo
-      printf '%s\n' "${pw}" | _sbox_applogin sftpgo-loaddata "${load}" "${user}"
-      sbox_compose run --rm --no-deps -T sftpgo sftpgo initprovider \
-        --loaddata-from /var/lib/sftpgo/.load.json --loaddata-mode 0 --loaddata-clean >/dev/null 2>&1 || rc=$?
-      rm -f -- "${load}"
-      sbox_compose start sftpgo
-      ((rc == 0)) || die "SFTPGo initprovider could not set the login."
-      _sbox_wait_url "${url}/static/favicon.png" 120 || die "SFTPGo did not start again."
-      printf '%s\n' "${pw}" | _sbox_applogin sftpgo-login "${url}" "${user}" || rc=$?
-      ((rc == 0)) || die "could not verify SFTPGo's login (sudo sbox logins sftpgo retries)."
       ;;
     qui)
       local out status=0
@@ -3847,6 +3965,18 @@ turn TOTP off again at any time with: sudo sbox authelia totp-off
 EOF
     fi
   fi
+  if sbox_marker_installed sftpgo && ! sbox_letsencrypt_installed "${host}"; then
+    _step "SFTPGo: switch its sign-in to a real certificate"
+    cat <<EOF
+SFTPGo signs you in through Authelia ("Sign in with OpenID"). That works now,
+because SFTPGo trusts this server's temporary self-signed certificate, but it
+is meant for a real one. Once ${host} (or another public host name)
+points to this server, run:
+  sudo sbox install letsencrypt
+It gets the certificate and switches SFTPGo, Authelia and nginx to the new
+host name by itself; this step then disappears from the guide.
+EOF
+  fi
   if [[ -n "${has[prowlarr]:-}" ]]; then
     _step "Prowlarr: add your indexers"
     cat <<EOF
@@ -4510,6 +4640,7 @@ SBOX_AUTHELIA_KEY_URL="https://www.authelia.com/keys/authelia-security.gpg"
 SBOX_AUTHELIA_CONF="/etc/authelia/configuration.yml"
 SBOX_AUTHELIA_USERS="/etc/authelia/users_database.yml"
 SBOX_AUTHELIA_SECRETS="/etc/sbox-pack/authelia-secrets.conf"
+SBOX_AUTHELIA_JWKS="/etc/authelia/oidc-jwks.pem"
 
 sbox_authelia_as_user() {
   runuser -u authelia -- "$@"
@@ -4573,28 +4704,86 @@ sbox_authelia_install_pkg() {
   sbox_systemctl daemon-reload
 }
 
+# Authelia's PBKDF2-SHA512 digest of the secret on stdin (310000 rounds, the
+# `$pbkdf2-sha512$<rounds>$<salt>$<hash>` form with passlib's base64: "." for
+# "+", no padding), the way Authelia wants an OIDC client_secret. Computed in
+# Python so the secret never lands in an argument list (authelia crypto hash
+# generate takes it as --password only); `authelia crypto hash validate`
+# accepts the result (checked by test-container.sh).
+sbox_authelia_pbkdf2_stdin() {
+  # shellcheck disable=SC2016 # the "$" signs belong to the Python program
+  python3 -I -c '
+import base64, hashlib, os, sys
+pw = sys.stdin.readline().rstrip("\r\n")
+if not pw:
+    sys.exit(1)
+salt = os.urandom(16)
+rounds = 310000
+digest = hashlib.pbkdf2_hmac("sha512", pw.encode(), salt, rounds, 64)
+def ab64(b):
+    return base64.b64encode(b).decode().rstrip("=").replace("+", ".")
+print("$pbkdf2-sha512$%d$%s$%s" % (rounds, ab64(salt), ab64(digest)))
+'
+}
+
+# One KEY=value line of the secrets file ("" when the key is missing). The
+# file is read by key, never sourced: the PBKDF2 digest holds "$" characters.
+_sbox_authelia_secret_get() {
+  sed -n "s/^$1=//p" "${SBOX_AUTHELIA_SECRETS}" | tail -n 1
+}
+
+# The secrets file: session, storage and reset-JWT secrets (the first three
+# ever created) plus the OpenID Connect ones (hmac secret, SFTPGo's client
+# secret and its PBKDF2 digest). A file from an older release only gets the
+# keys it lacks appended; nothing it already holds is replaced (a new
+# storage key would make Authelia's database unreadable). The OIDC signing key
+# /etc/authelia/oidc-jwks.pem (RSA 2048, authelia:authelia 0440) is made once.
 sbox_authelia_ensure_secrets() {
   if sbox_dry_run; then
-    log "Would ensure Authelia secrets in ${SBOX_AUTHELIA_SECRETS} (0600 root:root)."
-    return 0
-  fi
-  if [[ -f "${SBOX_AUTHELIA_SECRETS}" ]]; then
-    chmod 0600 "${SBOX_AUTHELIA_SECRETS}"
+    log "Would ensure Authelia secrets in ${SBOX_AUTHELIA_SECRETS} (0600 root:root) and ${SBOX_AUTHELIA_JWKS}."
     return 0
   fi
   install -d -m 0755 /etc/sbox-pack
-  local tmp s1 s2 s3
-  s1=$(openssl rand -hex 48)
-  s2=$(openssl rand -hex 48)
-  s3=$(openssl rand -hex 48)
+  local tmp key
   tmp=$(mktemp)
   (
     umask 077
-    printf 'AUTHELIA_SESSION_SECRET=%s\nAUTHELIA_STORAGE_KEY=%s\nAUTHELIA_JWT_SECRET=%s\n' \
-      "${s1}" "${s2}" "${s3}" >"${tmp}"
+    if [[ -f "${SBOX_AUTHELIA_SECRETS}" ]]; then
+      cat -- "${SBOX_AUTHELIA_SECRETS}" >"${tmp}"
+      [[ ! -s "${tmp}" || "$(tail -c 1 "${tmp}")" == "" ]] || printf '\n' >>"${tmp}"
+    else
+      : >"${tmp}"
+    fi
   )
-  install -m 0600 -o root -g root "${tmp}" "${SBOX_AUTHELIA_SECRETS}"
+  local before
+  before=$(cksum <"${tmp}")
+  for key in AUTHELIA_SESSION_SECRET AUTHELIA_STORAGE_KEY AUTHELIA_JWT_SECRET AUTHELIA_OIDC_HMAC_SECRET; do
+    grep -q "^${key}=." "${tmp}" || printf '%s=%s\n' "${key}" "$(openssl rand -hex 48)" >>"${tmp}"
+  done
+  grep -q '^AUTHELIA_SFTPGO_CLIENT_SECRET=.' "${tmp}" ||
+    printf 'AUTHELIA_SFTPGO_CLIENT_SECRET=%s\n' "$(openssl rand -hex 32)" >>"${tmp}"
+  local csecret hash
+  csecret=$(sed -n 's/^AUTHELIA_SFTPGO_CLIENT_SECRET=//p' "${tmp}" | tail -n 1)
+  if ! grep -q '^AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=.' "${tmp}"; then
+    hash=$(printf '%s\n' "${csecret}" | sbox_authelia_pbkdf2_stdin) || die "could not hash the SFTPGo client secret."
+    [[ "${hash}" == \$pbkdf2-sha512\$* ]] || die "unexpected PBKDF2 digest for the SFTPGo client secret."
+    printf 'AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=%s\n' "${hash}" >>"${tmp}"
+  fi
+  if [[ ! -f "${SBOX_AUTHELIA_SECRETS}" || "$(cksum <"${tmp}")" != "${before}" ]]; then
+    install -m 0600 -o root -g root "${tmp}" "${SBOX_AUTHELIA_SECRETS}"
+  else
+    chmod 0600 "${SBOX_AUTHELIA_SECRETS}"
+  fi
   rm -f -- "${tmp}"
+  if [[ ! -f "${SBOX_AUTHELIA_JWKS}" ]]; then
+    getent passwd authelia >/dev/null 2>&1 || die "the authelia user does not exist yet (install the package first)."
+    install -d -m 0755 -o authelia -g authelia "$(dirname "${SBOX_AUTHELIA_JWKS}")"
+    tmp=$(mktemp)
+    openssl genrsa -out "${tmp}" 2048 >/dev/null 2>&1 || die "openssl could not create the OpenID Connect signing key."
+    install -m 0440 -o authelia -g authelia "${tmp}" "${SBOX_AUTHELIA_JWKS}"
+    rm -f -- "${tmp}"
+    log "Created the OpenID Connect signing key ${SBOX_AUTHELIA_JWKS}."
+  fi
 }
 
 sbox_authelia_host() {
@@ -4619,11 +4808,22 @@ sbox_authelia_render_config() {
     return 0
   fi
   sbox_authelia_ensure_secrets
-  local AUTHELIA_SESSION_SECRET="" AUTHELIA_STORAGE_KEY="" AUTHELIA_JWT_SECRET=""
-  # shellcheck disable=SC1090
-  source "${SBOX_AUTHELIA_SECRETS}"
-  [[ -n "${AUTHELIA_SESSION_SECRET}" && -n "${AUTHELIA_STORAGE_KEY}" && -n "${AUTHELIA_JWT_SECRET}" ]] ||
+  # Read key by key, not sourced: the PBKDF2 digest holds "$" characters.
+  local AUTHELIA_SESSION_SECRET AUTHELIA_STORAGE_KEY AUTHELIA_JWT_SECRET
+  local AUTHELIA_OIDC_HMAC_SECRET AUTHELIA_SFTPGO_CLIENT_SECRET_HASH
+  AUTHELIA_SESSION_SECRET=$(_sbox_authelia_secret_get AUTHELIA_SESSION_SECRET)
+  AUTHELIA_STORAGE_KEY=$(_sbox_authelia_secret_get AUTHELIA_STORAGE_KEY)
+  AUTHELIA_JWT_SECRET=$(_sbox_authelia_secret_get AUTHELIA_JWT_SECRET)
+  AUTHELIA_OIDC_HMAC_SECRET=$(_sbox_authelia_secret_get AUTHELIA_OIDC_HMAC_SECRET)
+  AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=$(_sbox_authelia_secret_get AUTHELIA_SFTPGO_CLIENT_SECRET_HASH)
+  [[ -n "${AUTHELIA_SESSION_SECRET}" && -n "${AUTHELIA_STORAGE_KEY}" && -n "${AUTHELIA_JWT_SECRET}" &&
+    -n "${AUTHELIA_OIDC_HMAC_SECRET}" && -n "${AUTHELIA_SFTPGO_CLIENT_SECRET_HASH}" ]] ||
     die "${SBOX_AUTHELIA_SECRETS} is incomplete."
+  # The signing key goes into the YAML as a block scalar (Authelia takes the
+  # PEM inline only), indented to sit under "key: |" in the template.
+  local jwks
+  jwks=$(sed 's/^/          /' "${SBOX_AUTHELIA_JWKS}") || die "cannot read ${SBOX_AUTHELIA_JWKS}."
+  [[ "${jwks}" == *"PRIVATE KEY"* ]] || die "${SBOX_AUTHELIA_JWKS} is not a PEM private key."
   local content tmp
   content=$(<"${root}/authelia/configuration.yml")
   content=${content//@HOST@/${cookie_host}}
@@ -4631,6 +4831,9 @@ sbox_authelia_render_config() {
   content=${content//@SESSION_SECRET@/${AUTHELIA_SESSION_SECRET}}
   content=${content//@STORAGE_KEY@/${AUTHELIA_STORAGE_KEY}}
   content=${content//@JWT_SECRET@/${AUTHELIA_JWT_SECRET}}
+  content=${content//@OIDC_HMAC_SECRET@/${AUTHELIA_OIDC_HMAC_SECRET}}
+  content=${content//@SFTPGO_CLIENT_SECRET_HASH@/${AUTHELIA_SFTPGO_CLIENT_SECRET_HASH}}
+  content=${content//@OIDC_JWKS_KEY@/${jwks}}
   if [[ "${content}" =~ @[A-Z][A-Z0-9_]*@ ]]; then
     die "authelia/configuration.yml: placeholder ${BASH_REMATCH[0]} has no value"
   fi
@@ -4769,6 +4972,40 @@ sbox_web_host() {
   printf '%s\n' "${host}"
 }
 
+# The subjectAltName of the placeholder certificate. A host name without a
+# dot (sboxvm) is served by Authelia under <host>.local (sbox_authelia_host:
+# Authelia refuses a cookie domain without a dot), and SFTPGo checks that name
+# against this certificate when it fetches the OpenID Connect discovery
+# document, so the .local name must be in it too. An IPv4 address gets an IP
+# entry (a DNS entry never matches an address).
+sbox_selfsigned_san() {
+  local host=$1
+  if [[ "${host}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf 'IP:%s\n' "${host}"
+  elif [[ "${host}" == *.* ]]; then
+    printf 'DNS:%s\n' "${host}"
+  else
+    printf 'DNS:%s,DNS:%s.local\n' "${host}" "${host}"
+  fi
+}
+
+# 0 when certbot manages a Let's Encrypt certificate for the web host (its
+# renewal file exists; sbox-le-install.sh runs certbot with --cert-name <host>).
+# Not an app marker: sudo sbox install letsencrypt is the nginx app's own
+# installer. SBOX_LE_DIR is for tests.
+sbox_letsencrypt_installed() {
+  local host=${1:-$(sbox_web_host)}
+  [[ -f "${SBOX_LE_DIR:-/etc/letsencrypt}/renewal/${host}.conf" ]]
+}
+
+# 0 when the certificate file is self-signed (subject = issuer).
+sbox_cert_selfsigned() {
+  local subject issuer
+  subject=$(openssl x509 -noout -subject -in "$1" 2>/dev/null) || return 1
+  issuer=$(openssl x509 -noout -issuer -in "$1" 2>/dev/null) || return 1
+  [[ "${subject#subject=}" == "${issuer#issuer=}" ]]
+}
+
 # A self-signed placeholder, so the 443 server can start before Let's
 # Encrypt has issued a certificate. An existing certificate is left alone.
 sbox_nginx_selfsigned() {
@@ -4785,11 +5022,28 @@ sbox_nginx_selfsigned() {
   (
     umask 077
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
-      -subj "/CN=${host}" -addext "subjectAltName=DNS:${host}" \
+      -subj "/CN=${host}" -addext "subjectAltName=$(sbox_selfsigned_san "${host}")" \
       -keyout "${dir}/key.pem" -out "${dir}/fullchain.pem" >/dev/null 2>&1
   ) || die "openssl could not create the placeholder certificate for ${host}."
   chmod 0644 "${dir}/fullchain.pem"
   log "Created a self-signed placeholder certificate for ${host} (browsers warn until Let's Encrypt replaces it)."
+}
+
+# Placeholder certificates made before OpenID Connect lack the <host>.local
+# name SFTPGo checks (see sbox_selfsigned_san). Replace such a one, only when
+# it is a self-signed placeholder of a dot-less web host; a real certificate
+# is never touched. Returns 0 when it was replaced (nginx reads it on reload).
+sbox_nginx_selfsigned_san_fix() {
+  local host=$1 dir="${SBOX_NGINX_SSL}/$1"
+  [[ "${host}" != *.* && -f "${dir}/fullchain.pem" && -f "${dir}/key.pem" ]] || return 1
+  sbox_cert_selfsigned "${dir}/fullchain.pem" || return 1
+  openssl x509 -noout -ext subjectAltName -in "${dir}/fullchain.pem" 2>/dev/null | grep -qF "DNS:${host}.local" && return 1
+  if sbox_dry_run; then
+    log "Would replace the placeholder certificate of ${host} with one that also names ${host}.local."
+    return 0
+  fi
+  rm -f -- "${dir}/fullchain.pem" "${dir}/key.pem"
+  sbox_nginx_selfsigned "${host}"
 }
 
 # Delete the self-signed placeholders nothing uses any more: after Let's

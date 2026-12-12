@@ -63,6 +63,50 @@ session:
       authelia_url: "https://@HOST@/authelia"
       default_redirection_url: "https://@HOST@/panel/"
 
+# OpenID Connect provider (single sign-on for apps that have their own login,
+# currently SFTPGo). Clients get their secret as a PBKDF2 digest here; the
+# plain secret lives only in /etc/sbox-pack/authelia-secrets.conf (0600
+# root:root) and in the app's own 0600 env file. The signing key is
+# /etc/authelia/oidc-jwks.pem (RSA 2048, created once); Authelia only accepts
+# a PEM inline, so sbox_authelia_render_config pastes it in here.
+# authorization_policy follows the web login (one_factor or two_factor), so
+# `sudo sbox authelia totp|totp-off` switches the OIDC clients too.
+identity_providers:
+  oidc:
+    hmac_secret: "@OIDC_HMAC_SECRET@"
+    jwks:
+      - key_id: "sbox"
+        algorithm: "RS256"
+        use: "sig"
+        key: |
+@OIDC_JWKS_KEY@
+    claims_policies:
+      sftpgo:
+        id_token:
+          - "preferred_username"
+    clients:
+      - client_id: "sftpgo"
+        client_name: "SFTPGo"
+        client_secret: '@SFTPGO_CLIENT_SECRET_HASH@'
+        public: false
+        authorization_policy: "@POLICY@"
+        claims_policy: "sftpgo"
+        consent_mode: "implicit"
+        require_pkce: false
+        pkce_challenge_method: ""
+        redirect_uris:
+          - "https://@HOST@/sftpgo/web/oidc/redirect"
+          - "https://@HOST@/sftpgo/web/oauth2/redirect"
+        scopes:
+          - "openid"
+          - "profile"
+          - "email"
+        response_types:
+          - "code"
+        grant_types:
+          - "authorization_code"
+        token_endpoint_auth_method: "client_secret_basic"
+
 regulation:
   modes:
     - ip

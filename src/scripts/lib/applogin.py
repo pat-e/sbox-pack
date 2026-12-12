@@ -19,9 +19,10 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       (QBT_SEEDING: queueing off, no limits on
                                       connections and upload slots, ...)
   sftpgo-loaddata JSON USER           write a temporary SFTPGo loaddata JSON
-                                      for USER (stdin: password) so `sftpgo
-                                      initprovider --loaddata-clean` hashes it
-                                      into SQLite without exposing it on CLI
+                                      for USER (random password nobody
+                                      knows: the sign-in is OpenID Connect) so
+                                      `sftpgo initprovider --loaddata-clean`
+                                      creates or updates the record in SQLite
   sftpgo-login BASE USER              SFTPGo WebClient: test login of USER over
                                       HTTP (stdin: password); exit 0 when
                                       redirected to /web/client/files, 1 else
@@ -332,20 +333,26 @@ def qbittorrent_bypass(text: str, cidr: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def sftpgo_loaddata(user: str, password: str) -> str:
+def sftpgo_loaddata(user: str, password: str | None = None) -> str:
     """Render a temporary SFTPGo loaddata JSON for `sftpgo initprovider
-    --loaddata-mode 0 --loaddata-clean` (hashes passwords with argon2id into
-    sftpgo.db and keeps existing shares intact)."""
+    --loaddata-mode 0 --loaddata-clean`: USER's records only (mode 0 adds or
+    updates them in sftpgo.db and leaves shares and everything else intact).
+    SFTPGo signs users in through Authelia (OpenID Connect), which needs the
+    user record to exist but no password; PASSWORD defaults to a random one
+    nobody ever sees, so the password form cannot open it (a record from
+    before OpenID Connect gets its old password replaced). An admin record
+    must exist as well, or SFTPGo redirects every page to its first-admin
+    setup; WebAdmin and the REST API are off, and its password is random too."""
     payload = {
         "admins": [{
             "username": user,
-            "password": password,
+            "password": secrets.token_urlsafe(48),
             "status": 1,
             "permissions": ["*"],
         }],
         "users": [{
             "username": user,
-            "password": password,
+            "password": password if password is not None else secrets.token_urlsafe(48),
             "status": 1,
             "home_dir": "/srv/home",
             "permissions": {"/": ["*"]},
@@ -642,7 +649,7 @@ def main(argv: list[str]) -> int:
         conf = Path(args[0])
         write_atomic(conf, qbittorrent_seeding(conf.read_text(encoding="utf-8")))
     elif cmd == "sftpgo-loaddata" and len(args) == 2:
-        write_atomic(Path(args[0]), sftpgo_loaddata(args[1], secret_from_stdin()))
+        write_atomic(Path(args[0]), sftpgo_loaddata(args[1]))
     elif cmd == "sftpgo-login" and len(args) == 2:
         return sftpgo_login(args[0], args[1], secret_from_stdin())
     elif cmd == "syncthing-setup" and len(args) >= 2 and set(args[2:]) <= {"--first", "--check"}:

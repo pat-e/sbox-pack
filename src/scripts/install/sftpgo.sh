@@ -4,14 +4,17 @@
 # user's ~/docker project.
 #
 # What it sets up:
-#   - ~/docker/sftpgo (SQLite database with the master user's argon2id login
-#     and share records; managed by sbox logins / sbox passwd)
+#   - ~/docker/sftpgo (SQLite database with the master user's record and the
+#     share records; oidc.env and ca-bundle.pem for the OpenID Connect sign-in)
 #   - the container on 127.0.0.1:8089, WebClient + public shares only (SFTP,
 #     FTP, WebDAV, WebAdmin, and REST API disabled), mounting ~ as /srv/home
 #     on the isolated "browser" Docker network
-#   - nginx: /sftpgo behind the web login (plus SFTPGo WebClient's own); only
-#     public shares (/sftpgo/web/client/pubshares/) and static UI assets
-#     (/sftpgo/static/) bypass basic auth (docs/apps/sftpgo.md)
+#   - sign-in through Authelia (OpenID Connect, "Sign in with OpenID"): no
+#     second password and no prompt for the master password; the master
+#     user's record in sftpgo.db gets a random password nobody knows
+#   - nginx: /sftpgo behind the web login (Authelia); only public shares
+#     (/sftpgo/web/client/pubshares/) and static UI assets (/sftpgo/static/)
+#     bypass it (docs/apps/sftpgo.md)
 #
 # Usage: sftpgo.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -38,4 +41,8 @@ log "sftpgo app: SFTPGo WebClient in ~/docker."
 
 sbox_docker_app_install sftpgo
 sbox_app_login sftpgo fresh
-sbox_note "sftpgo app done: https://$(sbox_web_host)/sftpgo/ (master user and password: nginx web login, then SFTPGo WebClient's own; public shares at /sftpgo/web/client/pubshares/<id>/browse)"
+sbox_note "sftpgo app done: https://$(sbox_web_host)/sftpgo/ (sign in with \"Sign in with OpenID\": your Authelia login, no second password; public shares at /sftpgo/web/client/pubshares/<id>/browse)"
+if ! sbox_letsencrypt_installed; then
+  warn "SFTPGo's sign-in goes through Authelia and currently trusts this server's temporary self-signed certificate. Run: sudo sbox install letsencrypt (needs a public host name); it switches SFTPGo to the real certificate by itself."
+  sbox_note "SFTPGo trusts the temporary self-signed certificate until Let's Encrypt is installed (sudo sbox install letsencrypt); that switches SFTPGo over by itself."
+fi

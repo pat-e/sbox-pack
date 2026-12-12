@@ -27,7 +27,7 @@ Only the locations below skip `snippets/auth.conf`:
 | `/.well-known/acme-challenge/` (port 80) | Let's Encrypt HTTP-01 validation |
 | `= /authelia`, `^~ /authelia/` | Authelia login portal, TOTP verification, and `/authelia/logout` endpoint |
 | `= /rtorrent-add/php/addtorrent.php` | Add-only second door for browser add-ons (e.g. Torrent to Web), guarded by its own random HTTP Basic Auth token in `/etc/htpasswd.d/rtorrent-add` (`~/rtorrent-door.txt`, never the master password), CSRF check, `limit_req`, `GET`/`POST` only, `2 MB` body cap, and fail2ban `nginx-http-auth`. Managed via `sudo sbox rtorrent add-door on\|off\|rotate\|status` |
-| `^~ /sftpgo/static/`, `^~ /sftpgo/web/client/pubshares/` (`GET`/`HEAD`, plus `POST` ≤ 64 KB for share unlock/zip) | Public read-only share links (valid share ID required; `/dirs` and `/login` rate-limited, file downloads/streams unbuffered and unlimited). WebClient (`/sftpgo/`) remains behind Authelia + SFTPGo's login ([sftpgo.md](sftpgo.md)) |
+| `^~ /sftpgo/static/`, `^~ /sftpgo/web/client/pubshares/` (`GET`/`HEAD`, plus `POST` ≤ 64 KB for share unlock/zip) | Public read-only share links (valid share ID required; `/dirs` and `/login` rate-limited, file downloads/streams unbuffered and unlimited). WebClient (`/sftpgo/`) stays behind Authelia + Authelia OIDC SSO ([sftpgo.md](sftpgo.md)) |
 | `/jellyfin` | Uses Jellyfin's own auth so TV/mobile clients work. `/jellyfin/startup*` stays behind Authelia to protect the first-run wizard |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | Authenticated by Sonarr's API key (returns `401` without it) |
 | `/prowlarr/api/` | Authenticated by Prowlarr's API key (returns `401` without it) |
@@ -50,7 +50,7 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/qbittorrent/` | `qbittorrent` | `http://127.0.0.1:10767/` (prefix stripped) | Authelia (container bypasses login for Docker gateway; internal clients use master login) |
 | `/qui/` | `qui` | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | Authelia + qui login |
 | `/syncthing/` | `syncthing` | `http://127.0.0.1:8384/` (prefix stripped) | Authelia |
-| `/sftpgo` | `sftpgo` | `http://127.0.0.1:8089` (`web_root /sftpgo`) | Authelia + SFTPGo WebClient login (public shares under `/sftpgo/web/client/pubshares/`) |
+| `/sftpgo` | `sftpgo` | `http://127.0.0.1:8089` (`web_root /sftpgo`) | Authelia + Authelia OIDC SSO (public shares under `/sftpgo/web/client/pubshares/`) |
 | `/ftp/` | `filezilla` | `https://127.0.0.1:5800/` (TLS inside container) | Authelia |
 | `/jdown/` | `jdownloader` | `https://127.0.0.1:5801/` (TLS inside container) | Authelia |
 | `/jellyfin` | `jellyfin` | `http://127.0.0.1:8096` (`BaseUrl /jellyfin`) | Jellyfin login (`/jellyfin/startup*` behind Authelia) |

@@ -66,7 +66,7 @@ The TUI creates a master account — or adopts an existing login user (such as t
 
 **Single sign-on & 2FA:** once authenticated at `https://<host>/authelia/`, Sonarr, Prowlarr, SABnzbd, Syncthing, ruTorrent, FileZilla, JDownloader, the dashboard, and qBittorrent open without a second browser prompt. During install you can enroll TOTP right away (Terminal QR + Base32 key, or Browser) or later via `sudo sbox authelia totp`, and disable it anytime with `sudo sbox authelia totp-off`. Apps that cannot delegate auth to nginx use the master username and password directly:
 - **qui** and **Jellyfin** have their own login screens.
-- **SFTPGo** sits behind both Authelia and its own WebClient login because it has full read/write access to the master home directory (share links remain public; see [apps/sftpgo.md](apps/sftpgo.md)).
+- **SFTPGo** uses Authelia OpenID Connect SSO (**Sign in with OpenID**, 1 click when already signed into Authelia; no second password, share links remain public; see [apps/sftpgo.md](apps/sftpgo.md)).
 - **Sonarr / Prowlarr** authenticate to qBittorrent and rTorrent using the master login; **qui** connects to qBittorrent via API key.
 
 Only password hashes are stored. Run `sudo sbox logins` to re-apply app logins at any time.
@@ -143,7 +143,7 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 
 `sudo sbox passwd <master>` prompts twice and updates:
 - Linux login (SSH, sudo, FTP), Authelia (`/etc/authelia/users_database.yml`, Argon2id), and rTorrent XMLRPC htpasswd.
-- App logins for SFTPGo, qui, Jellyfin (before its setup wizard completes), and qBittorrent.
+- App logins for qui, Jellyfin (before its setup wizard completes), and qBittorrent.
 - Download client credentials in Sonarr and Prowlarr that connect to local qBittorrent or rTorrent as the master user.
 
 At the end, it prints anything you still need to update manually (external FTP/mobile clients, saved browser passwords, or qui if configured with a password instead of qBittorrent's API key). Re-running with the same password re-applies it to any app that failed.
@@ -155,7 +155,7 @@ At the end, it prints anything you still need to update manually (external FTP/m
 1. **Self-update:** fetches the newest tag from `SBOX_GIT_URL` (`/etc/sbox-pack/sbox.conf`), verifies every file against `SHA256SUMS`, keeps the previous copy in `/opt/sbox-pack.prev` for `sbox rollback`, and switches `/opt/sbox-pack`. Final releases only track final tags; `-rc` releases also track newer pre-releases. Use `--to <tag>` to target a specific newer tag.
 2. **Migrations:** runs new config migrations in `scripts/migrations/` once each.
 3. **System packages:** `apt-get full-upgrade` (keeps modified config files).
-4. **App hooks:** runs per-app update hooks (`rclone`, `syncthing`).
+4. **App hooks:** runs per-app update hooks (`rclone`, `syncthing`, `sftpgo`).
 5. **Docker images:** checks remote digests via `docker buildx imagetools inspect` and pulls only images that actually changed (with retries on registry rate limits). Each updated app is stopped, its config backed up to `~/backup/docker/<app>-before-update.7z` (skip with `--no-backup`), and recreated on the new image. Unchanged containers stay running, and dangling images are pruned.
 6. **Refresh:** reloads firewall, fail2ban, dashboard config, `~/step_by_step_guide.txt`, and writes **`~/rollback_steps.txt`** with the exact steps to return to the previous release (including any manual commands to undo migrations that ran during that upgrade; same-version package/container updates leave `~/rollback_steps.txt` untouched).
 

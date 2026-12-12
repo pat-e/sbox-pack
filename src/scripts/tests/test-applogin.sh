@@ -5,8 +5,10 @@
 #   qBittorrent, SFTPGo, Syncthing, Sonarr, Prowlarr and qui. Single
 #   sign-on: Sonarr/Prowlarr External (API still needs the key), Syncthing
 #   without a GUI login, qBittorrent open only for the gateway nginx uses;
-#   SFTPGo, qui and qBittorrent (for other containers) take the master
-#   login and refuse a wrong one. `sbox logins` re-applies and
+#   SFTPGo signs in through Authelia (OpenID Connect: the whole redirect
+#   flow through nginx, the container reaching nginx by host-gateway; its
+#   own password form is closed); qui and qBittorrent (for other containers)
+#   take the master login and refuse a wrong one. `sbox logins` re-applies and
 #   refuses a wrong master password; migration 0005 converts an old setup.
 #   Sonarr gets ~/tv as its root folder (install, migration 0012). Jellyfin (a 1 GB image) is left out; its wizard helper
 #   is the same code path as the others (applogin.py).
@@ -60,6 +62,13 @@ for i in $(seq 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
 docker info >/dev/null 2>&1 || { tail -n 20 /tmp/dockerd.log; fail "dockerd did not start"; }
 ok "nginx and docker installed, Docker daemon running"
 
+# SFTPGo fetches Authelia's OpenID Connect discovery document through nginx
+# when it starts, so both run (no systemd here) before the apps are installed.
+(runuser -u authelia -- authelia --config /etc/authelia/configuration.yml >/tmp/authelia.log 2>&1 &)
+for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:9091/authelia/api/health && break; sleep 0.3; done
+curl -fsS http://127.0.0.1:9091/authelia/api/health >/dev/null || { cat /tmp/authelia.log; fail "authelia did not start"; }
+nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t before the apps"; }
+nginx
 export SBOX_NONINTERACTIVE=1 SBOX_MASTER_PASSWORD_FILE=/root/pw
 sbox install qbittorrent sftpgo syncthing sonarr prowlarr qui >/tmp/apps.out 2>&1 || { tail -n 40 /tmp/apps.out; fail "sbox install of the login apps"; }
 if grep -qF -f /root/pw /tmp/apps.out /var/log/sbox-pack/install.log /home/seed/install_log.txt; then fail "the password was printed or logged"; fi
@@ -73,6 +82,19 @@ qbt_login() { curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=s
 sg_login() {
   printf '%s\n' "$1" | python3 -I /opt/sbox-pack/scripts/lib/applogin.py sftpgo-login http://127.0.0.1:8089/sftpgo seed >/dev/null 2>&1
 }
+# SFTPGo through Authelia: log in at Authelia with $1, then follow the
+# OpenID Connect flow from SFTPGo's "Sign in with OpenID" button; 0 when it
+# ends in the WebClient's file list. The name is Authelia's cookie host
+# (.local added to a name without a dot), resolved to this host.
+sg_host=$(. /etc/sbox-pack/sbox.conf; printf '%s' "${SBOX_WEB_HOST:-${SBOX_HOSTNAME}}")
+case "${sg_host}" in *.*) sg_ahost=${sg_host} ;; *) sg_ahost=${sg_host}.local ;; esac
+sg_curl() { curl -sk --resolve "${sg_ahost}:443:127.0.0.1" "$@"; }
+sg_oidc() {
+  rm -f /tmp/sgcj
+  [ "$(sg_curl -c /tmp/sgcj -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -d "{\"username\":\"seed\",\"password\":\"$1\"}" "https://${sg_ahost}/authelia/api/firstfactor")" = 200 ] || return 1
+  [ "$(sg_curl -b /tmp/sgcj -c /tmp/sgcj -L -o /dev/null -w '%{url_effective}' "https://${sg_ahost}/sftpgo/web/client/oidclogin")" = "https://${sg_ahost}/sftpgo/web/client/files" ]
+}
 check_access() {
   local got
   # qBittorrent: no login from the gateway (nginx); other containers log in.
@@ -83,9 +105,16 @@ check_access() {
   [ "${got}" = 204 ] || fail "qbittorrent refuses the master login from another container: ${got}"
   got=$(docker exec prowlarr curl -s -o /dev/null -w '%{http_code}' --data-urlencode username=seed --data-urlencode "password=wrong" -H 'Referer: http://qbittorrent:10767' http://qbittorrent:10767/api/v2/auth/login)
   [ "${got}" = 401 ] || fail "qbittorrent takes a wrong password from another container: ${got}"
-  # SFTPGo: WebClient login (behind nginx basic auth), WebAdmin and REST API off.
-  sg_login "${pw}" || fail "sftpgo refuses the master login"
-  ! sg_login wrong || fail "sftpgo takes a wrong password"
+  # SFTPGo: signs in through Authelia (OpenID Connect) and nowhere else: its
+  # own password form is closed (the record's password is random), WebAdmin
+  # and REST API are off.
+  sg_oidc "${pw}" || fail "sftpgo: the sign-in through Authelia does not end in the WebClient"
+  ! sg_oidc wrong || fail "sftpgo: signed in with a wrong Authelia password"
+  ! sg_login "${pw}" || fail "sftpgo takes the master password in its own form"
+  [ "$(code http://127.0.0.1:8089/sftpgo/web/client/login | head -c 3)" = 200 ] && curl -s http://127.0.0.1:8089/sftpgo/web/client/login | grep -q 'oidclogin' || fail "sftpgo: no OpenID button on the login page"
+  grep -qx 'SSL_CERT_FILE=/var/lib/sftpgo/ca-bundle.pem' /home/seed/docker/sftpgo/oidc.env && [ "$(stat -c '%a %U' /home/seed/docker/sftpgo/oidc.env)" = "600 seed" ] || fail "sftpgo oidc.env"
+  if grep -qs 'CLIENT_SECRET' /home/seed/docker/.env /home/seed/docker/docker-compose.yml; then fail "the SFTPGo client secret is in ~/docker/.env or docker-compose.yml"; fi
+  grep -qF -f <(sed -n 's/^AUTHELIA_SFTPGO_CLIENT_SECRET=//p' /etc/sbox-pack/authelia-secrets.conf) /home/seed/docker/sftpgo/oidc.env || fail "oidc.env does not hold Authelia's client secret"
   [ "$(code http://127.0.0.1:8089/api/v2/token)" = 404 ] && [ "$(code http://127.0.0.1:8089/sftpgo/web/admin/login)" = 404 ] || fail "sftpgo exposes admin or REST API"
   # Syncthing: no GUI login of its own.
   if grep -q '<user>\|<password>' /home/seed/docker/syncthing/config.xml; then fail "syncthing still has a GUI login"; fi
@@ -118,9 +147,9 @@ nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t with the sftpgo lo
 if pgrep -x nginx >/dev/null; then nginx -s reload; else nginx; fi
 sleep 1
 ( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "$(cat /root/pw)" >/root/netrc )
-sgurl=https://127.0.0.1/sftpgo
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${sgurl}/web/client/login")" = 401 ] || fail "sftpgo: login page without the web login"
-[ "$(curl -sk --netrc-file /root/netrc -o /dev/null -w '%{http_code}' "${sgurl}/web/client/login")" = 200 ] || fail "sftpgo: login page with the web login"
+sgurl=https://${sg_ahost}/sftpgo
+[ "$(sg_curl -o /dev/null -w '%{http_code}' "${sgurl}/web/client/login")" = 302 ] || fail "sftpgo: login page without the web login"
+sg_oidc "${pw}" && [ "$(sg_curl -b /tmp/sgcj -o /dev/null -w '%{http_code}' "${sgurl}/web/client/login")" = 200 ] || fail "sftpgo: login page with the web login"
 install -d -o seed -g seed /home/seed/sgshare
 head -c 300000 /dev/urandom >/home/seed/sgshare/clip.mkv; chown seed:seed /home/seed/sgshare/clip.mkv
 docker stop sftpgo >/dev/null
@@ -129,16 +158,16 @@ chown seed:seed /home/seed/docker/sftpgo/.share.json
 runuser -u seed -- docker compose -f /home/seed/docker/docker-compose.yml --env-file /home/seed/docker/.env run --rm --no-deps -T sftpgo \
   sftpgo initprovider --loaddata-from /var/lib/sftpgo/.share.json --loaddata-mode 0 --loaddata-clean >/dev/null
 docker start sftpgo >/dev/null && wait_apps
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${sgurl}/web/client/pubshares/testclip1/browse")" = 200 ] || fail "sftpgo: public share browse page"
-curl -sk "${sgurl}/web/client/pubshares/testclip1/dirs?path=" | grep -q 'clip.mkv' || fail "sftpgo: public share /dirs JSON"
-got=$(curl -sk -I -w '%{http_code} %{content_type}' -o /tmp/sghead "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")
+[ "$(sg_curl -o /dev/null -w '%{http_code}' "${sgurl}/web/client/pubshares/testclip1/browse")" = 200 ] || fail "sftpgo: public share browse page"
+sg_curl "${sgurl}/web/client/pubshares/testclip1/dirs?path=" | grep -q 'clip.mkv' || fail "sftpgo: public share /dirs JSON"
+got=$(sg_curl -I -w '%{http_code} %{content_type}' -o /tmp/sghead "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")
 [ "$got" = "200 video/matroska" ] && grep -qi '^accept-ranges: bytes' /tmp/sghead || fail "sftpgo: direct file link (HEAD): $got $(cat /tmp/sghead)"
-[ "$(curl -sk -o /tmp/sgpart -w '%{http_code}' -r 0-99 "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")" = 206 ] && cmp -s /tmp/sgpart <(head -c 100 /home/seed/sgshare/clip.mkv) || fail "sftpgo: Range on direct file link"
-curl -sk -o /tmp/sgfull "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv" && cmp -s /tmp/sgfull /home/seed/sgshare/clip.mkv || fail "sftpgo: full direct file download"
+[ "$(sg_curl -o /tmp/sgpart -w '%{http_code}' -r 0-99 "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")" = 206 ] && cmp -s /tmp/sgpart <(head -c 100 /home/seed/sgshare/clip.mkv) || fail "sftpgo: Range on direct file link"
+sg_curl -o /tmp/sgfull "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv" && cmp -s /tmp/sgfull /home/seed/sgshare/clip.mkv || fail "sftpgo: full direct file download"
 for m in DELETE PUT PATCH; do
-  [ "$(curl -sk -o /dev/null -w '%{http_code}' -X "$m" --data x "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")" = 403 ] || fail "sftpgo: ${m} on a share"
+  [ "$(sg_curl -o /dev/null -w '%{http_code}' -X "$m" --data x "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")" = 403 ] || fail "sftpgo: ${m} on a share"
 done
-[ "$(curl -sk -o /dev/null -w '%{http_code}' "${sgurl}/web/client/pubshares/nope1234/browse")" = 404 ] || fail "sftpgo: unknown share"
+[ "$(sg_curl -o /dev/null -w '%{http_code}' "${sgurl}/web/client/pubshares/nope1234/browse")" = 404 ] || fail "sftpgo: unknown share"
 rm -rf /home/seed/sgshare /tmp/sghead /tmp/sgpart /tmp/sgfull
 grep -q 'Sonarr: no second login; the web login is enough (single sign-on)' /home/seed/install_log.txt || fail "no single sign-on note"
 grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf | grep -qx 'Username=seed' || fail "qBittorrent.conf has no [WebUI] Username=seed"
@@ -167,7 +196,7 @@ curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_conne
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; SFTPGo (WebClient login behind nginx basic auth, public folder shares with direct links and HTTP Range, read-only), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; SFTPGo (signs in through Authelia/OpenID Connect only, its password form closed, no client secret in ~/docker/.env or the compose file; public folder shares with direct links and HTTP Range, read-only), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
 # Docker networks (docs/apps/network.md): Syncthing alone on its own,
 # SFTPGo on "browser", Prowlarr on the shared one and on
@@ -290,12 +319,13 @@ curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=set_config&section=servers&keyw
 got=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 8.8.8.8' http://127.0.0.1:65080/sabnzbd/)
 [ "${got}" = 403 ] || fail "SABnzbd took a public X-Forwarded-For (${got}): this check no longer tests anything"
 if pgrep -x nginx >/dev/null; then nginx -s reload; else nginx; fi
-( umask 077; printf 'machine 127.0.0.1 login seed password %s\n' "${pw}" >/root/netrc )
 sleep 1
-got=$(curl -sk --netrc-file /root/netrc -o /tmp/sabpage -w '%{http_code}' -H 'X-Forwarded-For: 8.8.8.8' https://127.0.0.1/sabnzbd/)
+# Through nginx with an Authelia session (the cookie jar sg_oidc leaves).
+sg_oidc "${pw}" || fail "Authelia login for the SABnzbd check"
+got=$(sg_curl -b /tmp/sgcj -o /tmp/sabpage -w '%{http_code}' -H 'X-Forwarded-For: 8.8.8.8' "https://${sg_ahost}/sabnzbd/")
 [ "${got}" = 200 ] && ! grep -q 'access denied' /tmp/sabpage || { head -c 300 /tmp/sabpage; fail "SABnzbd through nginx: ${got}"; }
-got=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/sabnzbd/)
-[ "${got}" = 401 ] || fail "SABnzbd through nginx without the web login: ${got}"
+got=$(sg_curl -o /dev/null -w '%{http_code}' "https://${sg_ahost}/sabnzbd/")
+[ "${got}" = 302 ] || fail "SABnzbd through nginx without the web login: ${got}"
 curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=servers&keyword=dummy&output=json&apikey=${skey}" >/dev/null
 wl() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=get_config&section=misc&keyword=host_whitelist&output=json&apikey=${skey}" | python3 -c 'import json, sys; print(",".join(json.load(sys.stdin)["config"]["misc"]["host_whitelist"]))'; }
 own=$(wl | tr ',' '\n' | grep -vx sabnzbd | paste -sd, -)
@@ -633,10 +663,10 @@ wait_apps
 check_access
 python3 /tmp/arrsaved.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" >/tmp/saved.out 2>&1 && python3 /tmp/arrsaved.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" >>/tmp/saved.out 2>&1 ||
   { cat /tmp/saved.out; fail "a saved download client in Sonarr or Prowlarr fails with the new password"; }
-! sg_login "${oldpw}" || fail "sftpgo still takes the old password"
+! sg_oidc "${oldpw}" || fail "sftpgo: Authelia still takes the old password"
 [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:10334/qui/api/auth/login)" = 401 ] || fail "qui still takes the old password"
 grep -q 'Change by hand: qui: its qBittorrent instance, only if it logs in with user and password' /home/seed/install_log.txt || fail "no qui note after sbox passwd"
-ok "sbox passwd <master> with the apps running: qBittorrent, SFTPGo and qui take the new password (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
+ok "sbox passwd <master> with the apps running: qBittorrent and qui take the new password and SFTPGo's Authelia sign-in follows it (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
 
 # BBR (base app, migration 0016). This privileged test container has its
 # own network namespace, so switching the value here leaves the host alone.

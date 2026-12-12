@@ -8,6 +8,14 @@
 # to the master user. Built-in brute-force defender watches real client IPs via
 # X-Forwarded-For from host nginx.
 #
+# Sign-in: OpenID Connect through Authelia. The settings that hold the client
+# secret are in ~/docker/sftpgo/oidc.env (0600, written by sbox-pack's
+# sbox_sftpgo_oidc_refresh; required: false so a server without Authelia or a
+# fresh install still starts), never in this file or ~/docker/.env. extra_hosts
+# makes the web host name (SBOX_AUTHELIA_HOST in ~/docker/.env) resolve to the
+# Docker host, so SFTPGo reaches nginx on port 443 directly (a Cloudflare
+# proxy, NAT without hairpinning or a ".local" name stay out of the way).
+#
 # Network "browser" (docs/apps/network.md): reaches the internet, but none of
 # the *arr apps, download clients, or Syncthing.
 services:
@@ -18,6 +26,11 @@ services:
     profiles: ["sftpgo"]
     restart: unless-stopped
     user: "${PUID}:${PGID}"
+    env_file:
+      - path: ./sftpgo/oidc.env
+        required: false
+    extra_hosts:
+      - "${SBOX_AUTHELIA_HOST:-authelia.invalid}:host-gateway"
     environment:
       - TZ=${TZ}
       - SFTPGO_SFTPD__BINDINGS__0__PORT=0

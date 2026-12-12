@@ -342,6 +342,60 @@ right=$(acurl -c /root/authelia.cookies -o /dev/null -w '%{http_code}' -X POST -
 rm -f /etc/nginx/apps/zz-test.conf; nginx -s reload
 ok "authelia: bare-metal APT repo, Argon2id users_database.yml, TOTP cli/totp-off, live auth_request redirect & session cookie"
 
+# Authelia as an OpenID Connect provider (SFTPGo's sign-in): the secrets and
+# the signing key exist with the right modes, the client secret's digest is
+# the one Authelia validates, the plain secret is only in the secrets file,
+# and the discovery document answers on the cookie host through nginx.
+sec=/etc/sbox-pack/authelia-secrets.conf
+for k in AUTHELIA_SESSION_SECRET AUTHELIA_STORAGE_KEY AUTHELIA_JWT_SECRET AUTHELIA_OIDC_HMAC_SECRET AUTHELIA_SFTPGO_CLIENT_SECRET AUTHELIA_SFTPGO_CLIENT_SECRET_HASH; do
+  [ "$(grep -c "^$k=." $sec)" = 1 ] || fail "$sec: $k missing or twice"
+done
+[ "$(stat -c '%a %U %G' /etc/authelia/oidc-jwks.pem)" = "440 authelia authelia" ] || fail "oidc-jwks.pem perms: $(stat -c '%a %U %G' /etc/authelia/oidc-jwks.pem)"
+openssl rsa -in /etc/authelia/oidc-jwks.pem -noout -check -text 2>/dev/null | grep -q 'Private-Key: (2048 bit' || fail "oidc-jwks.pem is not an RSA 2048 key"
+cs=$(sed -n 's/^AUTHELIA_SFTPGO_CLIENT_SECRET=//p' $sec)
+ch=$(sed -n 's/^AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=//p' $sec)
+case "$ch" in '$pbkdf2-sha512$310000$'*) ;; *) fail "client secret digest: $ch" ;; esac
+authelia crypto hash validate --password "$cs" "$ch" >/dev/null 2>&1 || fail "authelia does not validate the client secret digest"
+if grep -qF -e "$cs" /etc/authelia/configuration.yml; then fail "the plain SFTPGo client secret is in configuration.yml"; fi
+grep -qF -e "$ch" /etc/authelia/configuration.yml || fail "configuration.yml lacks the client secret digest"
+runuser -u authelia -- authelia validate-config --config /etc/authelia/configuration.yml >/dev/null 2>&1 || fail "authelia validate-config with the OIDC block"
+# Authelia's cookie host: the web host, with ".local" added to a name without a dot.
+case "$host" in *.*) chost=$host ;; *) chost=$host.local ;; esac
+ocurl() { curl -sk --resolve "$chost:443:127.0.0.1" "$@"; }
+oidc=$(ocurl "https://$chost/authelia/.well-known/openid-configuration") || fail "OIDC discovery: curl"
+python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+for k in ("issuer", "authorization_endpoint", "token_endpoint", "jwks_uri"):
+    assert isinstance(d.get(k), str) and d[k].startswith("https://" + sys.argv[1] + "/authelia"), (k, d.get(k))
+assert "code" in d["response_types_supported"] and "client_secret_basic" in d["token_endpoint_auth_methods_supported"]
+' "$chost" <<<"$oidc" || fail "OIDC discovery document: ${oidc:0:300}"
+ocurl "https://$chost/authelia/jwks.json" | python3 -I -c 'import json, sys; k = json.load(sys.stdin)["keys"]; assert k and k[0]["kid"] == "sbox" and k[0]["alg"] == "RS256"' || fail "OIDC jwks.json"
+# Authelia's policy switch also covers the OIDC client's authorization_policy.
+grep -A12 'client_id: "sftpgo"' /etc/authelia/configuration.yml | grep -qx '        authorization_policy: "one_factor"' || fail "sftpgo client policy is not one_factor"
+ok "authelia OpenID Connect: secrets, signing key, digest validates, discovery + jwks"
+
+# Migration 0035 on a server from before OpenID Connect: the old three
+# secrets stay as they are, the new ones and the key are made, the config is
+# rendered anew and valid. The files are put back afterwards, so the running
+# Authelia and its sessions below are not disturbed.
+cp -a $sec /root/sec.keep; cp -a /etc/authelia/oidc-jwks.pem /root/jwks.keep; cp -a /etc/authelia/configuration.yml /root/auconf.keep
+old3=$(grep -E '^AUTHELIA_(SESSION_SECRET|STORAGE_KEY|JWT_SECRET)=' $sec)
+sed -i -E '/^AUTHELIA_(OIDC|SFTPGO)/d' $sec; rm -f /etc/authelia/oidc-jwks.pem
+bash /opt/sbox-pack/scripts/migrations/0035-sftpgo-oidc.sh >/tmp/mig35.out 2>&1 || { tail -n 20 /tmp/mig35.out; fail "migration 0035"; }
+[ "$(grep -E '^AUTHELIA_(SESSION_SECRET|STORAGE_KEY|JWT_SECRET)=' $sec)" = "$old3" ] || fail "migration 0035 changed the old secrets"
+[ "$(grep -c '^AUTHELIA_' $sec)" = 6 ] && [ "$(stat -c '%a' $sec)" = 600 ] && [ -f /etc/authelia/oidc-jwks.pem ] || fail "migration 0035: secrets/key not made"
+runuser -u authelia -- authelia validate-config --config /etc/authelia/configuration.yml >/dev/null 2>&1 || fail "validate-config after migration 0035"
+bash /opt/sbox-pack/scripts/migrations/0035-sftpgo-oidc.sh >/tmp/mig35.out 2>&1 || fail "migration 0035 again"
+[ "$(grep -c '^AUTHELIA_' $sec)" = 6 ] || fail "migration 0035 is not idempotent"
+cs2=$(sed -n 's/^AUTHELIA_SFTPGO_CLIENT_SECRET=//p' $sec)
+bash /opt/sbox-pack/scripts/migrations/0035-sftpgo-oidc.sh >/dev/null 2>&1
+[ "$(sed -n 's/^AUTHELIA_SFTPGO_CLIENT_SECRET=//p' $sec)" = "$cs2" ] || fail "migration 0035 replaced the client secret"
+install -m 0600 -o root -g root /root/sec.keep $sec; install -m 0440 -o authelia -g authelia /root/jwks.keep /etc/authelia/oidc-jwks.pem
+install -m 0440 -o authelia -g authelia /root/auconf.keep /etc/authelia/configuration.yml
+rm -f /root/sec.keep /root/jwks.keep /root/auconf.keep /tmp/mig35.out
+ok "migration 0035: old secrets kept, OIDC secrets and key made once, config valid, idempotent"
+
 # Every app location in the repo, loaded together (as with every app
 # installed): nginx -t, then each one's auth as its comment states it.
 # Nothing listens behind them, so a location without auth answers 502 (or its

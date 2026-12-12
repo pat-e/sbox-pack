@@ -10,16 +10,20 @@ sbox-pack runs **`drakkan/sftpgo:latest`** (the official image of [SFTPGo](https
 
 ## Authentication model
 
-Because SFTPGo can read, write, move, and delete anything in the master home directory, the WebClient (`/sftpgo/`) requires **two logins**:
+The WebClient (`/sftpgo/`) uses **Authelia** at two levels — without ever asking for a second password:
 
-1. **nginx basic auth** (`snippets/auth.conf`, master user and password).
-2. **SFTPGo WebClient's own login** (same master user and password, hashed with `argon2id` in `~/docker/sftpgo/sftpgo.db`).
+1. **Reverse-proxy gate:** `/sftpgo` includes `snippets/auth.conf`, so nginx redirects unauthenticated visitors to `https://<host>/authelia/` before requests reach SFTPGo.
+2. **OpenID Connect (OIDC) SSO:** SFTPGo's WebClient shows only the **"Sign in with OpenID"** button (`ENABLED_LOGIN_METHODS=2`) and delegates sign-in to Authelia (`https://<host>/authelia`). When you already have an active Authelia session (1FA or 2FA TOTP + 30-day Remember Me), clicking that button signs you straight in without a consent prompt (`consent_mode: implicit`).
 
-Brute-force protection runs at both layers: fail2ban watches nginx basic auth (`nginx-http-auth`) and rate-limited share paths (`nginx-limit-req`), while SFTPGo's built-in Defender (`SFTPGO_DEFENDER__ENABLED=true`) bans repeated wrong logins per real client IP (`X-Forwarded-For`).
+Because SFTPGo requires an internal user record in `~/docker/sftpgo/sftpgo.db` to map the `preferred_username` claim to `/srv/home`, sbox-pack seeds the master account with an unprinted random password (so password login is unusable and `sudo sbox install sftpgo` never prompts for your master password).
+
+**TLS & internal routing:** SFTPGo talks to Authelia's OIDC discovery/token endpoints over HTTPS via `extra_hosts` (`<host>:host-gateway`), going straight to host nginx on port 443 (so Cloudflare proxies, NAT without hairpinning, and `.local` hostnames work). Its CA bundle (`~/docker/sftpgo/ca-bundle.pem`, `SSL_CERT_FILE`) combines Debian's system CAs with nginx's current certificate — so it works on a fresh server with the temporary self-signed placeholder certificate, warns you in `~/step_by_step_guide.txt` until `sudo sbox install letsencrypt` is run, and switches automatically to Let's Encrypt once installed.
+
+Brute-force protection runs at both layers: Authelia's built-in `regulation` + fail2ban (`[authelia]` and `nginx-limit-req` on share paths), plus SFTPGo's built-in Defender (`SFTPGO_DEFENDER__ENABLED=true`) per real client IP (`X-Forwarded-For`).
 
 ## Public share endpoints
 
-Only the paths needed for public share links bypass nginx basic auth; everything else under `/sftpgo` stays behind basic auth:
+Only the paths needed for public share links bypass Authelia; everything else under `/sftpgo` stays behind `snippets/auth.conf`:
 
 | Location (config file) | Purpose | Methods | Rate limit |
 |---|---|---|---|
@@ -35,7 +39,7 @@ Guardrails on these public paths:
 
 ## Creating shares and playing in MPV
 
-1. Open `https://<host>/sftpgo/` and log in with your master user and password.
+1. Open `https://<host>/sftpgo/` and click **Sign in with OpenID** (uses your active Authelia session).
 2. Go to **Shares → Add** (or click the share icon on a folder/file), choose **Read** scope, optional expiry, and optional password.
 3. Click the share's link icon and copy the **Single directory** link (`.../web/client/pubshares/<id>/browse`).
 4. Open that share link in any browser (no server login needed). Right-click any file → **Copy Link Address** and pass it directly to `mpv`:
@@ -53,14 +57,17 @@ curl -s -o /dev/null -w '%{http_code}\n' -r 0-99 'https://box.example.com/sftpgo
 
 Expect `200` with `Accept-Ranges: bytes` on the first command and `206` on the second.
 
-## Files and password sync
+## Files and OIDC refresh
 
 | Path | Role |
 |---|---|
-| `~/docker/sftpgo/sftpgo.db` | SQLite database (master account argon2id hash + share links); existing shares are preserved across password rotations |
+| `~/docker/sftpgo/sftpgo.db` | SQLite database (master account record with random unused password + share links); existing shares are preserved across updates |
+| `~/docker/sftpgo/oidc.env` | Mode `0600` Compose `env_file` with OIDC client secret, endpoints, and `SSL_CERT_FILE` |
+| `~/docker/sftpgo/ca-bundle.pem` | System CAs + current nginx cert for SFTPGo's OIDC HTTPS calls (refreshed on `sbox update` and `sbox install letsencrypt`) |
+| `/etc/authelia/oidc-jwks.pem` | Authelia RSA-2048 OIDC signing key (`0440 authelia:authelia`) |
 | `/etc/nginx/apps/sftpgo*.conf`, `/etc/nginx/conf.d/sbox-sftpgo.conf` | Managed nginx locations and rate-limit zone |
 
-Re-sync the login password with `sudo sbox logins sftpgo` (or rotate everywhere with `sudo sbox passwd <master>`).
+Re-sync SFTPGo's OIDC config, CA bundle, and user record anytime with `sudo sbox logins sftpgo`. Rotating your master password (`sudo sbox passwd <master>`) updates Authelia directly and requires no SFTPGo password change.
 
 ## Switching from copyparty or FileBrowser
 
