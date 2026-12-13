@@ -126,7 +126,7 @@ ok "registry"
 sonarr=$(sbox_apps_resolve sonarr)
 [[ "${sonarr}" == $'base\nnginx\ndocker\nsonarr' ]] || fail "sonarr resolve: ${sonarr}"
 qui=$(sbox_apps_resolve qui)
-[[ "${qui}" == $'base\nnginx\ndocker\nqbittorrent\nqui' ]] || fail "qui resolve: ${qui}"
+[[ "${qui}" == $'base\nnginx\ndocker\nqui' ]] || fail "qui resolve: ${qui}"
 wg=$(sbox_apps_resolve wireguard)
 [[ "${wg}" == $'base\nnftables\nwireguard' ]] || fail "wireguard resolve: ${wg}"
 base_only=$(sbox_apps_resolve)
