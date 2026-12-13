@@ -136,6 +136,8 @@ See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `d
 | `sudo sbox authelia totp` | Enroll or rotate TOTP 2FA (Terminal QR/key or Browser) and enable `two_factor` |
 | `sudo sbox authelia totp-off` | Remove stored TOTP secret and switch back to `one_factor` (password only) |
 | `sudo sbox rtorrent add-door on\|off\|rotate\|status` | Manage the ruTorrent add-only door (`/rtorrent-add`, token in `~/rtorrent-door.txt`) |
+| `sbox hostname` | Show OS, sbox-pack, Docker container, certificate, and app hostname state (flags drift) |
+| `sudo sbox hostname set <host> [--letsencrypt]` | Cleanly rename the server across OS, Docker, nginx, Authelia, vsftpd, and apps |
 
 Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 
@@ -147,6 +149,26 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 - Download client credentials in Sonarr and Prowlarr that connect to local qBittorrent or rTorrent as the master user.
 
 At the end, it prints anything you still need to update manually (external FTP/mobile clients, saved browser passwords, or qui if configured with a password instead of qBittorrent's API key). Re-running with the same password re-applies it to any app that failed.
+
+### Renaming the server
+
+`hostnamectl set-hostname` only changes the OS hostname — it leaves `/etc/sbox-pack/sbox.conf`, `~/docker/.env`, running containers, nginx, Authelia, vsftpd, the dashboard, and SFTPGo on the old name. Use `sbox hostname` instead (useful when migrating from one server to another and swapping domains):
+
+```bash
+sbox hostname                                        # status (shows any mismatch with "!")
+sudo sbox hostname set new.example.com               # interactive: asks about Let's Encrypt + old cert
+sudo sbox hostname set new.example.com --letsencrypt # rename and request a new Let's Encrypt cert
+sudo sbox hostname set new.example.com --no-letsencrypt --dry-run
+```
+
+`sudo sbox hostname set <new-host>` updates everything in one pass:
+- **OS:** `hostnamectl set-hostname` (or `/etc/hostname` without systemd) and `/etc/hosts` (preserving `localhost`, comments, and unrelated entries).
+- **sbox-pack & Docker:** `SBOX_HOSTNAME` and `SBOX_WEB_HOST` in `/etc/sbox-pack/sbox.conf`, `SBOX_HOSTNAME` (short name) and `SBOX_AUTHELIA_HOST` in `~/docker/.env`, then recreates containers whose hostname changed (stopped containers are recreated with `--no-start` and stay stopped).
+- **Web, auth & apps:** nginx `server_name` and certificate paths, Authelia cookie domain / TOTP issuer / master user email (password hash and existing TOTP entries stay intact), vsftpd certificate, dashboard `allowed_hosts`, SFTPGo OIDC URL + CA bundle, `~/rtorrent-door.txt` (same token), WireGuard `SBOX_WG_ENDPOINT` (only if it matched the old hostname), `~/step_by_step_guide.txt`, and `sbox-health`.
+- **Let's Encrypt (selectable):** when neither `--letsencrypt` nor `--no-letsencrypt` is passed in a terminal and `<new-host>` is a public DNS name without a certificate yet, `sbox hostname set` asks whether to request one now (requires DNS A/AAAA to already point at this server). Choose No (or pass `--no-letsencrypt`) to use an existing certificate or self-signed placeholder and run `sudo sbox install letsencrypt` once DNS has moved. Optional `--email <addr>` passes an account email.
+- **Old certificate cleanup:** if the previous hostname had a Let's Encrypt certificate that no config file references anymore, interactive mode asks whether to remove it (`--remove-old-cert` / `--keep-old-cert` non-interactively) so certbot does not fail renewing a domain that moved to another server.
+
+Manual follow-ups printed at the end: Syncthing's existing device name (`Actions → Settings → General → Device Name`), remote WireGuard peer configs if the endpoint was a hostname, the ruTorrent add-only door URL in browser add-ons, and bookmarks / FTP clients.
 
 ## Updates and rollbacks
 

@@ -5,7 +5,8 @@
 #   1. bash -n and shellcheck -x on every shell script in the public tree
 #   2. src/scripts/tests/test-registry.sh: library and registry (no root, no network);
 #      lint-compose.sh on docker/compose.d and test-compose.sh (sbox-compose,
-#      Docker app helpers); test-ssh-apply.sh and test-firewall.sh (stubs)
+#      Docker app helpers); test-ssh-apply.sh, test-firewall.sh and
+#      test-hostname.sh (stubs)
 #   3. src/scripts/tests/test-release.sh: release.sh in a scratch clone (needs git)
 #   4. src/scripts/tests/test-container.sh: install.sh dry runs in a throwaway
 #      debian:13 container. Skipped when Docker is not usable or with
@@ -215,6 +216,9 @@ bash "${ROOT}/src/scripts/tests/test-ssh-apply.sh" || die "ssh apply tests faile
 
 printf 'firewall tests\n'
 bash "${ROOT}/src/scripts/tests/test-firewall.sh" || die "firewall tests failed"
+
+printf 'hostname tests\n'
+bash "${ROOT}/src/scripts/tests/test-hostname.sh" || die "hostname tests failed"
 
 printf 'release tests\n'
 bash "${ROOT}/src/scripts/tests/test-release.sh" || die "release tests failed"

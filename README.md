@@ -39,6 +39,7 @@ sbox list                       # show installed and available apps
 sudo sbox adduser <name>        # create an FTP-only user
 sudo sbox wg peer add <name>    # add a WireGuard peer
 sudo sbox authelia totp         # set up (or rotate) TOTP 2FA (totp-off disables)
+sbox hostname                   # inspect hostname, Docker env, and certs (set <host> to rename)
 ```
 
 Dashboard: `https://<host>/panel/`

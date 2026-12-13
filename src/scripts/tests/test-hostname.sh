@@ -1,0 +1,547 @@
+#!/usr/bin/env bash
+# test-hostname.sh — sbox hostname (status, set) and its helpers against stubs.
+#
+# The real command renames the machine: hostnamectl, /etc/hosts, sbox.conf,
+# ~/docker/.env, nginx, Authelia, vsftpd, the dashboard, SFTPGo, the
+# containers, Let's Encrypt. Here every path is a scratch folder (the
+# SBOX_* path variables of common.sh) and every program that would touch the
+# machine is a stub on PATH that logs its call: id (says root), runuser,
+# getent, install/chown (owners dropped), hostnamectl, hostname, systemctl,
+# nginx, visudo, authelia, certbot, curl, docker (containers kept as
+# "<state> <hostname>" files), whiptail. The tree is a copy of src/ with
+# stubs for sbox-health, sbox-docker-status and sbox-le-install.sh.
+# openssl and python3 are the real ones. sbox_hosts_update is tested on its
+# own on several /etc/hosts shapes.
+#
+# No root, no network. Exit codes: 0 ok, 1 a test failed.
+
+set -Eeuo pipefail
+
+script_path=$(readlink -f "${BASH_SOURCE[0]}")
+ROOT=$(cd "$(dirname "${script_path}")/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "${work}"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+ok() {
+  printf 'ok: %s\n' "$*"
+}
+
+# --- the tree: src/ with three programs replaced by stubs ----------------------
+tree="${work}/tree"
+mkdir -p "${tree}"
+cp -a "${ROOT}/." "${tree}/"
+rm -f "${tree}/VERSION"
+# shellcheck disable=SC2016 # the stub bodies run later
+{
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "sbox-health\n" >>"${STUB_LOG}"' >"${tree}/scripts/sbox-health"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "sbox-docker-status\n" >>"${STUB_LOG}"' >"${tree}/scripts/sbox-docker-status"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "sbox-le-install %s\n" "$*" >>"${STUB_LOG}"' \
+    '[[ "${LE_FAIL:-0}" != 1 ]] || { echo "certbot: DNS problem" >&2; exit 1; }' \
+    'mkdir -p "${SBOX_LE_DIR}/renewal" && touch "${SBOX_LE_DIR}/renewal/$2.conf"' >"${tree}/letsencrypt/sbox-le-install.sh"
+}
+chmod 0755 "${tree}/scripts/sbox-health" "${tree}/scripts/sbox-docker-status" "${tree}/letsencrypt/sbox-le-install.sh"
+
+# --- stubs ----------------------------------------------------------------------
+bin="${work}/bin"
+mkdir -p "${bin}"
+stub() {
+  printf '#!/usr/bin/env bash\n%s\n' "$2" >"${bin}/$1"
+  chmod 0755 "${bin}/$1"
+}
+# shellcheck disable=SC2016 # the stub bodies run later, inside the stubs
+{
+  stub id 'case "$*" in -u) echo 0 ;; "-gn "*) echo seed ;; *) exec /usr/bin/id "$@" ;; esac'
+  stub runuser 'while (($#)); do [[ "$1" == -- ]] && { shift; break; }; shift; done; exec "$@"'
+  stub getent 'case "$1 ${2:-}" in
+  "passwd seed") echo "seed:x:1000:1000::${STUB_HOME}:/bin/bash" ;;
+  "passwd authelia") echo "authelia:x:999:999::/var/lib/authelia:/usr/sbin/nologin" ;;
+  "passwd "*) exit 2 ;;
+  *) exec /usr/bin/getent "$@" ;;
+esac'
+  stub install 'args=(); while (($#)); do case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done; exec /usr/bin/install "${args[@]}"'
+  stub chown 'exit 0'
+  stub hostnamectl 'printf "hostnamectl %s\n" "$*" >>"${STUB_LOG}"
+case "$1" in
+  --static) cat "${STUB_DIR}/os-hostname" ;;
+  set-hostname) printf "%s\n" "$2" >"${STUB_DIR}/os-hostname" ;;
+esac'
+  stub hostname 'case "${1:-}" in
+  "" | -f) cat "${STUB_DIR}/os-hostname" ;;
+  -s) cut -d. -f1 "${STUB_DIR}/os-hostname" ;;
+  -*) exit 1 ;;
+  *) printf "hostname %s\n" "$1" >>"${STUB_LOG}"; printf "%s\n" "$1" >"${STUB_DIR}/os-hostname" ;;
+esac'
+  stub systemctl 'printf "systemctl %s\n" "$*" >>"${STUB_LOG}"; case "$1" in is-active) exit 1 ;; esac'
+  stub nginx 'printf "nginx %s\n" "$*" >>"${STUB_LOG}"'
+  stub visudo 'exit 0'
+  stub authelia 'printf "authelia %s\n" "$*" >>"${STUB_LOG}"'
+  stub certbot 'printf "certbot %s\n" "$*" >>"${STUB_LOG}"'
+  stub curl 'printf 200'
+  stub whiptail 'printf "whiptail %s\n" "$4" >>"${STUB_LOG}"
+n=$(cat "${STUB_DIR}/whiptail-n" 2>/dev/null || echo 0)
+read -r -a answers <<<"${WHIPTAIL_ANSWERS:-0}"
+echo $((n + 1)) >"${STUB_DIR}/whiptail-n"
+exit "${answers[$n]:-0}"'
+  # Containers live in ${STUB_DIR}/containers/<name> as "<state> <hostname>".
+  # compose up --force-recreate takes the host name from .env (the cwd is
+  # ~/docker): running with -d, "created" with --no-start.
+  stub docker 'printf "docker %s\n" "$*" >>"${STUB_LOG}"
+case "$1" in
+  ps) exit 0 ;;
+  inspect) f="${STUB_DIR}/containers/${!#}"; [[ -f "${f}" ]] || exit 1; cat "${f}" ;;
+  compose)
+    if [[ "$2" == up ]]; then
+      svc=${!#}
+      [[ "${DOCKER_FAIL:-}" != "${svc}" ]] || exit 1
+      h=$(sed -n "s/^SBOX_HOSTNAME=//p" .env)
+      st=running
+      [[ " $* " != *" --no-start "* ]] || st=created
+      printf "%s %s\n" "${st}" "${h}" >"${STUB_DIR}/containers/${svc}"
+    fi ;;
+esac'
+}
+
+# --- certificates made once ----------------------------------------------------------
+certs="${work}/certs"
+mkdir -p "${certs}"
+selfsigned() { # $1 host, $2 folder
+  mkdir -p "$2"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
+    -subj "/CN=$1" -keyout "$2/key.pem" -out "$2/fullchain.pem" >/dev/null 2>&1
+}
+# A CA-signed certificate (subject != issuer), standing in for Let's Encrypt.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
+  -subj "/CN=Test CA" -keyout "${certs}/ca.key" -out "${certs}/ca.pem" >/dev/null 2>&1
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=old.example.com" \
+  -keyout "${certs}/le-key.pem" -out "${certs}/le.csr" >/dev/null 2>&1
+openssl x509 -req -in "${certs}/le.csr" -CA "${certs}/ca.pem" -CAkey "${certs}/ca.key" -CAcreateserial \
+  -days 30 -out "${certs}/le-fullchain.pem" >/dev/null 2>&1
+# Authelia's OpenID signing key: generated here, so no key material sits in
+# this file (check.sh's secret scan).
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${certs}/jwks.pem" >/dev/null 2>&1
+# An Argon2id-shaped hash, assembled so this file holds no hash literal.
+# shellcheck disable=SC2016 # the $ signs are part of the hash format
+HASH=$(printf '$%s$v=19$m=65536,t=3,p=4$%s$%s' argon2id c2FsdHNhbHRzYWx0 aGFzaGhhc2hoYXNoaGFzaA)
+
+# --- a server named old.example.com --------------------------------------------------
+# $1 = scenario folder. Apps: base nginx docker vsftpd dashboard wireguard
+# sftpgo sonarr syncthing rtorrent; syncthing's container is stopped.
+fixture() {
+  local d=$1 home="$1/home/seed" n="$1/nginx"
+  mkdir -p "${d}/markers" "${d}/state" "${d}/containers" "${d}/systemd-run" "${d}/units" "${d}/le" \
+    "${home}/docker/sftpgo" "${n}/sites-available" "${n}/sites-enabled" "${n}/snippets" "${n}/apps" \
+    "${d}/authelia" "${d}/etc" "${d}/dash"
+  : >"${d}/log"
+  : >"${d}/install.log"
+  for a in base nginx docker vsftpd dashboard wireguard sftpgo sonarr syncthing rtorrent; do
+    touch "${d}/markers/${a}"
+  done
+  printf '%s\n' '# sbox-pack settings. No passwords.' SBOX_MASTER=seed SBOX_HOSTNAME=old.example.com \
+    SBOX_WEB_HOST=old.example.com SBOX_WG_ENDPOINT=old.example.com SBOX_WG_PORT=51000 >"${d}/sbox.conf"
+  printf 'old.example.com\n' >"${d}/os-hostname"
+  printf 'old.example.com\n' >"${d}/etc/hostname"
+  printf '127.0.0.1\tlocalhost\n127.0.1.1\told.example.com\told\n\n::1     localhost ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\n' >"${d}/etc/hosts"
+  printf '%s\n' PUID=1000 PGID=1000 TZ=Etc/UTC SBOX_HOSTNAME=old SBOX_AUTHELIA_HOST=old.example.com \
+    COMPOSE_PROFILES=sonarr,syncthing,sftpgo,rtorrent >"${home}/docker/.env"
+  printf '%s\n' 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_SECRET=hidden-client-value' \
+    'SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://old.example.com/authelia' >"${home}/docker/sftpgo/oidc.env"
+  printf 'running old\n' >"${d}/containers/sonarr"
+  printf 'exited old\n' >"${d}/containers/syncthing"
+  printf 'running old\n' >"${d}/containers/sftpgo"
+  printf 'running old\n' >"${d}/containers/rtorrent"
+  printf '%s\n' 'sbox-pack: ruTorrent add-only door' '  URL:       https://old.example.com/rtorrent-add' \
+    '  Username:  seed' '  Password:  DoorToken4711' >"${home}/rtorrent-door.txt"
+  printf 'location /rtorrent-add/ {}\n' >"${n}/apps/rtorrent-add.conf"
+  printf 'location /authelia {}\n' >"${n}/snippets/authelia-location.conf"
+  printf 'server {\n    server_name _;\n}\nserver {\n    server_name old.example.com;\n}\n' >"${n}/sites-available/sbox.conf"
+  selfsigned old.example.com "${n}/ssl/old.example.com"
+  printf 'rsa_cert_file=/etc/nginx/ssl/old.example.com/fullchain.pem\n' >"${d}/etc/vsftpd.conf"
+  printf '%s\n' '[server]' 'allowed_hosts = ["old.example.com"]' >"${d}/dash/config.toml"
+  printf '%s\n' '  issuer: "old.example.com"' '      authelia_url: "https://old.example.com/authelia"' >"${d}/authelia/configuration.yml"
+  printf '%s\n' '# managed by sbox-pack' 'users:' '  seed:' '    disabled: false' '    displayname: "seed"' \
+    "    password: '${HASH}'" '    email: "seed@old.example.com"' '    groups:' '      - admins' >"${d}/authelia/users_database.yml"
+  # shellcheck disable=SC2016 # the $ signs are part of the PBKDF2 digest format
+  printf '%s\n' AUTHELIA_SESSION_SECRET=s1 AUTHELIA_STORAGE_KEY=s2 AUTHELIA_JWT_SECRET=s3 AUTHELIA_OIDC_HMAC_SECRET=s4 \
+    AUTHELIA_SFTPGO_CLIENT_SECRET=hidden-client-value 'AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=$pbkdf2-sha512$310000$test' >"${d}/authelia/secrets.conf"
+  cp "${certs}/jwks.pem" "${d}/authelia/oidc-jwks.pem"
+}
+
+# Run the sbox command of the tree in a scenario. $1 = folder; then
+# VAR=value settings up to "--"; then the sbox arguments. Exit code in rc.
+run() {
+  local d=$1
+  shift
+  local -a vars=()
+  while (($#)) && [[ "$1" != -- ]]; do
+    vars+=("$1")
+    shift
+  done
+  shift
+  local n="${d}/nginx"
+  rc=0
+  env -i PATH="${bin}:/usr/bin:/bin" HOME="${d}/home/seed" STUB_HOME="${d}/home/seed" STUB_LOG="${d}/log" STUB_DIR="${d}" \
+    SBOX_CONF="${d}/sbox.conf" SBOX_MARKERS="${d}/markers" SBOX_STATE="${d}/state" SBOX_LOG="${d}/install.log" \
+    SBOX_FILES_DB="${d}/state/files.sha256" SBOX_EDITS_DIR="${d}/backup" SBOX_PENDING="${d}/pending" \
+    SBOX_HOSTS_FILE="${d}/etc/hosts" SBOX_HOSTNAME_FILE="${d}/etc/hostname" SBOX_NGINX_DIR="${n}" SBOX_NGINX_SSL="${n}/ssl" \
+    SBOX_AUTHELIA_CONF="${d}/authelia/configuration.yml" SBOX_AUTHELIA_USERS="${d}/authelia/users_database.yml" \
+    SBOX_AUTHELIA_SECRETS="${d}/authelia/secrets.conf" SBOX_AUTHELIA_JWKS="${d}/authelia/oidc-jwks.pem" \
+    SBOX_RT_DOOR_CONF="${n}/apps/rtorrent-add.conf" SBOX_RT_DOOR_HT="${d}/rtorrent-add.htpasswd" \
+    SBOX_VSFTPD_CONF="${d}/etc/vsftpd.conf" SBOX_DASH_CONFIG="${d}/dash/config.toml" SBOX_DASH_SUDOERS="${d}/dash/sudoers" \
+    SBOX_SYSTEMD_UNITS="${d}/units" SBOX_SYSTEMD_DIR="${d}/systemd-run" SBOX_LE_DIR="${d}/le" \
+    SBOX_NONINTERACTIVE=1 "${vars[@]+"${vars[@]}"}" \
+    bash "${tree}/scripts/sbox" "$@" >"${d}/out" 2>&1 || rc=$?
+}
+
+new_dir() {
+  local d="${work}/$1"
+  fixture "${d}"
+  printf '%s\n' "${d}"
+}
+out() { cat "$1/out"; }
+has() { grep -qF -- "$2" "$1" || fail "${3:-$1}: expected '$2' in $1"$'\n'"$(cat "$1")"; }
+hasnt() { if grep -qF -- "$2" "$1"; then fail "${3:-$1}: did not expect '$2' in $1"$'\n'"$(cat "$1")"; fi; }
+# Checksums of every file in a scenario, except the logs and the output.
+snapshot() { (cd "$1" && find . -type f ! -name log ! -name out ! -name install.log ! -name whiptail-n -print0 | sort -z | xargs -0 sha256sum); }
+
+# --- help --------------------------------------------------------------------------
+d=$(new_dir help)
+run "${d}" -- hostname --help
+((rc == 0)) || fail "hostname --help: rc ${rc}"
+has "${d}/out" "Usage: sbox hostname [status]"
+has "${d}/out" "--remove-old-cert"
+run "${d}" -- hostname set --help
+((rc == 0)) || fail "hostname set --help: rc ${rc}"
+has "${d}/out" "sudo sbox hostname set <new-host>"
+run "${d}" -- --help
+has "${d}/out" "sbox hostname set <host>"
+ok "help texts"
+
+# --- status --------------------------------------------------------------------------
+d=$(new_dir status)
+run "${d}" -- hostname
+((rc == 0)) || fail "status: rc ${rc}: $(out "${d}")"
+has "${d}/out" "Everything names old.example.com."
+hasnt "${d}/out" "  ! "
+has "${d}/out" "127.0.1.1:"
+has "${d}/out" "old.example.com old"
+grep -Eq "SBOX_HOSTNAME: +old \(expected: old\)" "${d}/out" || fail "status: .env line: $(out "${d}")"
+has "${d}/out" "4 with host name old, 0 drifted"
+has "${d}/out" "old.example.com: self-signed placeholder, expires"
+has "${d}/out" "https://old.example.com/authelia"
+grep -Eq "dashboard allowed_hosts: +old.example.com$" "${d}/out" || fail "status: dashboard line"
+has "${d}/out" "/etc/nginx/ssl/old.example.com/fullchain.pem"
+has "${d}/out" "old.example.com (host name)"
+has "${d}/out" "https://old.example.com/rtorrent-add"
+hasnt "${d}/out" "hidden-client-value" "status must not print SFTPGo's client secret"
+hasnt "${d}/out" "DoorToken4711" "status must not print the add-door token"
+hasnt "${d}/out" "done in" "status is not timed"
+run "${d}" -- hostname status
+((rc == 0)) || fail "hostname status: rc ${rc}"
+has "${d}/out" "Everything names old.example.com."
+run "${d}" -- hostname status extra
+((rc == 2)) || fail "hostname status extra: rc ${rc}"
+ok "status, all in line"
+
+# Drift: OS name, ~/docker/.env, one container, the dashboard.
+printf 'other\n' >"${d}/os-hostname"
+printf 'running stale\n' >"${d}/containers/sonarr"
+printf '%s\n' '[server]' 'allowed_hosts = ["elsewhere.example.com"]' >"${d}/dash/config.toml"
+run "${d}" -- hostname
+((rc == 0)) || fail "status drift: rc ${rc}"
+has "${d}/out" "! OS host name other differs from SBOX_HOSTNAME old.example.com."
+has "${d}/out" "! ${d}/etc/hosts: the 127.0.1.1 line does not name other."
+has "${d}/out" "! container sonarr (running) runs with host name stale, not old"
+has "${d}/out" "! the dashboard accepts elsewhere.example.com, not old.example.com."
+has "${d}/out" "sudo sbox hostname set old.example.com puts them in line again"
+sed -i 's/^SBOX_HOSTNAME=old$/SBOX_HOSTNAME=wrong/' "${d}/home/seed/docker/.env"
+run "${d}" -- hostname
+has "${d}/out" "! containers are told host name wrong, expected old"
+ok "status, drift marked"
+
+# --- validation: nothing changes -----------------------------------------------------
+d=$(new_dir invalid)
+before=$(snapshot "${d}")
+expect_rc() { # $1 rc; the rest sbox arguments
+  local want=$1
+  shift
+  run "${d}" -- "$@"
+  ((rc == want)) || fail "sbox $*: rc ${rc}, expected ${want}: $(out "${d}")"
+}
+expect_rc 2 hostname set
+expect_rc 2 hostname set bad..host
+expect_rc 2 hostname set -foo
+expect_rc 2 hostname set foo-.example.com
+expect_rc 2 hostname set 192.0.2.10
+expect_rc 2 hostname set 2001:db8::1
+expect_rc 2 hostname set new.example.com other.example.com
+expect_rc 2 hostname set new.example.com --letsencrypt --no-letsencrypt
+expect_rc 2 hostname set new.example.com --remove-old-cert --keep-old-cert
+expect_rc 2 hostname set newbox --letsencrypt
+expect_rc 2 hostname set new.example.com --email not-an-address
+expect_rc 2 hostname set new.example.com --email
+expect_rc 2 hostname frobnicate
+rm "${d}/markers/nginx"
+expect_rc 1 hostname set new.example.com --letsencrypt
+has "${d}/out" "--letsencrypt needs the nginx app"
+touch "${d}/markers/nginx"
+[[ "$(snapshot "${d}")" == "${before}" ]] || fail "a rejected hostname set changed files"
+[[ ! -s "${d}/log" ]] || fail "a rejected hostname set ran programs: $(cat "${d}/log")"
+ok "validation rejects bad names and flags before any change"
+
+# --- /etc/hosts shapes ----------------------------------------------------------------
+hosts_case() { # $1 name, $2 input, $3 expected, $4 new host, $5 short, rest: old names
+  local name=$1 input=$2 want=$3 new=$4 short=$5 f="${work}/hosts-$1"
+  shift 5
+  printf '%s' "${input}" >"${f}"
+  SBOX_HOSTS_FILE="${f}" SBOX_LOG="" bash -c 'source "$1"; shift; sbox_hosts_update "$@"' sh \
+    "${ROOT}/scripts/lib/common.sh" "${new}" "${short}" "$@" >"${f}.out" 2>&1 || fail "hosts ${name}: $(cat "${f}.out")"
+  [[ "$(cat "${f}")" == "${want}" ]] || fail "hosts ${name}:"$'\n'"$(diff <(printf '%s\n' "${want}") "${f}")"
+  [[ "$(stat -c %a "${f}")" == 644 ]] || fail "hosts ${name}: mode $(stat -c %a "${f}")"
+  # Again: nothing left to change.
+  SBOX_HOSTS_FILE="${f}" SBOX_LOG="" bash -c 'source "$1"; shift; sbox_hosts_update "$@"' sh \
+    "${ROOT}/scripts/lib/common.sh" "${new}" "${short}" "$@" >"${f}.out" 2>&1
+  grep -qx unchanged "${f}.out" || fail "hosts ${name}: second run changed it again"
+}
+T=$'\t'
+hosts_case debian \
+  "127.0.0.1${T}localhost"$'\n'"127.0.1.1${T}old.example.com${T}old"$'\n\n'"# The following lines are desirable for IPv6 capable hosts"$'\n'"::1     localhost ip6-localhost ip6-loopback"$'\n'"ff02::1 ip6-allnodes"$'\n' \
+  "127.0.0.1${T}localhost"$'\n'"127.0.1.1${T}new.example.com new"$'\n\n'"# The following lines are desirable for IPv6 capable hosts"$'\n'"::1     localhost ip6-localhost ip6-loopback"$'\n'"ff02::1 ip6-allnodes" \
+  new.example.com new old.example.com old.example.com old.example.com
+hosts_case vps \
+  "127.0.0.1 localhost"$'\n'"198.51.100.5 old.example.com old"$'\n'"192.0.2.20 nas.lan nas"$'\n' \
+  "127.0.0.1 localhost"$'\n'"198.51.100.5${T}new.example.com new"$'\n'"192.0.2.20 nas.lan nas" \
+  new.example.com new old.example.com old.example.com old.example.com
+hosts_case minimal \
+  "127.0.0.1 localhost old"$'\n' \
+  "127.0.0.1${T}localhost"$'\n'"127.0.1.1${T}new.example.com new" \
+  new.example.com new old old.example.com old.example.com
+hosts_case single \
+  "127.0.0.1${T}localhost"$'\n'"127.0.1.1${T}old.example.com${T}old"$'\n' \
+  "127.0.0.1${T}localhost"$'\n'"127.0.1.1${T}newbox" \
+  newbox newbox old.example.com old.example.com old.example.com
+hosts_case mixed \
+  "# managed by hand"$'\n'"127.0.0.1${T}localhost localhost.localdomain old.example.com   # loopback"$'\n'"127.0.1.1${T}old.example.com old extra-alias"$'\n'"::1${T}localhost ip6-localhost old.example.com"$'\n'"198.51.100.9${T}mail.example.com mail"$'\n'"192.0.2.30${T}old   # another machine called old"$'\n' \
+  "# managed by hand"$'\n'"127.0.0.1${T}localhost localhost.localdomain # loopback"$'\n'"127.0.1.1${T}new.example.com new extra-alias"$'\n'"::1${T}localhost ip6-localhost new.example.com new"$'\n'"198.51.100.9${T}mail.example.com mail"$'\n'"192.0.2.30${T}old   # another machine called old" \
+  new.example.com new old.example.com old.example.com old.example.com
+hosts_case nochange \
+  "127.0.0.1${T}localhost"$'\n'"127.0.1.1${T}new.example.com new"$'\n' \
+  "127.0.0.1${T}localhost"$'\n'"127.0.1.1${T}new.example.com new" \
+  new.example.com new new.example.com new.example.com new.example.com
+ok "/etc/hosts: Debian, VPS, minimal, single label, comments/IPv6/other entries kept"
+
+# --- dry run ----------------------------------------------------------------------------
+d=$(new_dir dry)
+before=$(snapshot "${d}")
+run "${d}" -- hostname set new.example.com --no-letsencrypt --dry-run
+((rc == 0)) || fail "dry run: rc ${rc}: $(out "${d}")"
+[[ "$(snapshot "${d}")" == "${before}" ]] || fail "the dry run changed files"
+hasnt "${d}/log" "set-hostname" "dry run"
+hasnt "${d}/log" "systemctl restart" "dry run"
+hasnt "${d}/log" "compose up" "dry run"
+has "${d}/out" "+ hostnamectl set-hostname new.example.com"
+has "${d}/out" "Would set SBOX_HOSTNAME in ${d}/sbox.conf."
+has "${d}/out" "+ docker compose up -d --no-deps --force-recreate sonarr"
+has "${d}/out" "+ docker compose up --no-start --no-deps --force-recreate syncthing"
+has "${d}/out" "Dry run: nothing was changed."
+ok "dry run changes nothing"
+
+# --- the full rename, no Let's Encrypt ------------------------------------------------------
+d=$(new_dir rename)
+home="${d}/home/seed"
+run "${d}" -- hostname set New.Example.com --no-letsencrypt
+((rc == 0)) || fail "rename: rc ${rc}: $(out "${d}")"
+[[ "$(cat "${d}/os-hostname")" == new.example.com ]] || fail "rename: OS host name $(cat "${d}/os-hostname")"
+has "${d}/log" "hostnamectl set-hostname new.example.com"
+grep -qx "127.0.1.1${T}new.example.com new" "${d}/etc/hosts" || fail "rename: hosts: $(cat "${d}/etc/hosts")"
+grep -qx "127.0.0.1${T}localhost" "${d}/etc/hosts" || fail "rename: localhost line changed"
+grep -qx 'SBOX_HOSTNAME=new.example.com' "${d}/sbox.conf" || fail "rename: SBOX_HOSTNAME"
+grep -qx 'SBOX_WEB_HOST=new.example.com' "${d}/sbox.conf" || fail "rename: SBOX_WEB_HOST"
+grep -qx 'SBOX_MASTER=seed' "${d}/sbox.conf" || fail "rename: SBOX_MASTER lost"
+grep -qx 'SBOX_HOSTNAME=new' "${home}/docker/.env" || fail "rename: .env SBOX_HOSTNAME"
+grep -qx 'SBOX_AUTHELIA_HOST=new.example.com' "${home}/docker/.env" || fail "rename: .env SBOX_AUTHELIA_HOST"
+grep -qx 'COMPOSE_PROFILES=sonarr,syncthing,sftpgo,rtorrent' "${home}/docker/.env" || fail "rename: COMPOSE_PROFILES lost"
+[[ -f "${d}/nginx/ssl/new.example.com/fullchain.pem" && -f "${d}/nginx/ssl/new.example.com/key.pem" ]] || fail "rename: no placeholder for new.example.com"
+openssl x509 -noout -subject -in "${d}/nginx/ssl/new.example.com/fullchain.pem" | grep -q new.example.com || fail "rename: placeholder subject"
+[[ ! -e "${d}/nginx/ssl/old.example.com" ]] || fail "rename: the old self-signed placeholder stayed"
+has "${d}/nginx/sites-available/sbox.conf" "server_name new.example.com;"
+[[ -L "${d}/nginx/sites-enabled/sbox.conf" ]] || fail "rename: site not enabled"
+has "${d}/log" "nginx -t"
+has "${d}/log" "systemctl reload-or-restart nginx.service"
+has "${d}/authelia/configuration.yml" 'authelia_url: "https://new.example.com/authelia"'
+has "${d}/authelia/configuration.yml" 'issuer: "new.example.com"'
+has "${d}/log" "authelia validate-config"
+has "${d}/authelia/users_database.yml" 'email: "seed@new.example.com"'
+has "${d}/authelia/users_database.yml" "    password: '${HASH}'"
+[[ "$(grep -c . "${d}/authelia/users_database.yml")" == 9 ]] || fail "rename: users_database.yml lost lines"
+[[ "$(stat -c %a "${d}/authelia/users_database.yml")" == 640 ]] || fail "rename: users_database.yml mode"
+has "${d}/log" "systemctl restart authelia.service"
+has "${d}/etc/vsftpd.conf" "rsa_cert_file=/etc/nginx/ssl/new.example.com/fullchain.pem"
+has "${d}/log" "systemctl restart vsftpd.service"
+has "${d}/dash/config.toml" 'allowed_hosts = ["new.example.com"]'
+has "${home}/docker/sftpgo/oidc.env" "SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://new.example.com/authelia"
+has "${home}/docker/sftpgo/ca-bundle.pem" "BEGIN CERTIFICATE"
+has "${d}/log" "docker compose up -d --no-deps --force-recreate sonarr"
+has "${d}/log" "docker compose up -d --no-deps --force-recreate sftpgo"
+has "${d}/log" "docker compose up -d --no-deps --force-recreate rtorrent"
+has "${d}/log" "docker compose up --no-start --no-deps --force-recreate syncthing"
+hasnt "${d}/log" "docker compose up -d --no-deps --force-recreate syncthing" "a stopped container must stay stopped"
+[[ "$(cat "${d}/containers/syncthing")" == "created new" ]] || fail "rename: syncthing $(cat "${d}/containers/syncthing")"
+[[ "$(cat "${d}/containers/sonarr")" == "running new" ]] || fail "rename: sonarr $(cat "${d}/containers/sonarr")"
+has "${d}/log" "sbox-docker-status"
+has "${home}/rtorrent-door.txt" "URL:       https://new.example.com/rtorrent-add"
+has "${home}/rtorrent-door.txt" "Password:  DoorToken4711"
+hasnt "${d}/out" "DoorToken4711" "the token must not be printed"
+hasnt "${d}/install.log" "DoorToken4711" "the token must not be logged"
+grep -qx 'SBOX_WG_ENDPOINT=new.example.com' "${d}/sbox.conf" || fail "rename: WireGuard endpoint"
+has "${home}/step_by_step_guide.txt" "new.example.com"
+has "${d}/log" "sbox-health"
+has "${d}/out" "Renamed to new.example.com. Updated:"
+has "${d}/out" "Syncthing: its device name stays"
+has "${d}/out" "WireGuard: peers already on your devices still connect to old.example.com"
+has "${d}/out" "ruTorrent add-only door: set https://new.example.com/rtorrent-add"
+has "${d}/out" "sbox hostname set New.Example.com --no-letsencrypt: done in"
+hasnt "${d}/log" "sbox-le-install" "--no-letsencrypt"
+ok "rename: OS, hosts, sbox.conf, .env, nginx, Authelia, vsftpd, dashboard, SFTPGo, containers, door, WireGuard, guide"
+
+run "${d}" -- hostname
+((rc == 0)) || fail "status after rename: rc ${rc}: $(out "${d}")"
+has "${d}/out" "Everything names new.example.com."
+ok "status is in line after the rename"
+
+# Again with the same name: nothing to change but SFTPGo's container.
+cp "${d}/etc/hosts" "${work}/hosts-before"
+cp "${d}/authelia/users_database.yml" "${work}/users-before"
+: >"${d}/log"
+run "${d}" -- hostname set new.example.com --no-letsencrypt
+((rc == 0)) || fail "re-run: rc ${rc}: $(out "${d}")"
+cmp -s "${d}/etc/hosts" "${work}/hosts-before" || fail "re-run: /etc/hosts changed"
+cmp -s "${d}/authelia/users_database.yml" "${work}/users-before" || fail "re-run: users_database.yml changed"
+hasnt "${d}/log" "hostnamectl set-hostname" "re-run"
+hasnt "${d}/log" "force-recreate sonarr" "re-run"
+hasnt "${d}/log" "force-recreate syncthing" "re-run"
+has "${d}/log" "force-recreate sftpgo"
+[[ "$(cat "${d}/containers/syncthing")" == "created new" ]] || fail "re-run: syncthing started"
+ok "re-run with the same name is idempotent"
+
+# --- Let's Encrypt ---------------------------------------------------------------------------
+d=$(new_dir le)
+run "${d}" -- hostname set new.example.com --letsencrypt --email admin@example.com
+((rc == 0)) || fail "le: rc ${rc}: $(out "${d}")"
+has "${d}/log" "sbox-le-install --hostname new.example.com --email admin@example.com"
+has "${d}/out" "Let's Encrypt certificate for new.example.com"
+ok "--letsencrypt --email runs the LE installer for the new name"
+
+d=$(new_dir lefail)
+run "${d}" LE_FAIL=1 -- hostname set new.example.com --letsencrypt
+((rc == 1)) || fail "le failure: rc ${rc}, expected 1: $(out "${d}")"
+has "${d}/log" "sbox-le-install --hostname new.example.com"
+has "${d}/out" "The server WAS renamed to new.example.com"
+has "${d}/out" "sudo sbox install letsencrypt"
+has "${d}/out" "Needs attention:"
+grep -qx 'SBOX_WEB_HOST=new.example.com' "${d}/sbox.conf" || fail "le failure: not renamed"
+[[ -f "${d}/nginx/ssl/new.example.com/fullchain.pem" ]] || fail "le failure: no placeholder"
+[[ "$(cat "${d}/containers/sonarr")" == "running new" ]] || fail "le failure: containers not re-created"
+has "${d}/home/seed/step_by_step_guide.txt" "new.example.com"
+ok "a failed Let's Encrypt still renames everything and exits 1"
+
+# Interactive: no flags; whiptail says No to Let's Encrypt.
+d=$(new_dir ask)
+run "${d}" SBOX_NONINTERACTIVE=0 WHIPTAIL_ANSWERS=1 -- hostname set new.example.com
+((rc == 0)) || fail "ask: rc ${rc}: $(out "${d}")"
+has "${d}/log" "whiptail Also request a new Let's Encrypt certificate for new.example.com now?"
+hasnt "${d}/log" "sbox-le-install" "ask: answered No"
+ok "without a flag a terminal is asked about Let's Encrypt"
+
+# --- the old Let's Encrypt certificate -----------------------------------------------------------
+le_old() { # an old Let's Encrypt certificate (CA-signed copy + renewal file)
+  rm -rf "$1/nginx/ssl/old.example.com"
+  mkdir -p "$1/nginx/ssl/old.example.com" "$1/le/renewal"
+  cp "${certs}/le-fullchain.pem" "$1/nginx/ssl/old.example.com/fullchain.pem"
+  cp "${certs}/le-key.pem" "$1/nginx/ssl/old.example.com/key.pem"
+  touch "$1/le/renewal/old.example.com.conf"
+}
+d=$(new_dir rmcert)
+le_old "${d}"
+run "${d}" -- hostname set new.example.com --no-letsencrypt --remove-old-cert
+((rc == 0)) || fail "remove-old-cert: rc ${rc}: $(out "${d}")"
+has "${d}/log" "certbot delete --non-interactive --cert-name old.example.com"
+[[ ! -e "${d}/nginx/ssl/old.example.com" ]] || fail "remove-old-cert: folder kept"
+ok "--remove-old-cert deletes the unused old certificate"
+
+d=$(new_dir keepcert)
+le_old "${d}"
+run "${d}" -- hostname set new.example.com --no-letsencrypt --keep-old-cert
+((rc == 0)) || fail "keep-old-cert: rc ${rc}: $(out "${d}")"
+hasnt "${d}/log" "certbot delete" "keep-old-cert"
+[[ -f "${d}/nginx/ssl/old.example.com/fullchain.pem" ]] || fail "keep-old-cert: certificate removed"
+has "${d}/out" "sudo certbot delete --cert-name old.example.com && sudo rm -rf ${d}/nginx/ssl/old.example.com"
+ok "--keep-old-cert keeps it and shows how to remove it later"
+
+d=$(new_dir usedcert)
+le_old "${d}"
+printf 'ssl_certificate %s/nginx/ssl/old.example.com/fullchain.pem;\n' "${d}" >"${d}/nginx/sites-available/other-site.conf"
+run "${d}" -- hostname set new.example.com --no-letsencrypt --remove-old-cert
+((rc == 0)) || fail "used cert: rc ${rc}: $(out "${d}")"
+hasnt "${d}/log" "certbot delete" "a certificate still in use"
+[[ -f "${d}/nginx/ssl/old.example.com/fullchain.pem" ]] || fail "used cert: removed although a site uses it"
+has "${d}/out" "Keeping the certificate of old.example.com"
+ok "--remove-old-cert never deletes a certificate a config file still names"
+
+d=$(new_dir askcert)
+le_old "${d}"
+run "${d}" SBOX_NONINTERACTIVE=0 WHIPTAIL_ANSWERS="1 0" -- hostname set new.example.com
+((rc == 0)) || fail "ask cert: rc ${rc}: $(out "${d}")"
+has "${d}/log" "whiptail The Let's Encrypt certificate of old.example.com is not used any more."
+has "${d}/log" "certbot delete --non-interactive --cert-name old.example.com"
+ok "without a flag a terminal is asked about the old certificate"
+
+# --- a single-label name, without systemd, WireGuard on an IP ---------------------------------------
+d=$(new_dir single)
+sed -i 's/^SBOX_WG_ENDPOINT=.*/SBOX_WG_ENDPOINT=198.51.100.7/' "${d}/sbox.conf"
+rmdir "${d}/systemd-run"
+run "${d}" -- hostname set newbox --no-letsencrypt
+((rc == 0)) || fail "single: rc ${rc}: $(out "${d}")"
+[[ "$(cat "${d}/etc/hostname")" == newbox ]] || fail "single: /etc/hostname $(cat "${d}/etc/hostname")"
+[[ "$(stat -c %a "${d}/etc/hostname")" == 644 ]] || fail "single: /etc/hostname mode"
+has "${d}/log" "hostname newbox"
+hasnt "${d}/log" "hostnamectl" "without systemd"
+grep -qx "127.0.1.1${T}newbox" "${d}/etc/hosts" || fail "single: hosts $(cat "${d}/etc/hosts")"
+grep -qx 'SBOX_HOSTNAME=newbox' "${d}/home/seed/docker/.env" || fail "single: .env SBOX_HOSTNAME"
+grep -qx 'SBOX_AUTHELIA_HOST=newbox.local' "${d}/home/seed/docker/.env" || fail "single: .env SBOX_AUTHELIA_HOST"
+openssl x509 -noout -ext subjectAltName -in "${d}/nginx/ssl/newbox/fullchain.pem" | grep -q 'DNS:newbox.local' || fail "single: SAN lacks newbox.local"
+has "${d}/authelia/users_database.yml" 'email: "seed@newbox.local"'
+has "${d}/home/seed/docker/sftpgo/oidc.env" "OIDC__CONFIG_URL=https://newbox.local/authelia"
+grep -qx 'SBOX_WG_ENDPOINT=198.51.100.7' "${d}/sbox.conf" || fail "single: an IP endpoint was changed"
+hasnt "${d}/out" "WireGuard: peers" "an IP endpoint needs no reminder"
+ok "single-label name (.local for Authelia), no systemd, IP endpoint kept"
+
+# A Docker container that fails to re-create: the rest still runs, exit 1.
+d=$(new_dir dockerfail)
+run "${d}" DOCKER_FAIL=sonarr -- hostname set new.example.com --no-letsencrypt
+((rc == 1)) || fail "docker failure: rc ${rc}: $(out "${d}")"
+has "${d}/out" "container sonarr: re-create failed"
+has "${d}/home/seed/rtorrent-door.txt" "https://new.example.com/rtorrent-add"
+ok "a failed container re-create is reported, the rename completes"
+
+# --- sbox-le-install.sh's arguments (the real script; usage checks only) -------------------
+le_rc() { # $1 expected rc; the rest the arguments
+  local want=$1 got=0
+  shift
+  env -i PATH=/usr/bin:/bin SBOX_ROOT="${ROOT}" SBOX_LOG="" bash "${ROOT}/letsencrypt/sbox-le-install.sh" "$@" >"${work}/le.out" 2>&1 || got=$?
+  ((got == want)) || fail "sbox-le-install.sh $*: rc ${got}, expected ${want}: $(cat "${work}/le.out")"
+}
+le_rc 0 --help
+grep -qF -- "--hostname HOST" "${work}/le.out" || fail "sbox-le-install.sh --help does not name --hostname"
+le_rc 2 --hostname
+le_rc 2 --email
+le_rc 2 --bogus
+le_rc 2 --status extra
+le_rc 2 --test extra
+ok "sbox-le-install.sh: --help, --hostname/--email need a value, --status/--test stand alone"
+
+printf 'hostname tests passed\n'

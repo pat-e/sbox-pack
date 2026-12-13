@@ -43,6 +43,8 @@ Usage: sbox <command> [options]
   sbox authelia totp           set up or rotate TOTP 2FA (Terminal or Browser)
   sbox authelia totp-off       disable TOTP and switch back to password-only (1FA)
   sbox rtorrent add-door ...   manage ruTorrent add-only door (on|off|rotate|status)
+  sbox hostname [status]       show every place that names this server, and any mismatch
+  sbox hostname set <host>     rename the server everywhere (--letsencrypt for a new certificate)
 
 sbox adduser creates FTP-only accounts. It does not create a login user.
 Commands that change the system need root (sudo sbox ...).
@@ -161,6 +163,125 @@ it can read and change every upload.
 Otherwise the password is typed twice. It is never a command argument.
 Needs the vsftpd app.
 EOF
+}
+
+usage_hostname() {
+  cat <<'EOF'
+Usage: sbox hostname [status]
+       sudo sbox hostname set <new-host> [--letsencrypt | --no-letsencrypt]
+            [--email <addr>] [--remove-old-cert | --keep-old-cert] [--dry-run]
+
+sbox hostname (or sbox hostname status) shows every place that names this
+server: the OS host name, /etc/hosts, sbox.conf, the containers' host name
+(~/docker/.env and the running containers), nginx's site and certificate,
+Authelia, the dashboard, vsftpd, SFTPGo, WireGuard and the ruTorrent
+add-only door. A setting that does not match the others is marked with !.
+It changes nothing and runs without sudo (sudo shows what only root may
+read, such as Authelia's configuration and the containers).
+
+sudo sbox hostname set <new-host> renames the server in one run, for a
+server that moves to another name:
+  1. the OS host name (hostnamectl) and /etc/hosts (127.0.1.1 line; lines
+     that named the old name get the new one; localhost stays)
+  2. SBOX_HOSTNAME and SBOX_WEB_HOST in /etc/sbox-pack/sbox.conf
+  3. ~/docker/.env: SBOX_HOSTNAME = the short name (first label)
+  4. nginx: the site for <new-host> with its certificate (an existing one in
+     /etc/nginx/ssl/<new-host>/, else a self-signed placeholder); Authelia
+     (cookie domain, TOTP issuer, the master's email; the password stays);
+     vsftpd; the dashboard
+  5. with --letsencrypt: a Let's Encrypt certificate for <new-host>
+  6. SFTPGo's OpenID Connect settings, then every container whose host name
+     changed is re-created (a stopped container stays stopped)
+  7. ~/rtorrent-door.txt, the WireGuard endpoint (when it was the old name),
+     ~/step_by_step_guide.txt and the dashboard's health data
+  8. the old name's Let's Encrypt certificate, when nothing uses it any more
+At the end a summary lists what changed and what is left to you (Syncthing's
+device name, WireGuard peers on your devices, bookmarks).
+
+--letsencrypt      request a Let's Encrypt certificate for <new-host> in the
+                   same run (its DNS A/AAAA record must point at this server)
+--no-letsencrypt   no Let's Encrypt now; sudo sbox install letsencrypt later.
+                   Neither: asked in a terminal when <new-host> is a public
+                   name without a certificate yet; unattended: no.
+--email ADDR       email for Let's Encrypt (optional, account notices only)
+--remove-old-cert  delete the old name's Let's Encrypt certificate (certbot
+                   delete and /etc/nginx/ssl/<old>), unless a config file
+                   still names it
+--keep-old-cert    keep it without asking (the command to remove it later
+                   is shown). Neither: asked in a terminal; unattended: kept.
+--dry-run          show what would change; change nothing
+
+Exit codes: 0 ok, 1 a step failed (e.g. Let's Encrypt: the server is renamed
+all the same, with a self-signed certificate), 2 usage.
+EOF
+}
+
+cmd_hostname() {
+  local sub=${1:-status}
+  case "${sub}" in
+    -h | --help | help)
+      usage_hostname
+      return 0
+      ;;
+    status)
+      shift || true
+      local arg
+      for arg in "$@"; do
+        case "${arg}" in
+          -h | --help)
+            usage_hostname
+            return 0
+            ;;
+          *) usage_error "sbox hostname status takes no arguments" ;;
+        esac
+      done
+      sbox_hostname_status
+      ;;
+    set)
+      shift
+      local host="" le=ask email="" old_cert=ask
+      while (($#)); do
+        case "$1" in
+          -h | --help)
+            usage_hostname
+            return 0
+            ;;
+          --letsencrypt)
+            [[ "${le}" != no ]] || usage_error "--letsencrypt and --no-letsencrypt exclude each other"
+            le=yes
+            ;;
+          --no-letsencrypt)
+            [[ "${le}" != yes ]] || usage_error "--letsencrypt and --no-letsencrypt exclude each other"
+            le=no
+            ;;
+          --email)
+            [[ $# -ge 2 && -n "$2" ]] || usage_error "--email needs an address"
+            email=$2
+            shift
+            ;;
+          --email=*) email=${1#--email=} ;;
+          --remove-old-cert)
+            [[ "${old_cert}" != keep ]] || usage_error "--remove-old-cert and --keep-old-cert exclude each other"
+            old_cert=remove
+            ;;
+          --keep-old-cert)
+            [[ "${old_cert}" != remove ]] || usage_error "--remove-old-cert and --keep-old-cert exclude each other"
+            old_cert=keep
+            ;;
+          --dry-run) export SBOX_DRY_RUN=1 ;;
+          -*) usage_error "unknown option for sbox hostname set: $1" ;;
+          *)
+            [[ -z "${host}" ]] || usage_error "sbox hostname set takes one host name"
+            host=$1
+            ;;
+        esac
+        shift
+      done
+      [[ -n "${host}" ]] || usage_error "sbox hostname set needs a host name. See sbox hostname --help"
+      sbox_hostname_set "${host}" "${le}" "${email}" "${old_cert}"
+      ;;
+    *) usage_error "unknown hostname command: ${sub} (expected: status or set)" ;;
+  esac
 }
 
 cmd_list() {
@@ -833,6 +954,10 @@ main() {
       shift
       cmd_rtorrent "$@"
       ;;
+    hostname)
+      shift
+      cmd_hostname "$@"
+      ;;
     passwd)
       shift
       if is_master_arg "$@"; then
@@ -860,6 +985,8 @@ sbox_timed() {
   [[ -z "${SBOX_TIMED:-}" ]] || return 1
   case "${1:-}" in
     -h | --help | help | list | users | authelia | rtorrent) return 1 ;;
+    # Only "hostname set" changes something; the status is read-only.
+    hostname) [[ "${2:-status}" == set ]] || return 1 ;;
   esac
   local arg
   for arg in "$@"; do

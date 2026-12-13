@@ -20,8 +20,12 @@
 #
 # Unattended: SBOX_LE_HOSTNAME (required), SBOX_LE_EMAIL (optional),
 # SBOX_LE_STAGING=1 (the staging CA's untrusted certificate, for test VMs).
+# --hostname HOST and --email ADDR give the same values on the command line
+# (sudo sbox hostname set --letsencrypt passes them): the host is then not
+# asked for; the email still is in a terminal when neither gives one.
 #
-# Usage: sbox-le-install.sh [--dry-run] | --status | --test
+# Usage: sbox-le-install.sh [--hostname HOST] [--email ADDR] [--dry-run]
+#        sbox-le-install.sh --status | --test
 # Exit codes: 0 ok, 1 error, 2 usage.
 
 set -Eeuo pipefail
@@ -50,38 +54,61 @@ status() {
   fi
 }
 
+arg_host="" arg_email=""
 case "${1:-}" in
-  "") ;;
-  --dry-run) export SBOX_DRY_RUN=1 ;;
   --status)
+    [[ $# -eq 1 ]] || usage_error "--status takes no other arguments"
     status
     exit 0
     ;;
   --test)
+    [[ $# -eq 1 ]] || usage_error "--test takes no other arguments"
     sbox_require_root "certbot renew --dry-run"
     exec certbot renew --dry-run
     ;;
-  -h | --help)
-    sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-    exit 0
-    ;;
-  *) usage_error "unknown argument: $1" ;;
 esac
+while (($#)); do
+  case "$1" in
+    --dry-run) export SBOX_DRY_RUN=1 ;;
+    --hostname)
+      [[ $# -ge 2 && -n "$2" ]] || usage_error "--hostname needs a host name"
+      arg_host=$2
+      shift
+      ;;
+    --email)
+      [[ $# -ge 2 && -n "$2" ]] || usage_error "--email needs an address"
+      arg_email=$2
+      shift
+      ;;
+    -h | --help)
+      sed -n '2,/^# Exit codes/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) usage_error "unknown argument: $1" ;;
+  esac
+  shift
+done
 
 sbox_require_root "Let's Encrypt"
 [[ -f /etc/nginx/sites-available/sbox.conf ]] || die "the nginx app is not installed. Run: sudo sbox install nginx"
 
 # --- 1. host and email ------------------------------------------------------
 current=$(sbox_web_host)
-if sbox_noninteractive; then
+email=${arg_email:-${SBOX_LE_EMAIL:-}}
+if [[ -n "${arg_host}" ]]; then
+  host=${arg_host}
+  if ! sbox_noninteractive && [[ -z "${email}" ]]; then
+    ask email "Email for Let's Encrypt (optional; it only receives account notices). Leave empty for none." "${email}"
+  fi
+elif sbox_noninteractive; then
   [[ -n "${SBOX_LE_HOSTNAME:-}" ]] || die "non-interactive mode needs SBOX_LE_HOSTNAME."
   host=${SBOX_LE_HOSTNAME}
-  email=${SBOX_LE_EMAIL:-}
 else
   host=${SBOX_LE_HOSTNAME:-${current}}
   ask host "Host name for the certificate. Its DNS A/AAAA record must point at this server." "${host}"
-  email=${SBOX_LE_EMAIL:-}
-  ask email "Email for Let's Encrypt (optional; it only receives account notices). Leave empty for none." "${email}"
+  if [[ -z "${arg_email}" ]]; then
+    ask email "Email for Let's Encrypt (optional; it only receives account notices). Leave empty for none." "${email}"
+  fi
 fi
 sbox_public_hostname_ok "${host}" || die "${host} is not a public DNS name (it needs a dot and a real top-level domain; an IP address does not work)."
 if [[ -n "${email}" && ! "${email}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
@@ -166,7 +193,11 @@ sbox_nginx_reload
 # The guide loses its "switch to a real certificate" step.
 if sbox_marker_installed sftpgo; then
   if sbox_sftpgo_oidc_refresh "${host}"; then
-    sbox_compose up -d --force-recreate sftpgo
+    if [[ "$(docker inspect -f '{{.State.Running}}' sftpgo 2>/dev/null || true)" == true ]]; then
+      sbox_compose up -d --no-deps --force-recreate sftpgo
+    else
+      sbox_compose up --no-start --no-deps --force-recreate sftpgo
+    fi
   fi
   sbox_guide_write
 fi
