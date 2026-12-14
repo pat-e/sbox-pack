@@ -617,4 +617,102 @@ cmp -s "${work}/old.pem" "${SBOX_NGINX_SSL}/box.example.com/fullchain.pem" || fa
 unset SBOX_NGINX_SSL
 ok "OIDC client secret digest, placeholder certificate names (.local, one-time fix)"
 
+# SABnzbd 5.2.0's nginx location: version compare, version from the
+# container's labels (stub docker) or its API (stub curl), the template that
+# follows, and the sync (--if-unmodified keeps a hand edit).
+for pair in "5.2.0 5.2.0" "5.2.0-ls287 5.2.0" "v5.2.0 5.2.0" "5.2.0RC1 5.2.0" "5.2.1 5.2.0" "5.10.0 5.2.0" \
+  "6.0.0 5.2.0" "5.2 5.2.0" "05.02.00 5.2.0" "Linuxserver.io version:- 5.2.0-ls287 5.2.0"; do
+  sbox_version_ge "${pair% *}" "${pair##* }" || fail "version ${pair% *} should be >= ${pair##* }"
+done
+for pair in "5.1.3 5.2.0" "5.1.99 5.2.0" "5.1.3-ls285 5.2.0" "4.5.1 5.2.0" "5.1 5.2.0" "x 5.2.0" " 5.2.0" "5.2.0 x" "5.2.0 "; do
+  if sbox_version_ge "${pair% *}" "${pair##* }"; then fail "version '${pair% *}' should not be >= '${pair##* }'"; fi
+done
+mkdir -p "${work}/bin" "${work}/nginx"
+cat >"${work}/bin/docker" <<'STUB'
+#!/bin/sh
+[ -z "${STUB_DOCKER_GONE:-}" ] || { echo "Error: No such container: sabnzbd" >&2; exit 1; }
+case "$*" in
+  *org.opencontainers.image.version*) printf '%s\n' "${STUB_OCI:-<no value>}" ;;
+  *build_version*) printf '%s\n' "${STUB_BUILD:-<no value>}" ;;
+  *) exit 1 ;;
+esac
+STUB
+cat >"${work}/bin/curl" <<'STUB'
+#!/bin/sh
+[ -n "${STUB_CURL:-}" ] || exit 7
+printf '%s\n' "${STUB_CURL}"
+STUB
+chmod +x "${work}/bin/docker" "${work}/bin/curl"
+old_sab="${ROOT}/nginx/apps/sabnzbd.conf"
+new_sab="${ROOT}/nginx/templates/sabnzbd-5.2.conf"
+(
+  export PATH="${work}/bin:${PATH}"
+  unset STUB_OCI STUB_BUILD STUB_CURL STUB_DOCKER_GONE
+  sv() { sbox_sabnzbd_version || printf 'unknown\n'; }
+  [[ "$(STUB_OCI=5.1.3-ls285 sv)" == 5.1.3 ]] || fail "sabnzbd version from the OCI label (5.1.3)"
+  [[ "$(STUB_OCI=5.1.3-ls285 sbox_sabnzbd_nginx_src)" == "${old_sab}" ]] || fail "SABnzbd 5.1.3 got the 5.2 location"
+  [[ "$(STUB_OCI=5.2.0-ls287 sv)" == 5.2.0 ]] || fail "sabnzbd version from the OCI label (5.2.0)"
+  [[ "$(STUB_OCI=5.2.0-ls287 sbox_sabnzbd_nginx_src)" == "${new_sab}" ]] || fail "SABnzbd 5.2.0 did not get the 5.2 location"
+  [[ "$(STUB_BUILD='Linuxserver.io version:- 5.2.0-ls287 Build-date:- 2026-12-01T10:00:00+00:00' sv)" == 5.2.0 ]] || fail "sabnzbd version from build_version"
+  [[ "$(STUB_BUILD='Linuxserver.io version:- nightly Build-date:- 2026.12.01' sv)" == unknown ]] || fail "build_version's date was taken as a version"
+  [[ "$(STUB_DOCKER_GONE=1 sv)" == unknown ]] || fail "a missing container gave a version"
+  [[ "$(STUB_DOCKER_GONE=1 sbox_sabnzbd_nginx_src)" == "${old_sab}" ]] || fail "an unknown version got the 5.2 location"
+  [[ "$(STUB_DOCKER_GONE=1 STUB_CURL='{"version": "5.2.1"}' sv)" == 5.2.1 ]] || fail "sabnzbd version from its API"
+  [[ "$(STUB_OCI=custom STUB_CURL='{"version": "5.1.2"}' sv)" == 5.1.2 ]] || fail "sabnzbd version from its API (labels without a version)"
+
+  # The sync, with nginx's file, reload and files.sha256 in the scratch dir.
+  export SBOX_SABNZBD_NGINX_CONF="${work}/nginx/sabnzbd.conf" SBOX_FILES_DB="${work}/files.sha256"
+  conf=${SBOX_SABNZBD_NGINX_CONF}
+  sbox_install_file() { cp -- "$1" "$2"; sbox_file_record "$2"; }
+  sbox_nginx_reload() { printf 'reload\n' >>"${work}/reloads"; }
+  reloads() { if [[ -f "${work}/reloads" ]]; then wc -l <"${work}/reloads"; else printf '0\n'; fi; }
+  sync() { sbox_sabnzbd_nginx_sync "$@" 2>>"${work}/sync.log"; }
+  sbox_install_file "${old_sab}" "${conf}"
+  export STUB_OCI=5.2.0-ls287
+  sync
+  cmp -s "${old_sab}" "${conf}" && [[ "$(reloads)" == 0 ]] || fail "sabnzbd nginx sync ran without the sabnzbd app"
+  mkdir -p "${SBOX_MARKERS}"
+  touch "${SBOX_MARKERS}/sabnzbd"
+  sync
+  cmp -s "${new_sab}" "${conf}" && [[ "$(reloads)" == 1 ]] || fail "sabnzbd nginx sync: 5.2.0 did not get the 5.2 location"
+  sync
+  [[ "$(reloads)" == 1 ]] || fail "sabnzbd nginx sync reloaded nginx with nothing to change"
+  STUB_OCI=5.1.3-ls285 sync --if-unmodified
+  cmp -s "${old_sab}" "${conf}" && [[ "$(reloads)" == 2 ]] || fail "sabnzbd nginx sync --if-unmodified did not switch an unedited 5.2 location back"
+  { cat "${new_sab}"; printf '# my own line\n'; } >"${conf}"
+  cp -- "${conf}" "${work}/edited.conf"
+  sync --if-unmodified
+  cmp -s "${work}/edited.conf" "${conf}" && [[ "$(reloads)" == 2 ]] || fail "sabnzbd nginx sync --if-unmodified replaced a hand-edited file"
+  grep -q 'changed by hand' "${work}/sync.log" || fail "sabnzbd nginx sync did not say why it kept the file"
+  STUB_DOCKER_GONE=1 sync --if-unmodified
+  cmp -s "${work}/edited.conf" "${conf}" || fail "sabnzbd nginx sync --if-unmodified changed the file with an unknown version"
+  sbox_install_file "${old_sab}" "${conf}"
+  STUB_DOCKER_GONE=1 sync --if-unmodified
+  cmp -s "${old_sab}" "${conf}" && [[ "$(reloads)" == 2 ]] || fail "sabnzbd nginx sync --if-unmodified acted on an unknown version"
+  # Unknown version leaves the current file alone even without --if-unmodified.
+  sbox_install_file "${new_sab}" "${conf}"
+  STUB_DOCKER_GONE=1 sync
+  cmp -s "${new_sab}" "${conf}" && [[ "$(reloads)" == 2 ]] || fail "sabnzbd nginx sync acted on an unknown version"
+  # An older sbox-pack template, unedited (its checksum is the recorded one).
+  { cat "${old_sab}"; printf '# from an older release\n'; } >"${conf}"
+  sbox_file_record "${conf}"
+  sync --if-unmodified
+  cmp -s "${new_sab}" "${conf}" && [[ "$(reloads)" == 3 ]] || fail "sabnzbd nginx sync --if-unmodified kept an unedited file of an older release"
+  # Without --if-unmodified (a new image, the migration) a hand edit is replaced.
+  cp -- "${work}/edited.conf" "${conf}"
+  STUB_OCI=5.1.3-ls285 sync
+  cmp -s "${old_sab}" "${conf}" && [[ "$(reloads)" == 4 ]] || fail "sabnzbd nginx sync did not switch a hand-edited file for a new version"
+  rm -f "${SBOX_MARKERS}/sabnzbd"
+) || exit 1
+for f in "${old_sab}" "${new_sab}"; do
+  grep -Fqx '    proxy_redirect http://127.0.0.1:65080/ /;' "${f}" || fail "${f##*/}: no http proxy_redirect"
+done
+for line in '    proxy_redirect https://127.0.0.1:65080/ /;' "    sub_filter 'https://127.0.0.1:65080/' '/';" '    proxy_set_header Forwarded "";'; do
+  grep -Fqx "${line}" "${new_sab}" || fail "sabnzbd-5.2.conf lacks: ${line}"
+  if grep -Fqx "${line}" "${old_sab}"; then fail "nginx/apps/sabnzbd.conf changed: ${line}"; fi
+done
+diff <(grep -v '^#' "${old_sab}") <(grep -v '^#' "${new_sab}" | grep -Fvx -e '    proxy_redirect https://127.0.0.1:65080/ /;' -e "    sub_filter 'https://127.0.0.1:65080/' '/';" -e '    proxy_set_header Forwarded "";') >/dev/null ||
+  fail "sabnzbd-5.2.conf differs from nginx/apps/sabnzbd.conf in more than its three 5.2 lines"
+ok "SABnzbd 5.2 nginx location: version compare, version from labels/API, template choice, sync (--if-unmodified keeps a hand edit)"
+
 printf 'registry tests passed\n'

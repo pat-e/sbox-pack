@@ -7,7 +7,7 @@ The `nginx` app owns the server's single site and bare-metal **Authelia** authen
 | `nginx/sites/sbox.conf` | `/etc/nginx/sites-available/sbox.conf` (linked in `sites-enabled/`) | Port 80 (ACME challenge + HTTPS redirect) and port 443 server |
 | `nginx/snippets/*.conf` | `/etc/nginx/snippets/` | TLS params, proxy headers, Authelia `auth_request` (`auth.conf`), Authelia portal & authz target (`authelia-location.conf`), ACME challenge, speedtest headers, optional website proxy |
 | `nginx/conf.d/*.conf` | `/etc/nginx/conf.d/` | `http`-level maps, rate-limit zones, Cloudflare real-IP restoration (`sbox-cloudflare.conf`), speedtest upload sink |
-| `nginx/apps/<app>.conf` | `/etc/nginx/apps/<app>.conf` | Per-app `location` blocks included by the 443 server |
+| `nginx/apps/<app>.conf` | `/etc/nginx/apps/<app>.conf` | Per-app `location` blocks included by the 443 server (`nginx/templates/` holds version-specific variants installed in their place, e.g. `sabnzbd-5.2.conf`) |
 | `authelia/configuration.yml` | `/etc/authelia/configuration.yml` (`0440 authelia:authelia`) | Bare-metal Authelia config (`127.0.0.1:9091`, subpath `/authelia`, `one_factor` or `two_factor` policy, 30d Remember Me) |
 
 Debian's `default` site is disabled (its file stays in `sites-available/`). TLS certificates are read from `/etc/nginx/ssl/<host>/{fullchain,key}.pem` (a self-signed placeholder until Let's Encrypt runs; the deploy hook `/etc/letsencrypt/renewal-hooks/deploy/sbox-deploy` copies renewed certs here and reloads nginx).
@@ -35,7 +35,7 @@ Only the locations below skip `snippets/auth.conf`:
 | `^~ /speedtest/`, `= /speedtest/downloading`, `= /speedtest/upload`, `= /speedtest` | Public speed test (`limit_req` on page/assets, `limit_conn` on download/upload, bare path redirects) |
 | `/` (unclaimed paths) | Returns `404` by default; proxies to the optional isolated `website` container (`127.0.0.1:8088`, `snippets/website.conf`) when installed ([website.md](../website.md)). Strips `Authorization` before proxying |
 
-> **Important:** never use `return` (or `rewrite ... last`) inside a location guarded by `snippets/auth.conf`. nginx evaluates `return` in the rewrite phase before `auth_request` runs, which bypasses authentication. `src/scripts/check.sh` lints every file in `nginx/apps/` for this.
+> **Important:** never use `return` (or `rewrite ... last`) inside a location guarded by `snippets/auth.conf`. nginx evaluates `return` in the rewrite phase before `auth_request` runs, which bypasses authentication. `src/scripts/check.sh` lints every file in `nginx/apps/` and `nginx/templates/` for this.
 
 Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further isolated from untrusted containers via separate Docker networks ([network.md](network.md)). fail2ban watches both Authelia login failures (`authelia`) and app-level `401` responses (`nginx-sbox-applogin`).
 
@@ -46,7 +46,7 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/authelia/` | `nginx` | `http://127.0.0.1:9091` (bare-metal `authelia.service`) | Login portal (1FA or 2FA TOTP) |
 | `/sonarr` | `sonarr` | `http://127.0.0.1:8989` (base `/sonarr`) | Authelia (`External` SSO; API uses API key) |
 | `/prowlarr` | `prowlarr` | `http://127.0.0.1:9696` (base `/prowlarr`) | Authelia (`External` SSO; API uses API key) |
-| `/sabnzbd` | `sabnzbd` | `http://127.0.0.1:65080` (`url_base /sabnzbd`, `Host` rewritten to `127.0.0.1:65080`) | Authelia |
+| `/sabnzbd` | `sabnzbd` | `http://127.0.0.1:65080` (`url_base /sabnzbd`, `Host` rewritten to `127.0.0.1:65080`; SABnzbd 5.2.0+ uses `nginx/templates/sabnzbd-5.2.conf` to also rewrite `https://127.0.0.1:65080/` and drop `Forwarded`) | Authelia |
 | `/qbittorrent/` | `qbittorrent` | `http://127.0.0.1:10767/` (prefix stripped) | Authelia (container bypasses login for Docker gateway; internal clients use master login) |
 | `/qui/` | `qui` | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`) | Authelia + qui login |
 | `/syncthing/` | `syncthing` | `http://127.0.0.1:8384/` (prefix stripped) | Authelia |

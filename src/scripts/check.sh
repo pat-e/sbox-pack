@@ -181,13 +181,15 @@ else
   printf '  node is not installed; skipped\n'
 fi
 
-# nginx app locations (nginx/apps/*.conf): each states whether it is
-# authenticated, and one behind auth.conf must not use `return`, which runs
-# before auth_request and would bypass the login (docs/apps/nginx.md). The one
-# exception: `return 403;` only refuses (rtorrent.conf's CSRF check).
+# nginx app locations (nginx/apps/*.conf, and nginx/templates/*.conf, the
+# version-specific variants installed in their place, e.g. SABnzbd 5.2's):
+# each states whether it is authenticated, and one behind auth.conf must not
+# use `return`, which runs before auth_request and would bypass the login
+# (docs/apps/nginx.md). The one exception: `return 403;` only refuses
+# (rtorrent.conf's CSRF check).
 printf 'nginx location rules\n'
 for f in "${PUBLIC[@]}"; do
-  [[ "${f}" == src/nginx/apps/*.conf ]] || continue
+  [[ "${f}" == src/nginx/apps/*.conf || "${f}" == src/nginx/templates/*.conf ]] || continue
   grep -Eqi '^[[:space:]]*#.*authenticated:' "${f}" || die "${f}: say in a comment whether it is authenticated (\"# Authenticated: yes|no, because ...\")."
   if grep -q 'snippets/auth.conf' "${f}" && grep -E '^[[:space:]]*return[[:space:]]' "${f}" | grep -Evq '^[[:space:]]*return[[:space:]]+403;[[:space:]]*$'; then
     die "${f}: 'return' in a location behind auth.conf bypasses the login. Proxy or serve files instead."

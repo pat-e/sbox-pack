@@ -539,8 +539,41 @@ loc=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{redirect_url}' "https:/
 kill "$echo_pid"
 [ "$page" = '<a href="/sabnzbd">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd.conf did not rewrite the links: $page"
 [ "$loc" = "https://$host/sabnzbd/" ] || fail "sabnzbd.conf did not rewrite the redirect: $loc"
+# nginx/templates/sabnzbd-5.2.conf, installed as sabnzbd.conf for SABnzbd
+# 5.2.0+: Starlette's redirects and links say https://127.0.0.1:65080/ (307
+# for the missing trailing slash); nginx turns http and https ones into /,
+# and drops a Forwarded header (5.2.0 answers 403 to one).
+cp /src/src/nginx/templates/sabnzbd-5.2.conf /etc/nginx/apps/sabnzbd.conf
+nginx -t 2>/tmp/nginx-t || { cat /tmp/nginx-t; fail "nginx -t rejects nginx/templates/sabnzbd-5.2.conf"; }
+nginx -s reload && sleep 1
+python3 -c '
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/sabnzbd":
+            self.send_response(307); self.send_header("Location", "https://127.0.0.1:65080/sabnzbd/"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if self.path.endswith("/go"):
+            self.send_response(302); self.send_header("Location", "http://127.0.0.1:65080/sabnzbd/"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if self.path.endswith("/fwd"):
+            body = ("fwd=" + self.headers.get("Forwarded", "") + " xff=" + self.headers.get("X-Forwarded-For", "")).encode()
+            self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); return
+        body = b"<a href=\"https://127.0.0.1:65080/sabnzbd/\">go</a> <a href=\"http://127.0.0.1:65080/sabnzbd/config/folders\">f</a>"
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 65080), H).serve_forever()' &
+echo_pid=$!
+sleep 1
+page=$(acurl -b /root/authelia.cookies "https://$host/sabnzbd/wizard/two")
+slash=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{http_code} %{redirect_url}' "https://$host/sabnzbd")
+loc=$(acurl -b /root/authelia.cookies -o /dev/null -w '%{redirect_url}' "https://$host/sabnzbd/go")
+fwd=$(acurl -b /root/authelia.cookies -H 'Forwarded: for="8.8.8.8"' -H 'X-Forwarded-For: 8.8.8.8' "https://$host/sabnzbd/fwd")
+kill "$echo_pid"
+[ "$page" = '<a href="/sabnzbd/">go</a> <a href="/sabnzbd/config/folders">f</a>' ] || fail "sabnzbd-5.2.conf did not rewrite the links: $page"
+[ "$slash" = "307 https://$host/sabnzbd/" ] || fail "sabnzbd-5.2.conf did not rewrite the https redirect: $slash"
+[ "$loc" = "https://$host/sabnzbd/" ] || fail "sabnzbd-5.2.conf did not rewrite the http redirect: $loc"
+[ "$fwd" = "fwd= xff=" ] || fail "sabnzbd-5.2.conf passed a Forwarded or X-Forwarded-For header on: $fwd"
 rm -f /etc/nginx/apps/*.conf; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, Authelia auth as each file states, no Authorization header upstream (rutorrent: cross-site POST refused; sabnzbd: internal links rewritten to /; sftpgo: WebClient behind Authelia, shares public, read only, share listings rate-limited, downloads not)"
+ok "app locations: nginx -t with all of them, Authelia auth as each file states, no Authorization header upstream (rutorrent: cross-site POST refused; sabnzbd: internal links rewritten to /, 5.2 template also https ones, Forwarded dropped; sftpgo: WebClient behind Authelia, shares public, read only, share listings rate-limited, downloads not)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 # Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=

@@ -372,6 +372,26 @@ got=$(sg_curl -b /tmp/sgcj -o /tmp/sabpage -w '%{http_code}' -H 'X-Forwarded-For
 [ "${got}" = 200 ] && ! grep -q 'access denied' /tmp/sabpage || { head -c 300 /tmp/sabpage; fail "SABnzbd through nginx: ${got}"; }
 got=$(sg_curl -o /dev/null -w '%{http_code}' "https://${sg_ahost}/sabnzbd/")
 [ "${got}" = 302 ] || fail "SABnzbd through nginx without the web login: ${got}"
+# The nginx location follows the version the container runs: 5.2.0 and newer
+# (Starlette) get nginx/templates/sabnzbd-5.2.conf, older ones
+# nginx/apps/sabnzbd.conf (sbox_sabnzbd_nginx_src).
+sab_ver=$(bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_sabnzbd_version') || fail "the SABnzbd version cannot be told from the container"
+if bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_version_ge "$1" 5.2.0' v "${sab_ver}"; then
+  sab52=1 sab_conf=/opt/sbox-pack/nginx/templates/sabnzbd-5.2.conf sab_other=/opt/sbox-pack/nginx/apps/sabnzbd.conf
+else
+  sab52=0 sab_conf=/opt/sbox-pack/nginx/apps/sabnzbd.conf sab_other=/opt/sbox-pack/nginx/templates/sabnzbd-5.2.conf
+fi
+cmp -s "${sab_conf}" /etc/nginx/apps/sabnzbd.conf || fail "SABnzbd ${sab_ver}: /etc/nginx/apps/sabnzbd.conf is not ${sab_conf}"
+if [ "${sab52}" = 1 ]; then
+  # Starlette's trailing-slash redirect, built from X-Forwarded-Proto and
+  # Host 127.0.0.1:65080: nginx must hand back the visitor's host.
+  got=$(sg_curl -b /tmp/sgcj -o /dev/null -w '%{http_code} %{redirect_url}' "https://${sg_ahost}/sabnzbd")
+  case "${got}" in 30[1278]" https://${sg_ahost}/sabnzbd/") ;; *) fail "SABnzbd ${sab_ver} through nginx: /sabnzbd redirects to ${got}" ;; esac
+  got=$(curl -s -o /dev/null -w '%{http_code}' -H 'Forwarded: for="8.8.8.8"' http://127.0.0.1:65080/sabnzbd/)
+  [ "${got}" = 403 ] || fail "SABnzbd ${sab_ver} took an RFC 7239 Forwarded header (${got}): this check no longer tests anything"
+  got=$(sg_curl -b /tmp/sgcj -o /tmp/sabpage -w '%{http_code}' -H 'Forwarded: for="8.8.8.8"' "https://${sg_ahost}/sabnzbd/")
+  [ "${got}" = 200 ] || { head -c 300 /tmp/sabpage; fail "SABnzbd ${sab_ver} through nginx with a Forwarded header: ${got}"; }
+fi
 curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=servers&keyword=dummy&output=json&apikey=${skey}" >/dev/null
 wl() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=get_config&section=misc&keyword=host_whitelist&output=json&apikey=${skey}" | python3 -c 'import json, sys; print(",".join(json.load(sys.stdin)["config"]["misc"]["host_whitelist"]))'; }
 own=$(wl | tr ',' '\n' | grep -vx sabnzbd | paste -sd, -)
@@ -386,6 +406,15 @@ sab_cats | grep -q '"sonarr"' || fail "migration 0015 did not bring back the cat
 sab_test >/tmp/sabtest.out 2>&1 || { sab_debug; fail "Sonarr's test of SABnzbd after migration 0015"; }
 bash /opt/sbox-pack/scripts/migrations/0015-sabnzbd-access.sh </dev/null >/tmp/mig15.out 2>&1 || { tail -n 20 /tmp/mig15.out; fail "migration 0015 (again)"; }
 grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig15.out || { cat /tmp/mig15.out; fail "migration 0015 re-run"; }
+cmp -s "${sab_conf}" /etc/nginx/apps/sabnzbd.conf || fail "SABnzbd ${sab_ver}: migration 0015 installed the wrong nginx location"
+# Migration 0038 puts the right location in place of the other one, and
+# changes nothing on a re-run.
+install -m 0644 "${sab_other}" /etc/nginx/apps/sabnzbd.conf
+for run in 1 2; do
+  bash /opt/sbox-pack/scripts/migrations/0038-sabnzbd-nginx-52.sh </dev/null >/tmp/mig38.out 2>&1 || { tail -n 20 /tmp/mig38.out; fail "migration 0038 (run ${run})"; }
+  cmp -s "${sab_conf}" /etc/nginx/apps/sabnzbd.conf || fail "SABnzbd ${sab_ver}: migration 0038 (run ${run}) left the wrong nginx location"
+done
+[ ! -s /tmp/mig38.out ] || { cat /tmp/mig38.out; fail "migration 0038 re-run was not silent"; }
 curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=del_config&section=categories&keyword=prowlarr&output=json&apikey=${skey}" >/dev/null
 bash /opt/sbox-pack/scripts/migrations/0017-sabnzbd-categories.sh </dev/null >/tmp/mig17.out 2>&1 || { tail -n 20 /tmp/mig17.out; fail "migration 0017"; }
 sab_cats | grep -q '"prowlarr"' && sab_cats | grep -q '"sonarr"' || { sab_cats; fail "migration 0017 did not bring back the category prowlarr"; }
@@ -572,6 +601,19 @@ docker tag "${orig}" lscr.io/linuxserver/sonarr:latest
 upd
 [ "$(docker inspect -f '{{.Image}}' sonarr)" = "${orig}" ] || fail "sonarr is not back on its image"
 ok "Docker update per app: nothing stopped without a new image; only sonarr stopped, saved (one 7z, seed, 0600, tests clean) and started on its new image, prowlarr and qbittorrent kept running"
+
+# SABnzbd's nginx location after a Docker update without a new image (the
+# container may have been updated by hand): the other template is switched
+# to the one for its version, a hand-edited file is kept.
+install -m 0644 "${sab_other}" /etc/nginx/apps/sabnzbd.conf
+upd
+cmp -s "${sab_conf}" /etc/nginx/apps/sabnzbd.conf || { cat /tmp/upd.out; fail "SABnzbd ${sab_ver}: the Docker update did not switch an unedited nginx location"; }
+{ cat "${sab_other}"; printf '# my own line\n'; } >/tmp/sab-edited.conf
+install -m 0644 /tmp/sab-edited.conf /etc/nginx/apps/sabnzbd.conf
+upd
+cmp -s /tmp/sab-edited.conf /etc/nginx/apps/sabnzbd.conf && grep -q 'changed by hand' /tmp/upd.out || { cat /tmp/upd.out; fail "the Docker update replaced a hand-edited SABnzbd nginx location"; }
+install -m 0644 "${sab_conf}" /etc/nginx/apps/sabnzbd.conf && nginx -s reload
+ok "SABnzbd ${sab_ver}: nginx location for its version (install, migrations 0015 and 0038, Docker update), hand edit kept"
 
 # The image check before the pull: digests compared with the image servers,
 # and only images with a new digest are pulled. Sonarr gets an "old" image

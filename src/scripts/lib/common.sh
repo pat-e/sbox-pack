@@ -1962,7 +1962,7 @@ sbox_docker_app_install() {
 # An app's http-level settings (rate-limit zones its locations use, e.g.
 # conf.d/sbox-sftpgo.conf) come first, or nginx -t fails.
 sbox_app_nginx_refresh() {
-  local app=$1 conf
+  local app=$1 conf src
   local -a confs=()
   sbox_capture_lines confs sbox_app_nginx_files "${app}"
   if ((${#confs[@]})); then
@@ -1970,10 +1970,133 @@ sbox_app_nginx_refresh() {
       sbox_install_file "$(sbox_root)/nginx/conf.d/sbox-${app}.conf" "/etc/nginx/conf.d/sbox-${app}.conf" 0644
     fi
     for conf in "${confs[@]}"; do
-      sbox_install_file "$(sbox_root)/nginx/apps/${conf}" "/etc/nginx/apps/${conf}" 0644
+      src="$(sbox_root)/nginx/apps/${conf}"
+      # SABnzbd 5.2.0 and newer need another location (sbox_sabnzbd_nginx_src).
+      if [[ "${app}" == sabnzbd && "${conf}" == sabnzbd.conf ]]; then
+        src=$(sbox_sabnzbd_nginx_src)
+      fi
+      sbox_install_file "${src}" "/etc/nginx/apps/${conf}" 0644
     done
     sbox_nginx_reload
   fi
+}
+
+# ---------------------------------------------------------------------------
+# SABnzbd's nginx location depends on its version. 5.2.0 replaced CherryPy
+# with Starlette + uvicorn's proxy-headers middleware: it builds redirects as
+# https://127.0.0.1:65080/... from nginx's X-Forwarded-Proto and Host, and it
+# refuses an RFC 7239 Forwarded header with 403. nginx/templates/
+# sabnzbd-5.2.conf handles both; nginx/apps/sabnzbd.conf stays as it was for
+# older (or unknown) versions. The template is not under nginx/apps/, so the
+# location globs there (sbox_app_nginx_files, the tests) never pick up both.
+# ---------------------------------------------------------------------------
+
+SBOX_SABNZBD_NGINX_CONF="${SBOX_SABNZBD_NGINX_CONF:-/etc/nginx/apps/sabnzbd.conf}"
+
+# The first X.Y[.Z] in a string as three base-10 numbers ("5 2 0"); fails
+# when there is none. "5.2.0-ls287", "v5.2.0", "5.2.0RC1" -> 5 2 0.
+_sbox_version_triplet() {
+  local re='([0-9]+)\.([0-9]+)(\.([0-9]+))?'
+  [[ "${1:-}" =~ ${re} ]] || return 1
+  printf '%d %d %d\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[4]:-0}))"
+}
+
+# sbox_version_ge <have> <min>: true when have's first X.Y[.Z] is at least
+# min's (a missing Z counts as 0). False when either has no version in it.
+sbox_version_ge() {
+  local h w i
+  h=$(_sbox_version_triplet "${1:-}") || return 1
+  w=$(_sbox_version_triplet "${2:-}") || return 1
+  local -a hv wv
+  read -ra hv <<<"${h}"
+  read -ra wv <<<"${w}"
+  for i in 0 1 2; do
+    if ((hv[i] > wv[i])); then
+      return 0
+    fi
+    if ((hv[i] < wv[i])); then
+      return 1
+    fi
+  done
+  return 0
+}
+
+# The version the sabnzbd container runs (X.Y or X.Y.Z on stdout), or
+# failure when it cannot be told. First the image's labels, read from the
+# container (so the version it runs, not a newer image pulled next to it;
+# works while it is stopped): linuxserver.io's org.opencontainers.image.version
+# ("5.2.0-ls287"), else its build_version ("Linuxserver.io version:-
+# 5.2.0-ls287 Build-date:- ...", cut before the date). Then, for an image
+# without such labels, SABnzbd's own API (mode=version needs no key; only
+# answers while it runs).
+sbox_sabnzbd_version() {
+  local raw="" re='([0-9]+)\.([0-9]+)(\.[0-9]+)?'
+  if command -v docker >/dev/null 2>&1; then
+    raw=$(docker inspect --type container -f '{{index .Config.Labels "org.opencontainers.image.version"}}' sabnzbd 2>/dev/null) || raw=""
+    if [[ ! "${raw}" =~ ${re} ]]; then
+      raw=$(docker inspect --type container -f '{{index .Config.Labels "build_version"}}' sabnzbd 2>/dev/null) || raw=""
+      raw=${raw%%Build-date*}
+    fi
+  fi
+  if [[ ! "${raw}" =~ ${re} ]] && command -v curl >/dev/null 2>&1; then
+    raw=$(curl -fsS --max-time 2 "http://127.0.0.1:65080/sabnzbd/api?mode=version&output=json" 2>/dev/null) || raw=""
+    if [[ "${raw}" =~ \"version\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]; then
+      raw=${BASH_REMATCH[1]}
+    else
+      raw=""
+    fi
+  fi
+  [[ "${raw}" =~ ${re} ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[0]}"
+}
+
+# The template for /etc/nginx/apps/sabnzbd.conf: the 5.2.0 one only when the
+# container is known to run 5.2.0 or newer, else the one from before.
+sbox_sabnzbd_nginx_src() {
+  local ver new
+  new="$(sbox_root)/nginx/templates/sabnzbd-5.2.conf"
+  if [[ -f "${new}" ]] && ver=$(sbox_sabnzbd_version) && sbox_version_ge "${ver}" 5.2.0; then
+    printf '%s\n' "${new}"
+  else
+    printf '%s\n' "$(sbox_root)/nginx/apps/sabnzbd.conf"
+  fi
+}
+
+# Install the SABnzbd location that fits the running version, when it is not
+# the one installed already (then nothing happens, nginx is not reloaded).
+# A hand-edited file is saved to ~/backup first (sbox_install_file), as for
+# any template. With --if-unmodified it is left alone instead: only a file
+# that is one of the two templates, or still what sbox-pack installed
+# (files.sha256), is replaced. sbox update uses that when the container did
+# not change in this run (it may have been updated by hand before).
+sbox_sabnzbd_nginx_sync() {
+  local only_unmodified=0 dest=${SBOX_SABNZBD_NGINX_CONF} want root rec ver
+  [[ "${1:-}" != --if-unmodified ]] || only_unmodified=1
+  sbox_marker_installed sabnzbd || return 0
+  [[ -f "${dest}" ]] || return 0
+  # A version that cannot be told now (container gone, image without
+  # labels and SABnzbd stopped) is no reason to overwrite the current file.
+  ver=$(sbox_sabnzbd_version) || return 0
+  root=$(sbox_root)
+  want="${root}/nginx/apps/sabnzbd.conf"
+  if [[ -f "${root}/nginx/templates/sabnzbd-5.2.conf" ]] && sbox_version_ge "${ver}" 5.2.0; then
+    want="${root}/nginx/templates/sabnzbd-5.2.conf"
+  fi
+  if cmp -s "${want}" "${dest}"; then
+    return 0
+  fi
+  if ((only_unmodified)); then
+    rec=$(_sbox_file_recorded "${dest}") || rec=""
+    if ! cmp -s "${root}/nginx/apps/sabnzbd.conf" "${dest}" &&
+      ! cmp -s "${root}/nginx/templates/sabnzbd-5.2.conf" "${dest}" &&
+      [[ -z "${rec}" || "$(sha256sum -- "${dest}" | cut -d' ' -f1)" != "${rec}" ]]; then
+      log "Kept ${dest}: it was changed by hand. sbox-pack's location for this SABnzbd version is ${want}."
+      return 0
+    fi
+  fi
+  log "SABnzbd ${ver}: installing its nginx location ${want#"${root}/"}."
+  sbox_install_file "${want}" "${dest}" 0644
+  sbox_nginx_reload
 }
 
 # A block in the master user's ~/.bashrc, between two marker lines, for an
@@ -3486,6 +3609,18 @@ sbox_docker_update_apps() {
   if ! sbox_dry_run && ((${#same_apps[@]})); then
     # Recreates only containers whose settings changed; the rest keep running.
     sbox_compose up -d "${same_apps[@]}"
+  fi
+  # SABnzbd's nginx location follows its version (5.2.0 needs another one,
+  # sbox_sabnzbd_nginx_src): switched right after a new image, both ways.
+  # Otherwise (no new image this run, but maybe updated by hand before) only
+  # a location the user did not edit. In a subshell: a failing nginx -t
+  # (die) must not end the update of the other apps.
+  if ! sbox_dry_run && sbox_marker_installed sabnzbd; then
+    if [[ " ${new_apps[*]} " == *" sabnzbd "* ]]; then
+      (sbox_sabnzbd_nginx_sync) >&2 || warn "SABnzbd's nginx location could not be switched for its new version (see above). Try again: sudo sbox update sabnzbd"
+    elif (($# == 0)) || [[ " $* " == *" sabnzbd "* ]]; then
+      (sbox_sabnzbd_nginx_sync --if-unmodified) >&2 || warn "SABnzbd's nginx location could not be switched for its version (see above). Try again: sudo sbox update sabnzbd"
+    fi
   fi
   if ((${#new_apps[@]})); then
     if sbox_dry_run; then
