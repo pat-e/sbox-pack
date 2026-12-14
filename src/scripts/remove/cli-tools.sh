@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # remove/cli-tools.sh — uninstall the terminal tools.
 #
-# apt-get remove glances btop htop fastfetch eza powershell (lm-sensors stays: other
-# tools use it). Config files stay (/etc/glances/glances.conf); --purge
-# purges the packages, which deletes it too. The eza/PowerShell apt sources
+# apt-get remove glances btop htop fastfetch tmux eza powershell (lm-sensors stays: other
+# tools use it). Config files stay (/etc/glances/glances.conf, ~/.config/tmux/tmux.conf);
+# --purge purges the packages, which deletes /etc/glances/glances.conf too (the
+# master's ~/.config/tmux/tmux.conf is kept). The eza/PowerShell apt sources
 # belong to bootstrap.sh and stay.
 #
 # Usage: cli-tools.sh [--purge] [--dry-run]
@@ -31,7 +32,7 @@ done
 
 sbox_require_root "removing cli-tools"
 pkgs=()
-for p in glances btop htop fastfetch eza powershell; do
+for p in glances btop htop fastfetch tmux eza powershell; do
   if dpkg-query -W -f '${Status}' "${p}" 2>/dev/null | grep -q 'install ok installed'; then
     pkgs+=("${p}")
   fi

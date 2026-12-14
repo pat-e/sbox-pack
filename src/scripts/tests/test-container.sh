@@ -877,7 +877,9 @@ ok "wireguard: 0600/0700 root files, conf without hooks, first peer seed, client
 # python3-docker + python3-dateutil (containers list), which pull in no
 # Debian Docker package; containers plugin on.
 [ -f /var/lib/sbox-pack/installed/cli-tools ] || fail "cli-tools is not marked installed"
-for exe in glances btop htop fastfetch eza pwsh sensors; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
+for exe in glances btop htop fastfetch tmux eza pwsh sensors; do command -v "$exe" >/dev/null || fail "$exe is not installed"; done
+[ -f /home/seed/.config/tmux/tmux.conf ] && [ "$(stat -c '%U %a' /home/seed/.config/tmux/tmux.conf)" = "seed 644" ] || fail "tmux.conf missing or wrong owner/mode: $(stat -c '%U %a' /home/seed/.config/tmux/tmux.conf 2>&1)"
+grep -qx 'set -g mouse on' /home/seed/.config/tmux/tmux.conf || fail "tmux.conf missing default settings"
 python3 -c 'import docker, dateutil' || fail "glances' containers list lacks python3-docker or python3-dateutil"
 for p in docker.io docker-compose python3-influxdb python3-matplotlib; do
   if dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'ok installed'; then fail "$p was installed with glances"; fi
@@ -904,7 +906,7 @@ cp -p /home/seed/.bashrc /tmp/bashrc.before
 if grep -q 'sbox-pack cli-tools\|^[[:space:]]*alias ll=' /home/seed/.bashrc; then fail "remove left the block"; fi
 grep -q 'HISTCONTROL' /home/seed/.bashrc || fail "removing the block touched the rest of ~/.bashrc"
 cp -p /tmp/bashrc.before /home/seed/.bashrc
-ok "cli-tools: glances (containers list deps, no Debian Docker package, runs), btop, htop, fastfetch, eza, pwsh, sensors; ll (eza) and fastfetch at SSH login only in ~/.bashrc, replaced in place, removable"
+ok "cli-tools: glances (containers list deps, no Debian Docker package, runs), btop, htop, fastfetch, tmux (+ ~/.config/tmux/tmux.conf), eza, pwsh, sensors; ll (eza) and fastfetch at SSH login only in ~/.bashrc, replaced in place, removable"
 
 # rclone app: the newest GitHub release, not Debian's 1.60.
 [ -f /var/lib/sbox-pack/installed/rclone ] || fail "rclone is not marked installed"

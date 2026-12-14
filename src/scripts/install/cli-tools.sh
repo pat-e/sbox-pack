@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# install/cli-tools.sh — terminal tools: glances, btop, htop, fastfetch, eza,
-# PowerShell.
+# install/cli-tools.sh — terminal tools: glances, btop, htop, fastfetch, tmux,
+# eza, PowerShell.
 #
-#   - btop, htop, fastfetch: Debian packages; no service.
+#   - btop, htop, fastfetch, tmux: Debian packages; no service.
+#   - ~/.config/tmux/tmux.conf: seeded once for the master user from
+#     cli-tools/tmux.conf (mouse, 50k history, 1-based windows, OSC 52
+#     clipboard, renumber-windows); an existing file is never overwritten.
 #   - glances: Debian package, installed WITHOUT its recommended packages
 #     (a web stack, InfluxDB, SNMP, matplotlib ... nothing a terminal needs).
 #     Picked by hand: lm-sensors (temperatures), python3-docker and
@@ -43,9 +46,9 @@ case "${1:-}" in
 esac
 
 sbox_require_root "the cli-tools app"
-log "cli-tools app: glances, btop, htop, fastfetch, eza, PowerShell."
+log "cli-tools app: glances, btop, htop, fastfetch, tmux, eza, PowerShell."
 
-pkg_install btop htop fastfetch lm-sensors
+pkg_install btop htop fastfetch tmux lm-sensors
 pkg_install --no-install-recommends glances python3-docker python3-dateutil
 sbox_systemctl disable --now glances.service
 sbox_install_file "${SBOX_ROOT}/cli-tools/glances.conf" /etc/glances/glances.conf 0644
@@ -58,7 +61,14 @@ else
   warn "eza and PowerShell come from amd64-only repositories; skipped on $(dpkg --print-architecture)."
 fi
 
+# Seed default ~/.config/tmux/tmux.conf for the master user (never overwrites
+# an existing file).
+home=$(sbox_master_home)
+sbox_master_dir "${home}/.config" 0755
+sbox_master_dir "${home}/.config/tmux" 0755
+sbox_master_seed "${SBOX_ROOT}/cli-tools/tmux.conf" "${home}/.config/tmux/tmux.conf" 0644
+
 # Add ll alias and SSH-login fastfetch block to the master user's ~/.bashrc.
 sbox_bashrc_block cli-tools "${SBOX_ROOT}/cli-tools/bashrc"
-sbox_note "cli-tools app done: glances, btop, htop, fastfetch$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
+sbox_note "cli-tools app done: glances, btop, htop, fastfetch, tmux$([[ "$(dpkg --print-architecture)" == amd64 ]] && printf ', eza, pwsh')."
 sbox_note "New shells have the alias ll (eza -laah --group-directories-first); an SSH login shows fastfetch."

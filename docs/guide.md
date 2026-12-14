@@ -93,7 +93,7 @@ Pass `--answers <file>` (or environment variables) for non-interactive runs. The
 | `wireguard` | WireGuard exit node + peer management (`sbox wg`) | Native |
 | `dashboard` | Web panel at `/panel/` (stats, services, containers, alerts, traffic) | Native |
 | `openspeedtest` | Static browser speed test at `/speedtest/` | Native |
-| `cli-tools` | `glances`, `btop`, `htop`, `fastfetch`, `eza`, `pwsh` | Native |
+| `cli-tools` | `glances`, `btop`, `htop`, `fastfetch`, `tmux`, `eza`, `pwsh` | Native |
 | `rclone` | Latest upstream GitHub `.deb` release + FUSE `user_allow_other` | Native |
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `sftpgo`, `filezilla`, `jdownloader` | Seedbox and media web apps | Docker |
 | `rtorrent` | rTorrent + ruTorrent (`crazymax/rtorrent-rutorrent`, peers on `61963/tcp`) | Docker |
