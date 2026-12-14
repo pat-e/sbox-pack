@@ -50,7 +50,7 @@ To install from a mirror or fork, set `SBOX_REPO_URL` (see [development.md](deve
 
 1. **Preflight:** checks for Debian 13, amd64, root, and no conflicting panel/installer. Stops without modifying the host if any check fails.
 2. **Fetch & verify:** installs `git` + `ca-certificates` if needed, exports the verified tag under `/var/cache/sbox-pack/`, and copies the core to `/opt/sbox-pack`.
-3. **Bootstrap:** installs base tools (`curl`, `gnupg`, `whiptail`, `sudo`, `git`), apt sources for `eza` and PowerShell, and `unattended-upgrades`.
+3. **Bootstrap:** installs base tools (`curl`, `gnupg`, `whiptail`, `sudo`, `git`), apt sources for `eza` and PowerShell, `unattended-upgrades`, and `needrestart` (configured via `/etc/needrestart/conf.d/50-autorestart.conf` to restart daemons automatically after shared-library updates while leaving `docker` and `containerd` untouched).
 4. **TUI setup:** prompts for the master user, app selection, and SSH port, then installs only the selected apps in dependency order.
 5. **Finish:** applies the firewall and SSH rules (with timed auto-revert), writes `~/step_by_step_guide.txt`, and asks whether to reboot.
 
@@ -176,7 +176,7 @@ Manual follow-ups printed at the end: Syncthing's existing device name (`Actions
 
 1. **Self-update:** fetches the newest tag from `SBOX_GIT_URL` (`/etc/sbox-pack/sbox.conf`), verifies every file against `SHA256SUMS`, keeps the previous copy in `/opt/sbox-pack.prev` for `sbox rollback`, and switches `/opt/sbox-pack`. Final releases only track final tags; `-rc` releases also track newer pre-releases. Use `--to <tag>` to target a specific newer tag.
 2. **Migrations:** runs new config migrations in `scripts/migrations/` once each.
-3. **System packages:** `apt-get full-upgrade` (keeps modified config files).
+3. **System packages:** `apt-get full-upgrade` (keeps modified config files). `needrestart` restarts any host daemon still holding an outdated shared library; `docker` and `containerd` are excluded, and pending kernel or microcode updates are logged without blocking.
 4. **App hooks:** runs per-app update hooks (`rclone`, `syncthing`, `sftpgo`).
 5. **Docker images:** checks remote digests via `docker buildx imagetools inspect` and pulls only images that actually changed (with retries on registry rate limits). Each updated app is stopped, its config backed up to `~/backup/docker/<app>-before-update.7z` (skip with `--no-backup`), and recreated on the new image. Unchanged containers stay running, and dangling images are pruned.
 6. **Refresh:** reloads firewall, fail2ban, dashboard config, `~/step_by_step_guide.txt`, and writes **`~/rollback_steps.txt`** with the exact steps to return to the previous release (including any manual commands to undo migrations that ran during that upgrade; same-version package/container updates leave `~/rollback_steps.txt` untouched).

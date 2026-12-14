@@ -269,6 +269,9 @@ grep -q "Fetching ${B} with git (https://github.com/pat-e/sbox-pack.git)" /tmp/u
 grep -q 'fetching its files one by one' /tmp/up.out && fail "the update fell back to single files"
 [ "$(conf_url)" = "https://github.com/pat-e/sbox-pack.git" ] || fail "SBOX_GIT_URL after the update: '$(conf_url)'"
 [ -f /var/lib/sbox-pack/migrations/0027-git-url.sh ] || fail "migration 0027 did not run"
+# LEGACY predates needrestart: migration 0039 has to install it.
+[ -f /var/lib/sbox-pack/migrations/0039-needrestart.sh ] || fail "migration 0039 did not run"
+dpkg -s needrestart >/dev/null 2>&1 && [ -f /etc/needrestart/conf.d/50-autorestart.conf ] && cmp -s /opt/sbox-pack/bootstrap/50-autorestart.conf /etc/needrestart/conf.d/50-autorestart.conf || fail "migration 0039 did not install needrestart and 50-autorestart.conf"
 [ "$(cat /opt/sbox-pack/REPOSITORY)" = "https://github.com/pat-e/sbox-pack.git" ] || fail "REPOSITORY"
 grep -q 'sbox update done' /tmp/up.out || fail "the new tree did not finish the update"
 ok "one sbox update ${LEGACY} -> ${B} through the default URL; SBOX_GIT_URL written"
@@ -369,6 +372,7 @@ grep -q "^Checked [0-9]* files of ${B} against its SHA256SUMS" /tmp/up.out || fa
 [ -f /var/lib/sbox-pack/migrations/0001-update-test.sh ] || fail "no migration marker"
 [ -f /var/lib/sbox-pack/migrations/0001-docker-wait-dns.sh ] || fail "the real migration 0001-docker-wait-dns.sh did not run (it is a no-op without docker)"
 [ "$(conf_url)" = "${ab}" ] || fail "migration 0027 changed SBOX_GIT_URL: $(conf_url)"
+[ -f /var/lib/sbox-pack/migrations/0039-needrestart.sh ] && dpkg -s needrestart >/dev/null 2>&1 && [ -f /etc/needrestart/conf.d/50-autorestart.conf ] || fail "migration 0039: needrestart or 50-autorestart.conf missing"
 (cd /opt/sbox-pack && sha256sum --quiet -c <(grep -E "  ($(find . -type f ! -name SHA256SUMS -printf '%P\n' | sed 's/[.]/[.]/g' | paste -sd'|'))$" SHA256SUMS)) || fail "the new tree does not match its SHA256SUMS"
 [ -f /opt/sbox-pack/scripts/install/base.sh ] && [ -f /opt/sbox-pack/scripts/lib/common.sh ] || fail "the new tree lacks core or base files"
 [ ! -e /opt/sbox-pack/scripts/install/sonarr.sh ] || fail "the update fetched an app that is not installed"

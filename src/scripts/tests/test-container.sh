@@ -231,7 +231,16 @@ apt-cache policy eza | grep -q 'deb.gierens.de' || fail "apt does not see the ez
 apt-cache policy powershell | grep -q 'packages.microsoft.com' || fail "apt does not see the PowerShell repository"
 dpkg -s unattended-upgrades >/dev/null 2>&1 || fail "unattended-upgrades is not installed"
 grep -q 'Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades || fail "20auto-upgrades not installed"
-ok "bootstrap: base tools, eza and PowerShell sources trusted, unattended-upgrades"
+dpkg -s needrestart >/dev/null 2>&1 || fail "needrestart is not installed"
+[ -f /etc/needrestart/conf.d/50-autorestart.conf ] || fail "50-autorestart.conf not installed"
+# needrestart.conf evaluates conf.d/*.conf itself; our file must add to
+# Debian's override_rc (docker stays excluded), not replace it.
+perl -e 'our %nrconf; do "/etc/needrestart/needrestart.conf"; die "load: $@" if $@;
+  exit(($nrconf{restart} eq "a" && $nrconf{kernelhints} == -1 && $nrconf{ucodehints} == -1
+    && defined $nrconf{override_rc}{qr(^docker)} && $nrconf{override_rc}{qr(^docker)} == 0
+    && defined $nrconf{override_rc}{qr(^containerd)} && $nrconf{override_rc}{qr(^containerd)} == 0
+    && defined $nrconf{override_rc}{qr(^dbus)}) ? 0 : 1)' || fail "needrestart's settings with 50-autorestart.conf are wrong"
+ok "bootstrap: base tools, eza and PowerShell sources trusted, unattended-upgrades, needrestart restarts daemons automatically"
 
 # base app: no systemd here, so the SSH change must stay staged; Debian 13's
 # own sshd then checks the rendered drop-in as it would be used.

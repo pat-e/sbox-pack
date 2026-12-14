@@ -89,6 +89,7 @@ CORE_FILES=(
   bootstrap/eza.sources
   bootstrap/microsoft-powershell.sources
   bootstrap/20auto-upgrades
+  bootstrap/50-autorestart.conf
   REPOSITORY
   VERSION
 )

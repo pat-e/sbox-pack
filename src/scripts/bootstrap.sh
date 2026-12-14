@@ -14,7 +14,9 @@
 #      sudo (for the master user). A minimal Debian 13 may lack some of these.
 #   2. sources: the eza and PowerShell repositories as deb822 .sources files,
 #      keys in /etc/apt/keyrings/. Their packages come later, with cli-tools.
-#   3. unattended-upgrades: Debian's security updates install themselves daily.
+#   3. unattended-upgrades: Debian's security updates install themselves daily,
+#      and needrestart restarts the daemons that still use an old copy of an
+#      updated shared library (/etc/needrestart/conf.d/50-autorestart.conf).
 #
 # Every package goes through pkg_install (apt-get, non-interactive, waits for
 # the dpkg lock).
@@ -105,9 +107,15 @@ section_sources() {
 }
 
 section_unattended() {
-  log "Enabling unattended-upgrades. apt-daily.timer reads /etc/apt/apt.conf.d/20auto-upgrades."
+  log "Enabling unattended-upgrades and needrestart. apt-daily.timer reads /etc/apt/apt.conf.d/20auto-upgrades; needrestart restarts daemons after library updates (/etc/needrestart/conf.d/50-autorestart.conf)."
   pkg_install unattended-upgrades || die "installing unattended-upgrades failed."
   sbox_install_file "${SBOX_ROOT}/bootstrap/20auto-upgrades" /etc/apt/apt.conf.d/20auto-upgrades
+  # --no-install-recommends: needrestart's Recommends (systemd-timesyncd,
+  # systemd-cryptsetup, dbus-user-session via libpam-systemd) add nothing a
+  # real Debian 13 host lacks; its Depends (Perl modules, procps, xz-utils)
+  # are all it needs.
+  pkg_install --no-install-recommends needrestart || die "installing needrestart failed."
+  sbox_install_file "${SBOX_ROOT}/bootstrap/50-autorestart.conf" /etc/needrestart/conf.d/50-autorestart.conf
 }
 
 case "${ONLY}" in
