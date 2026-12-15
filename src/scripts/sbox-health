@@ -262,7 +262,12 @@ def run(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str] |
 def smart_scan() -> list[dict[str, Any]]:
     if not shutil.which("smartctl"):
         return []
-    scan = run(["smartctl", "--scan", "-j"])
+    # --scan-open opens each device so smartctl resolves SATA disks behind
+    # Linux's SCSI layer from "scsi" to "sat" (and SATA behind RAID HBAs to
+    # "sat+<controller>"). Plain --scan reports "scsi" for every /dev/sd*,
+    # and passing -d scsi explicitly blocks SAT autodetection, causing
+    # smartctl to query SCSI log pages that return 0 C and skip ATA SMART.
+    scan = run(["smartctl", "--scan-open", "-j"])
     if scan is None:
         return []
     try:

@@ -10,6 +10,9 @@
 #     (a web stack, InfluxDB, SNMP, matplotlib ... nothing a terminal needs).
 #     Picked by hand: lm-sensors (temperatures), python3-docker and
 #     python3-dateutil (the containers list: CPU, memory, I/O per container).
+#     /etc/modules-load.d/sbox-drivetemp.conf loads the kernel's drivetemp
+#     module (when the kernel ships it) so SATA drive temperatures show up
+#     in `sensors` and glances too.
 #     Debian 13's python3-docker (7.x) negotiates the API version with
 #     docker-ce and depends on nothing Docker-related; without the docker app
 #     the list is just empty.
@@ -52,6 +55,7 @@ pkg_install btop htop fastfetch tmux lm-sensors
 pkg_install --no-install-recommends glances python3-docker python3-dateutil
 sbox_systemctl disable --now glances.service
 sbox_install_file "${SBOX_ROOT}/cli-tools/glances.conf" /etc/glances/glances.conf 0644
+sbox_drivetemp
 
 if [[ "$(dpkg --print-architecture)" == amd64 ]]; then
   [[ -f /etc/apt/sources.list.d/sbox-eza.sources && -f /etc/apt/sources.list.d/sbox-microsoft-powershell.sources ]] ||
