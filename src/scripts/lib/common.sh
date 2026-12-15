@@ -2453,6 +2453,28 @@ sbox_tcp_bbr() {
 # is global.
 SBOX_NETBUF_CONF=/etc/sysctl.d/61-sbox-net-buffers.conf
 
+# Kernel drivetemp module for SATA drive temperatures in lm-sensors (`sensors`)
+# and glances (cli-tools app, migration 0040; see cli-tools/drivetemp.conf).
+# Only installs the modules-load.d drop-in when the running kernel ships
+# drivetemp: a container or minimal kernel without it would otherwise fail
+# systemd-modules-load.service at boot.
+SBOX_DRIVETEMP_CONF=/etc/modules-load.d/sbox-drivetemp.conf
+
+sbox_drivetemp() {
+  if sbox_dry_run; then
+    sbox_install_file "$(sbox_root)/cli-tools/drivetemp.conf" "${SBOX_DRIVETEMP_CONF}" 0644
+    return 0
+  fi
+  if ! command -v modprobe >/dev/null 2>&1 || ! modprobe -n -q drivetemp 2>/dev/null; then
+    log "drivetemp kernel module is not available here (container or kernel without it); skipped."
+    return 0
+  fi
+  sbox_install_file "$(sbox_root)/cli-tools/drivetemp.conf" "${SBOX_DRIVETEMP_CONF}" 0644
+  if ! modprobe drivetemp 2>/dev/null; then
+    warn "could not load drivetemp right now; ${SBOX_DRIVETEMP_CONF} will try again at the next boot."
+  fi
+}
+
 sbox_net_buffers() {
   local cur
   sbox_install_file "$(sbox_root)/sysctl/61-sbox-net-buffers.conf" "${SBOX_NETBUF_CONF}" 0644

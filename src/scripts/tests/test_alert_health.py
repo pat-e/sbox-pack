@@ -192,6 +192,41 @@ class HealthConditionsTest(unittest.TestCase):
         )
         self.assertEqual(health.parse_mounts(mounts), [("/dev/md0", "/"), ("/dev/md1", "/home")])
 
+    def test_smart_scan_uses_scan_open_and_parses_temperature(self) -> None:
+        # --scan-open resolves Linux SATA drives from "scsi" to "sat" so
+        # smartctl queries ATA SMART instead of SCSI log pages (which return 0 C).
+        scan_out = json.dumps({"devices": [
+            {"name": "/dev/sda", "type": "sat", "protocol": "ATA"},
+            {"name": "/dev/sdb", "type": "sat", "protocol": "ATA"},
+        ]})
+        sda_out = json.dumps({"model_name": "WDC WD40EFRX", "smart_status": {"passed": True},
+                              "temperature": {"current": 24}})
+        sdb_out = json.dumps({"smartctl": {"exit_status": 2}})
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], timeout: int = 30) -> mock.Mock:
+            calls.append(cmd)
+            res = mock.Mock()
+            if "--scan-open" in cmd:
+                res.returncode, res.stdout = 0, scan_out
+            elif "/dev/sda" in cmd:
+                res.returncode, res.stdout = 0, sda_out
+            else:
+                res.returncode, res.stdout = 2, sdb_out
+            return res
+
+        with mock.patch.object(health.shutil, "which", return_value="/usr/sbin/smartctl"), \
+                mock.patch.object(health, "run", side_effect=fake_run):
+            entries = health.smart_scan()
+        self.assertEqual(calls[0], ["smartctl", "--scan-open", "-j"])
+        self.assertEqual(calls[1], ["smartctl", "-H", "-A", "-n", "standby", "-j", "-d", "sat", "/dev/sda"])
+        self.assertEqual(entries[0], {"device": "/dev/sda", "type": "sat", "model": "WDC WD40EFRX",
+                                      "passed": True, "temperature": 24, "standby": False})
+        self.assertEqual(entries[1], {"device": "/dev/sdb", "type": "sat", "model": None,
+                                      "passed": None, "temperature": None, "standby": True})
+        with mock.patch.object(health.shutil, "which", return_value=None):
+            self.assertEqual(health.smart_scan(), [])
+
 
 class WireGuardFail2banTest(unittest.TestCase):
     # Fake keys: 43 base64 characters and "=", like WireGuard's, not real ones.

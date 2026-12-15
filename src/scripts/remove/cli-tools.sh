@@ -2,9 +2,10 @@
 # remove/cli-tools.sh — uninstall the terminal tools.
 #
 # apt-get remove glances btop htop fastfetch tmux eza powershell (lm-sensors stays: other
-# tools use it). Config files stay (/etc/glances/glances.conf, ~/.config/tmux/tmux.conf);
-# --purge purges the packages, which deletes /etc/glances/glances.conf too (the
-# master's ~/.config/tmux/tmux.conf is kept). The eza/PowerShell apt sources
+# tools use it). Config files stay (/etc/glances/glances.conf, ~/.config/tmux/tmux.conf,
+# /etc/modules-load.d/sbox-drivetemp.conf); --purge purges the packages (which deletes
+# /etc/glances/glances.conf too) and removes /etc/modules-load.d/sbox-drivetemp.conf
+# (the master's ~/.config/tmux/tmux.conf is kept). The eza/PowerShell apt sources
 # belong to bootstrap.sh and stay.
 #
 # Usage: cli-tools.sh [--purge] [--dry-run]
@@ -40,6 +41,9 @@ done
 if ((${#pkgs[@]})); then
   sbox_run env DEBIAN_FRONTEND=noninteractive apt-get "$( ((purge)) && printf purge || printf remove)" -y \
     -o "DPkg::Lock::Timeout=${SBOX_APT_LOCK_TIMEOUT}" "${pkgs[@]}"
+fi
+if ((purge)); then
+  sbox_run rm -f "${SBOX_DRIVETEMP_CONF}"
 fi
 sbox_bashrc_block cli-tools ""
 log "cli-tools removed (${pkgs[*]:-nothing was installed})."
