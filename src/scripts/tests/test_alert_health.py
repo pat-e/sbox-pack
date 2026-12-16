@@ -81,6 +81,28 @@ class MdstatTest(unittest.TestCase):
         self.assertIn("3/4 disks, recovery at 22.1%", found["health:raid-degraded:md0"]["message"])
         self.assertTrue(all(c["severity"] == "critical" for c in found.values()))
 
+    def test_clean_rebuild_is_warning_not_critical(self) -> None:
+        # Fresh RAID 5 creation (or a replaced healthy disk): [UUU_] with active
+        # recovery and no (F) failed member is a warning, not critical.
+        mdstat = """\
+Personalities : [raid6] [raid5] [raid4]
+md1 : active raid5 sdd1[4](S) sdc1[2] sdb1[1] sda1[0]
+      23441676288 blocks super 1.2 level 5, 512k chunk, algorithm 2 [4/3] [UUU_]
+      [=================>...]  recovery = 86.3% (6743234560/7813892096) finish=220.1min speed=81000K/sec
+
+unused devices: <none>
+"""
+        arrays = health.parse_mdstat(mdstat)
+        self.assertEqual(arrays[0]["failed_members"], [])
+        self.assertTrue(arrays[0]["degraded"])
+        (cond,) = health.conditions({"raid": arrays, "smart": [], "disks": []})
+        self.assertEqual((cond["id"], cond["severity"]), ("health:raid-rebuilding:md1", "warning"))
+        self.assertIn("rebuilding (3/4 disks, recovery at 86.3%)", cond["message"])
+        # If recovery stops while still degraded, it escalates to critical.
+        stalled = dict(arrays[0], sync=None)
+        (cond2,) = health.conditions({"raid": [stalled], "smart": [], "disks": []})
+        self.assertEqual((cond2["id"], cond2["severity"]), ("health:raid-degraded:md1", "critical"))
+
     def test_no_arrays(self) -> None:
         self.assertEqual(health.parse_mdstat("Personalities : \nunused devices: <none>\n"), [])
         self.assertEqual(health.parse_mdstat(""), [])
@@ -322,6 +344,30 @@ class AlertStoreTest(unittest.TestCase):
         self.assertEqual(self.run_main("DeviceDisappeared", "/dev/md/md3", env=env), 0)
         self.assertEqual(len(json.loads(self.store.read_text())["history"]), 3)
         self.assertTrue(next(a for a in self.alerts() if a["id"] == "mdadm:DeviceDisappeared:/dev/md/md3")["resolved"])
+
+    def test_mdadm_degraded_clean_rebuild_is_warning(self) -> None:
+        proc = Path(self.tmp.name) / "proc"
+        proc.mkdir()
+        (proc / "mdstat").write_text(
+            "Personalities : [raid5]\n"
+            "md1 : active raid5 sdd1[4](S) sdc1[2] sdb1[1] sda1[0]\n"
+            "      23441676288 blocks super 1.2 level 5, 512k chunk, algorithm 2 [4/3] [UUU_]\n"
+            "      [=================>...]  recovery = 86.3% (6743234560/7813892096)\n\n"
+            "md2 : active raid5 sde1[4](S) sdd1[3] sdc1[2] sdb1[1](F) sda1[0]\n"
+            "      7813894144 blocks super 1.2 [4/3] [U_UU]\n"
+            "      [====>................]  recovery = 22.1% (1726530944/7813894144)\n\n"
+            "md3 : active raid5 sdc1[2] sdb1[1] sda1[0]\n"
+            "      7813894144 blocks super 1.2 [4/3] [UUU_]\n\n"
+            "unused devices: <none>\n")
+        env = {"SBOX_PROC": str(proc)}
+        self.assertEqual(self.run_main("DegradedArray", "/dev/md1", env=env), 0)
+        self.assertEqual(self.run_main("DegradedArray", "/dev/md2", env=env), 0)
+        self.assertEqual(self.run_main("DegradedArray", "/dev/md3", env=env), 0)
+        alerts = {a["id"]: a for a in self.alerts()}
+        self.assertEqual(alerts["mdadm:DegradedArray:/dev/md1"]["severity"], "warning")
+        self.assertIn("rebuilding cleanly", alerts["mdadm:DegradedArray:/dev/md1"]["message"])
+        self.assertEqual(alerts["mdadm:DegradedArray:/dev/md2"]["severity"], "critical")
+        self.assertEqual(alerts["mdadm:DegradedArray:/dev/md3"]["severity"], "critical")
 
     def test_ack_closes_event_alerts(self) -> None:
         # mdadm/smartd events never resolve by themselves: an ack closes them

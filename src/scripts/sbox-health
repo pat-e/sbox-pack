@@ -18,7 +18,9 @@ What it reads:
   certificates  /etc/nginx/ssl/*/fullchain.pem, the copies nginx serves
                 (read directly, so the data survives a reboot of /run)
 
-Alerts it keeps in step: a degraded or inactive array (critical), a disk
+Alerts it keeps in step: a degraded or inactive array (critical; warning while
+a degraded array is cleanly rebuilding with no failed member, e.g. a fresh
+RAID 5 initial build), a disk
 whose SMART health check fails (critical), each failed systemd unit
 (warning), and:
   disk space               free space below DISK_WARN_FREE (warning) or
@@ -440,8 +442,21 @@ def conditions(snapshot: Mapping[str, Any]) -> list[dict[str, str]]:
             sync = md.get("sync")
             extra = f", {sync['action']} at {sync['percent']}%" if sync else ""
             disks = f"{md['devices_up']}/{md['devices_total']} disks"
-            found.append({"id": f"health:raid-degraded:{md['name']}", "severity": "critical",
-                          "message": f"RAID {md['name']} is degraded ({disks}{extra})"})
+            # A freshly created RAID 5 (or a replaced disk) runs recovery with
+            # [UUU_] and no (F) failed member. Use a separate warning id so
+            # acknowledging it never hides a critical degraded alert if the
+            # rebuild stalls or a disk fails.
+            rebuilding = (
+                not md.get("failed_members")
+                and sync is not None
+                and sync.get("action") in ("recovery", "resync", "reshape")
+            )
+            if rebuilding:
+                found.append({"id": f"health:raid-rebuilding:{md['name']}", "severity": "warning",
+                              "message": f"RAID {md['name']} is rebuilding ({disks}{extra})"})
+            else:
+                found.append({"id": f"health:raid-degraded:{md['name']}", "severity": "critical",
+                              "message": f"RAID {md['name']} is degraded ({disks}{extra})"})
     for disk in snapshot["smart"]:
         if disk.get("passed") is False:
             found.append({"id": f"health:smart-failed:{disk['device']}", "severity": "critical",

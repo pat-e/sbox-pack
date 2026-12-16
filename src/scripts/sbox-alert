@@ -301,15 +301,34 @@ def sync(data: dict[str, Any], source: str, conditions: list[Mapping[str, Any]])
     return raised, cleared
 
 
-def md_active(md_device: str, mdstat: str) -> bool:
-    """Whether /proc/mdstat lists the array as active. md_device is mdadm's
-    name for it: /dev/md3, /dev/md/md3, or a /dev/md/<name> link to ../md127."""
+def md_names(md_device: str) -> set[str]:
     names = {os.path.basename(md_device)}
     try:
         names.add(os.path.basename(os.path.realpath(md_device)))
     except OSError:
         pass
+    return names
+
+
+def md_active(md_device: str, mdstat: str) -> bool:
+    """Whether /proc/mdstat lists the array as active. md_device is mdadm's
+    name for it: /dev/md3, /dev/md/md3, or a /dev/md/<name> link to ../md127."""
+    names = md_names(md_device)
     return any(re.match(rf"{re.escape(n)} : active\b", line) for n in names for line in mdstat.splitlines())
+
+
+def md_rebuilding_cleanly(md_device: str, mdstat: str) -> bool:
+    """Whether /proc/mdstat shows the array active, with no failed (F) member
+    and an active recovery/resync/reshape (e.g. a fresh RAID 5 initial build)."""
+    names = md_names(md_device)
+    in_array = False
+    for line in mdstat.splitlines():
+        if not line.startswith((" ", "\t")):
+            in_array = any(re.match(rf"{re.escape(n)} : active\b", line) for n in names) and "(F)" not in line
+            continue
+        if in_array and re.search(r"\b(recovery|resync|reshape)\s*=\s*[\d.]+%", line):
+            return True
+    return False
 
 
 def mdadm_boot_noise(event: str, md_device: str, mdstat: str) -> bool:
@@ -332,6 +351,12 @@ def mdadm_alert(event: str, md_device: str, member: str | None, mdstat: str = ""
     if event == "DeviceDisappeared" and md_active(md_device, mdstat):
         severity = "info"
         message += " (still active in /proc/mdstat: mdadm lost its name at start, nothing is missing)"
+    # A freshly created RAID 5 builds parity via recovery onto the last disk, so
+    # mdadm reports DegradedArray even though no disk failed. Keep it visible as
+    # a warning rather than a critical failure while recovery is running cleanly.
+    elif event == "DegradedArray" and md_rebuilding_cleanly(md_device, mdstat):
+        severity = "warning"
+        message += " (rebuilding cleanly, no failed member)"
     # One id per event and array, so a repeated DegradedArray bumps the count.
     return f"mdadm:{event}:{md_device}", severity, message
 

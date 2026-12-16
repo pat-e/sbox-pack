@@ -356,8 +356,11 @@ function renderDisks(o) {
 function renderRaid(o) {
   const out = [];
   for (const md of o.raid) {
-    const state = md.degraded ? "degraded" : md.state;
-    out.push(el("div", {}, el("b", { text: md.name }), " ", md.level || "", " ", pill(state, md.degraded || md.state !== "active" ? "critical" : "active"),
+    const rebuilding = md.degraded && !(md.failed_members && md.failed_members.length)
+      && md.sync && ["recovery", "resync", "reshape"].includes(md.sync.action);
+    const state = rebuilding ? "rebuilding" : md.degraded ? "degraded" : md.state;
+    const tone = rebuilding ? "warning" : (md.degraded || md.state !== "active" ? "critical" : "active");
+    out.push(el("div", {}, el("b", { text: md.name }), " ", md.level || "", " ", pill(state, tone),
       md.redundant ? "" : el("span", { class: "muted", text: " no redundancy" }),
       md.sync ? el("span", { class: "muted", text: ` ${md.sync.action} ${md.sync.percent}%` }) : "",
       el("div", { class: "muted", text: (md.members || []).join(" ") + (md.failed_members && md.failed_members.length ? " — failed: " + md.failed_members.join(" ") : "") })));
