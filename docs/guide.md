@@ -54,6 +54,18 @@ To install from a mirror or fork, set `SBOX_REPO_URL` (see [development.md](deve
 4. **TUI setup:** prompts for the master user, app selection, and SSH port, then installs only the selected apps in dependency order.
 5. **Finish:** applies the firewall and SSH rules (with timed auto-revert), writes `~/step_by_step_guide.txt`, and asks whether to reboot.
 
+### Resuming an interrupted install
+
+If an install stops partway through — for example, a dropped connection, a transient registry error, or a container timing out while the disks are busy (such as an initial RAID rebuild) — sbox-pack keeps track of the remaining apps and unfinished final setup in `/var/lib/sbox-pack/install-pending`:
+
+```bash
+sudo sbox resume
+```
+
+You can also re-run `install.sh --resume` (or plain `install.sh`, which detects the unfinished run and offers to resume). Already-installed apps are skipped, the remaining apps are installed, and the final firewall, SSH confirmation, fail2ban, dashboard, and `~/step_by_step_guide.txt` steps run as usual. `sbox list` prints a reminder whenever an install is still pending.
+
+On very slow disks, you can multiply container startup timeouts with `SBOX_WAIT_FACTOR` (for example `sudo SBOX_WAIT_FACTOR=2 sbox resume`).
+
 ## First-run prompts & system tuning
 
 ### Master user and single sign-on
@@ -118,6 +130,7 @@ See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `d
 |---|---|
 | `sudo sbox` | Open the interactive app checklist |
 | `sudo sbox install <app...>` | Install one or more apps (resolves dependencies) |
+| `sudo sbox resume [--dry-run]` | Resume an interrupted install (remaining apps and final SSH/firewall setup) |
 | `sudo sbox remove <app> [--purge]` | Remove an app (`--purge` also deletes its config) |
 | `sbox list` | List installed and available apps |
 | `sudo sbox update [--check]` | Update sbox-pack, apt packages, and Docker apps |

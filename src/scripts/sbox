@@ -27,6 +27,7 @@ Usage: sbox <command> [options]
   sbox list                    show apps and whether they are installed
   sbox install <app>...        install apps (and anything they need)
   sbox remove <app> [--purge]  remove an app; keep its config unless --purge
+  sbox resume                  finish an install that stopped halfway (apps still missing, final setup)
   sbox update [--check]        update sbox-pack, packages and containers (--check: only show)
   sbox update <docker-app>...  only these Docker apps: new image if there is one (--check)
   sbox update rclone           newest rclone release (--check)
@@ -65,6 +66,24 @@ must be in this tree. A marker is written only after the script succeeds.
 sbox install letsencrypt runs the Let's Encrypt installer of the nginx app
 again (e.g. after fixing DNS, or for another host name). It needs nginx and
 writes no marker.
+EOF
+}
+
+usage_resume() {
+  cat <<'EOF'
+Usage: sudo sbox resume [--dry-run]
+
+Finish an install that did not finish: an app script failed, a container did
+not start in time (a busy server, for example during a RAID rebuild), the
+connection dropped, or the firewall/SSH/dashboard setup at the end did not
+run. sbox resume installs the apps of that run that are not installed yet
+(the ones already installed are left alone) and runs the final setup again.
+After a first install it also prints the summary and offers the reboot.
+
+sbox list and a failed install say when there is something to resume. With
+nothing to resume, sbox resume does nothing.
+
+--dry-run   show what would be installed; change nothing
 EOF
 }
 
@@ -284,6 +303,27 @@ cmd_hostname() {
   esac
 }
 
+# The note after `sbox list` / a failed install: what is left of an install
+# that did not finish. Prints nothing when none is pending. Staged firewall/SSH
+# files count only with systemd running: without it (test containers) they stay
+# staged on purpose.
+cmd_list_pending_note() {
+  local -a remaining=()
+  local unfinished=0
+  if sbox_install_pending_exists; then
+    unfinished=1
+    sbox_capture_lines remaining sbox_install_pending_remaining
+  elif sbox_systemd_running && sbox_has_staged_finish; then
+    unfinished=1
+  fi
+  ((unfinished)) || return 0
+  if ((${#remaining[@]} > 0)); then
+    printf '\nAn install did not finish: %d app(s) still to install (%s). Run: sudo sbox resume\n' "${#remaining[@]}" "${remaining[*]}"
+  else
+    printf '\nAn install did not finish: the final setup (firewall, SSH, dashboard) is still to do. Run: sudo sbox resume\n'
+  fi
+}
+
 cmd_list() {
   sbox_apps_load
   local tag master="(not configured)"
@@ -308,6 +348,88 @@ cmd_list() {
       "$(sbox_app_field "${id}" default)" \
       "$(sbox_app_field "${id}" label)"
   done
+  cmd_list_pending_note
+}
+
+# sbox resume [--dry-run]: finish an install that stopped halfway. The apps
+# still to install come from install-pending (written before the first app
+# runs); the final setup (sbox_finish) always runs again, and also when only
+# staged firewall/SSH files are left.
+cmd_resume() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -h | --help)
+        usage_resume
+        exit 0
+        ;;
+      --dry-run) export SBOX_DRY_RUN=1 ;;
+      *) usage_error "unknown argument: ${arg}. See sbox resume --help" ;;
+    esac
+  done
+  sbox_require_root "sbox resume"
+  sbox_assert_supported_os
+  master_user >/dev/null
+  if ! sbox_install_pending_exists && ! { sbox_systemd_running && sbox_has_staged_finish; }; then
+    log "No unfinished install to resume."
+    return 0
+  fi
+  local -a remaining=()
+  local first=0
+  if sbox_install_pending_exists; then
+    sbox_capture_lines remaining sbox_install_pending_remaining
+    if sbox_install_pending_is_first; then
+      first=1
+    fi
+  fi
+  if sbox_dry_run; then
+    if ((${#remaining[@]} > 0)); then
+      log "Would install: ${remaining[*]}"
+    else
+      log "No app is left to install; only the final setup would run."
+    fi
+    log "Would run the final setup (firewall, SSH, fail2ban, dashboard)."
+    return 0
+  fi
+  if ((${#remaining[@]} > 0)); then
+    log "Resuming the unfinished install: ${remaining[*]}"
+  else
+    log "Resuming the unfinished install: only the final setup is left."
+  fi
+  sbox_notes_begin "sbox resume"
+  if ((${#remaining[@]} > 0)); then
+    hold_password_for_logins "${remaining[@]}"
+    if ((first)); then
+      export SBOX_SKIP_MISSING=1
+    fi
+    sbox_install_apps "${remaining[@]}"
+    unset SBOX_SKIP_MISSING
+  fi
+  sbox_finish
+  sbox_install_pending_clear
+  local notes user
+  if ((first)); then
+    user=$(master_user)
+    case "$(sbox_firewall_result)" in
+      kept) sbox_note "Firewall: on (open: $(sbox_firewall_ports | paste -sd' ' -))." ;;
+      staged) sbox_note "Firewall: rules staged, not loaded yet (${SBOX_PENDING}/nftables.conf)." ;;
+      reverted) sbox_note "Firewall: switched off again (the change was undone)." ;;
+    esac
+    case "$(sbox_ssh_result)" in
+      kept) sbox_note "SSH: only ${user} may log in now, on port $(sbox_conf_get SBOX_SSH_PORT || true); root login is off. sudo asks for the password." ;;
+      staged) sbox_note "SSH was not changed yet; the new settings are staged in ${SBOX_PENDING}. Log in as ${user}; sudo asks for the password." ;;
+      reverted) sbox_note "SSH is back to its previous settings (the change was undone). Log in as ${user}; sudo asks for the password." ;;
+      unchanged) sbox_note "SSH already matched the configured settings (port $(sbox_conf_get SBOX_SSH_PORT || true)); nothing changed." ;;
+      *) sbox_note "SSH was not changed. Log in as ${user} with the provider image's sshd; sudo asks for the password." ;;
+    esac
+  fi
+  if notes=$(sbox_notes_file) && [[ -f "${notes}" ]]; then
+    log "Notes from this run are also saved in ${notes}."
+  fi
+  if ((first)); then
+    cmd_list
+    sbox_offer_reboot "${user}"
+  fi
 }
 
 cmd_install() {
@@ -361,8 +483,14 @@ cmd_install() {
     sbox_notes_begin "sbox install ${apps[*]}"
   fi
   hold_password_for_logins "${apps[@]}"
+  if ! sbox_dry_run; then
+    sbox_install_pending_write install "${apps[@]}"
+  fi
   sbox_install_apps "${apps[@]}"
   sbox_finish
+  if ! sbox_dry_run; then
+    sbox_install_pending_clear_if_done
+  fi
   local notes
   if ! sbox_dry_run && notes=$(sbox_notes_file) && [[ -f "${notes}" ]]; then
     log "Notes from this run are also saved in ${notes}."
@@ -372,20 +500,35 @@ cmd_install() {
 # Apps with a login of their own get the master user (sbox_app_login).
 # Ask for the master password once, check it, and hold it for the app
 # scripts of this run; the EXIT trap shreds the held copy.
+#
+# Before the nginx app has written /etc/htpasswd.d/htpasswd.<master> (a first
+# install that stopped early, then resumed) there is nothing to check the
+# password against: it is asked once and held; the app scripts check it later
+# (sbox_app_login), when nginx is installed.
 hold_password_for_logins() {
   local -a order=()
-  local app pw=""
+  local app pw="" htpasswd need_nginx=0 need_pw=0
   sbox_dry_run && return 0
   sbox_capture_lines order sbox_apps_resolve "$@"
   for app in "${order[@]}"; do
-    if sbox_app_needs_password "${app}" && { ! sbox_marker_installed "${app}" || [[ "${SBOX_REINSTALL:-0}" == 1 ]]; }; then
-      sbox_master_password_get pw
-      sbox_hold_password pw
-      pw=""
-      trap 'sbox_shred_password_file || true' EXIT
-      return 0
+    if ! sbox_marker_installed "${app}" || [[ "${SBOX_REINSTALL:-0}" == 1 ]]; then
+      [[ "${app}" != nginx ]] || need_nginx=1
+      if sbox_app_needs_password "${app}"; then
+        need_pw=1
+      fi
     fi
   done
+  htpasswd="/etc/htpasswd.d/htpasswd.$(master_user)"
+  if [[ ! -f "${htpasswd}" ]] && ((need_nginx || need_pw)); then
+    ask_password pw
+  elif ((need_pw)); then
+    sbox_master_password_get pw
+  else
+    return 0
+  fi
+  sbox_hold_password pw
+  pw=""
+  trap 'sbox_shred_password_file || true' EXIT
 }
 
 cmd_logins() {
@@ -895,12 +1038,14 @@ cmd_tui() {
   if ((${#to_install[@]} > 0)); then
     sbox_notes_begin "sbox install ${to_install[*]}"
     hold_password_for_logins "${to_install[@]}"
+    sbox_install_pending_write install "${to_install[@]}"
     sbox_install_apps "${to_install[@]}"
   else
     log "No new apps to install."
   fi
   if ((${#to_remove[@]} > 0 || ${#to_install[@]} > 0)); then
     sbox_finish
+    sbox_install_pending_clear_if_done
   fi
 }
 
@@ -929,6 +1074,10 @@ main() {
     remove)
       shift
       cmd_remove "$@"
+      ;;
+    resume)
+      shift
+      cmd_resume "$@"
       ;;
     update)
       shift
@@ -1006,6 +1155,9 @@ if sbox_timed "$@"; then
     log "sbox${1:+ $*}: done in ${took}."
   elif ((rc != 2)); then
     log "sbox${1:+ $*}: stopped after ${took} (exit code ${rc})."
+    if ! sbox_dry_run && [[ "$*" != *--dry-run* ]] && sbox_install_pending_exists; then
+      log "Install did not finish. Try again with: sudo sbox resume"
+    fi
   fi
   exit "${rc}"
 fi

@@ -23,6 +23,9 @@ SBOX_RELEASE_CACHE="${SBOX_RELEASE_CACHE:-/var/cache/sbox-pack/releases}"
 SBOX_CONF="${SBOX_CONF:-/etc/sbox-pack/sbox.conf}"
 SBOX_STATE="${SBOX_STATE:-/var/lib/sbox-pack}"
 SBOX_MARKERS="${SBOX_MARKERS:-/var/lib/sbox-pack/installed}"
+# Written when an install run starts, removed when its sbox_finish succeeded:
+# what is left of an interrupted or failed install (see sbox_install_pending_*).
+SBOX_INSTALL_PENDING="${SBOX_INSTALL_PENDING:-${SBOX_STATE}/install-pending}"
 SBOX_LOG="${SBOX_LOG:-/var/log/sbox-pack/install.log}"
 # Where the master password waits during install.sh (tmpfs). Tests point it
 # at a scratch directory.
@@ -1610,6 +1613,131 @@ sbox_install_apps() {
   done
 }
 
+# ---------------------------------------------------------------------------
+# An install run that did not finish: /var/lib/sbox-pack/install-pending
+# (0644, root-owned, no secrets, so `sbox list` can read it). Written before
+# the apps are installed (install-stage2.sh for the first install, `sbox
+# install` and the checklist later), removed after sbox_finish succeeded.
+# Line 1 is "# mode=first" (the first install: `sbox resume` also prints the
+# summary and offers the reboot) or "# mode=install"; then one app ID per
+# line, resolved with what each app needs. `sbox resume` installs the apps
+# whose marker is still missing and runs sbox_finish again.
+# ---------------------------------------------------------------------------
+
+sbox_install_pending_exists() {
+  [[ -f "${SBOX_INSTALL_PENDING}" ]]
+}
+
+sbox_install_pending_is_first() {
+  [[ -f "${SBOX_INSTALL_PENDING}" ]] || return 1
+  grep -qxF '# mode=first' "${SBOX_INSTALL_PENDING}"
+}
+
+# The known app IDs in the file, in file order.
+sbox_install_pending_apps() {
+  local line
+  [[ -f "${SBOX_INSTALL_PENDING}" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line=${line//[[:space:]]/}
+    [[ -n "${line}" && "${line}" != '#'* ]] || continue
+    sbox_app_known "${line}" || continue
+    printf '%s\n' "${line}"
+  done <"${SBOX_INSTALL_PENDING}"
+}
+
+# The apps of the file that are not installed yet.
+sbox_install_pending_remaining() {
+  local id
+  while IFS= read -r id; do
+    sbox_marker_installed "${id}" || printf '%s\n' "${id}"
+  done < <(sbox_install_pending_apps)
+}
+
+# sbox_install_pending_write <first|install> [app...]. An existing file is
+# merged: mode=first stays, the apps are the union (a second run on top of an
+# unfinished first install must not lose the first install's list).
+sbox_install_pending_write() {
+  local mode=${1:-}
+  shift || true
+  case "${mode}" in
+    first | install) ;;
+    *) die "sbox_install_pending_write: mode must be first or install, not '${mode}'" ;;
+  esac
+  local -a ids=("$@") merged=()
+  local id tmp
+  if sbox_install_pending_exists; then
+    if sbox_install_pending_is_first; then
+      mode=first
+    fi
+    while IFS= read -r id; do
+      ids+=("${id}")
+    done < <(sbox_install_pending_apps)
+  fi
+  sbox_capture_lines merged sbox_apps_resolve "${ids[@]+"${ids[@]}"}"
+  install -d -m 0755 "$(dirname "${SBOX_INSTALL_PENDING}")"
+  tmp=$(mktemp "${SBOX_INSTALL_PENDING}.XXXXXX")
+  {
+    printf '# mode=%s\n' "${mode}"
+    printf '%s\n' "${merged[@]}"
+  } >"${tmp}"
+  chmod 0644 "${tmp}"
+  mv -f -- "${tmp}" "${SBOX_INSTALL_PENDING}"
+}
+
+sbox_install_pending_clear() {
+  rm -f -- "${SBOX_INSTALL_PENDING}"
+}
+
+# For `sbox install` and the checklist after sbox_finish: clear the file only
+# when every app in it is installed. A new install on top of an unfinished
+# first install must not make `sbox resume` forget that run's other apps.
+sbox_install_pending_clear_if_done() {
+  local -a left=()
+  sbox_capture_lines left sbox_install_pending_remaining
+  if ((${#left[@]} == 0)); then
+    sbox_install_pending_clear
+  fi
+}
+
+# sbox_finish stages the sshd drop-in and the firewall rules in
+# /etc/sbox-pack/pending and applies them last. Without systemd (test
+# containers) they stay staged on purpose, so callers combine this with
+# sbox_systemd_running.
+sbox_has_staged_finish() {
+  [[ -e "${SBOX_PENDING}/sshd-10-sbox.conf" || -e "${SBOX_PENDING}/nftables.conf" ]]
+}
+
+# Offer a reboot at the end so every service starts with its final settings
+# (and any new kernel, plus the docker group taking effect). Asked directly on
+# the terminal so the summary above stays visible. Unattended: SBOX_REBOOT=yes.
+sbox_offer_reboot() {
+  local user=$1 answer="" port
+  if sbox_dry_run; then
+    log "Would ask: Reboot now? [Y/n]"
+    return 0
+  fi
+  if sbox_noninteractive; then
+    if [[ "${SBOX_REBOOT:-no}" != yes ]]; then
+      log "Not rebooting (SBOX_REBOOT=yes in the answers file would). A reboot is a good idea: sudo reboot"
+      return 0
+    fi
+  else
+    [[ -t 0 ]] || return 0
+    read -r -p "Last question: reboot now? [Y/n] " answer || answer=n
+    if [[ -n "${answer}" && "${answer}" != [yY]* ]]; then
+      log "Not rebooting. Later: sudo reboot"
+      return 0
+    fi
+  fi
+  if ! sbox_systemd_running; then
+    log "systemd is not running here; not rebooting."
+    return 0
+  fi
+  port=$(sbox_conf_get SBOX_SSH_PORT 2>/dev/null || true)
+  log "Rebooting now. Log in again in a minute or two as ${user}${port:+ (SSH port ${port})}; the notes are in ~${user}/${SBOX_NOTES_NAME}."
+  systemctl reboot
+}
+
 sbox_app_is_needed_by() {
   local target=$1 other=$2
   local need
@@ -2201,9 +2329,34 @@ _sbox_applogin() {
   runuser -u "$(master_user)" -- python3 -I "$(sbox_root)/scripts/lib/applogin.py" "$@"
 }
 
+# SBOX_WAIT_FACTOR (a positive integer) multiplies every wait below, for a
+# busy server (a RAID rebuild makes a container start slowly) or a test.
+_sbox_wait_secs() {
+  local secs=$1
+  if [[ "${SBOX_WAIT_FACTOR:-}" =~ ^[1-9][0-9]*$ ]]; then
+    secs=$((secs * SBOX_WAIT_FACTOR))
+  fi
+  printf '%s\n' "${secs}"
+}
+
+# The container did not come up in time: show the end of its log, then stop
+# with the way to go on. $1 the container name, $2 what happened.
+_sbox_container_wait_fail() {
+  local container=$1 message=$2 logs=""
+  if command -v docker >/dev/null 2>&1; then
+    logs=$(docker logs --tail 10 "${container}" 2>&1 || true)
+    if [[ -n "${logs}" ]]; then
+      warn "Last lines of the ${container} container's log:
+  ${logs//$'\n'/$'\n'  }"
+    fi
+  fi
+  die "${message} If the server is busy (for example a RAID rebuild), wait a moment and try again with: sudo sbox resume (or sudo sbox install ${container})."
+}
+
 # Wait up to $2 seconds for file $1 (and, with $3, for that text in it).
 _sbox_wait_file() {
-  local f=$1 secs=$2 text=${3:-} i
+  local f=$1 secs text=${3:-} i
+  secs=$(_sbox_wait_secs "$2")
   for ((i = 0; i < secs; i++)); do
     if [[ -f "${f}" ]] && { [[ -z "${text}" ]] || grep -q -- "${text}" "${f}"; }; then
       return 0
@@ -2215,7 +2368,8 @@ _sbox_wait_file() {
 
 # Wait up to $2 seconds until URL $1 answers with HTTP 200.
 _sbox_wait_url() {
-  local url=$1 secs=$2 i
+  local url=$1 secs i
+  secs=$(_sbox_wait_secs "$2")
   for ((i = 0; i < secs; i++)); do
     [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${url}")" == 200 ]] && return 0
     sleep 1
@@ -2264,7 +2418,7 @@ sbox_syncthing_setup() {
     log "Would set Syncthing up: no second login${first:+, new folders under ${home}/sync}."
     return 0
   fi
-  _sbox_wait_file "${conf}" 120 "<gui" || die "Syncthing did not create ${conf}."
+  _sbox_wait_file "${conf}" 120 "<gui" || _sbox_container_wait_fail syncthing "Syncthing did not create ${conf}."
   SBOX_SYNCTHING_CHANGED=0
   # Nothing to change: no restart and no message (the caller says what holds).
   _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}" --check || return 0
@@ -2701,8 +2855,8 @@ sbox_app_sso() {
     sonarr | prowlarr)
       local port=8989 ver=v3
       [[ "${app}" == prowlarr ]] && port=9696 ver=v1
-      _sbox_wait_url "http://127.0.0.1:${port}/${app}/ping" 180 || die "${label} did not start (http://127.0.0.1:${port}/${app}/ping)."
-      _sbox_wait_file "${dir}/${app}/config.xml" 30 "<ApiKey>" || die "${label} has no API key yet."
+      _sbox_wait_url "http://127.0.0.1:${port}/${app}/ping" 180 || _sbox_container_wait_fail "${app}" "${label} did not start (http://127.0.0.1:${port}/${app}/ping)."
+      _sbox_wait_file "${dir}/${app}/config.xml" 30 "<ApiKey>" || _sbox_container_wait_fail "${app}" "${label} has no API key yet."
       _sbox_applogin arr-external "http://127.0.0.1:${port}/${app}" "${dir}/${app}/config.xml" "${ver}"
       sbox_compose restart "${app}"
       ;;
@@ -2711,7 +2865,7 @@ sbox_app_sso() {
       ;;
     qbittorrent)
       local conf="${dir}/qbittorrent/qBittorrent/qBittorrent.conf"
-      _sbox_wait_file "${conf}" 120 || die "qBittorrent did not create ${conf}."
+      _sbox_wait_file "${conf}" 120 || _sbox_container_wait_fail qbittorrent "qBittorrent did not create ${conf}."
       gw=$(sbox_docker_gateway) || die "could not read the Docker gateway of sbox_default."
       sbox_compose stop qbittorrent
       _sbox_applogin qbittorrent-bypass "${conf}" "${gw}/32"
@@ -2836,8 +2990,7 @@ sbox_sftpgo_oidc_setup() {
   ((rc == 0)) || die "SFTPGo initprovider could not create the record of ${user}."
   sbox_compose up -d --force-recreate sftpgo
   if ! _sbox_wait_url "${url}/static/favicon.png" 120; then
-    warn "$(docker logs --tail 5 sftpgo 2>&1 | sed 's/^/  /')"
-    die "SFTPGo did not start with the OpenID settings (it needs https://$(sbox_authelia_host)/authelia reachable from the container; see: docker logs sftpgo)."
+    _sbox_container_wait_fail sftpgo "SFTPGo did not start with the OpenID settings (it needs https://$(sbox_authelia_host)/authelia reachable from the container; see: docker logs sftpgo)."
   fi
   page=$(curl -s --max-time 10 "${url}/web/client/login" || true)
   grep -qi 'oidc' <<<"${page}" || die "SFTPGo's login page has no OpenID button (see: docker logs sftpgo)."
@@ -2870,7 +3023,7 @@ sbox_sonarr_rootfolder() {
     0) sbox_note "Sonarr: root folder ${path} is set (Settings > Media Management); new series go there." ;;
     3) log "Sonarr already has the root folder ${path}." ;;
     *)
-      ((soft)) || die "could not add ${path} as Sonarr's root folder (is Sonarr running? sudo sbox install sonarr retries)."
+      ((soft)) || _sbox_container_wait_fail sonarr "could not add ${path} as Sonarr's root folder (is Sonarr running?)."
       sbox_note "Sonarr: ${path} was not added as its root folder (Sonarr not running, or the folder is missing). Add it in Settings > Media Management > Root Folders."
       ;;
   esac
@@ -2912,7 +3065,7 @@ sbox_sabnzbd_arr() {
     0) sbox_note "SABnzbd is ready for Sonarr and Prowlarr: folders ~/Downloads/incomplete and ~/Downloads/complete (Sonarr sees them at the same path), watched folder ~/Downloads/import (where it had its defaults), the name sabnzbd and the categories sonarr and prowlarr." ;;
     3) log "SABnzbd was ready for Sonarr and Prowlarr already (folders, name sabnzbd, categories sonarr and prowlarr)." ;;
     *)
-      ((soft)) || die "could not make SABnzbd ready for Sonarr and Prowlarr (is SABnzbd running? sudo sbox install sabnzbd --reinstall retries)."
+      ((soft)) || _sbox_container_wait_fail sabnzbd "could not make SABnzbd ready for Sonarr and Prowlarr (is SABnzbd running?)."
       sbox_note "SABnzbd: not made ready for Sonarr and Prowlarr (SABnzbd not running); sudo sbox update does it while SABnzbd runs. By hand: Config > Folders, ${home}/Downloads/incomplete, ${home}/Downloads/complete and ${home}/Downloads/import; Config > Special > host_whitelist, add sabnzbd; Config > Categories, add sonarr and prowlarr."
       ;;
   esac
@@ -2944,7 +3097,7 @@ sbox_app_login() {
   case "${app}" in
     qbittorrent)
       local conf="${dir}/qbittorrent/qBittorrent/qBittorrent.conf"
-      _sbox_wait_file "${conf}" 120 || die "qBittorrent did not create ${conf}."
+      _sbox_wait_file "${conf}" 120 || _sbox_container_wait_fail qbittorrent "qBittorrent did not create ${conf}."
       sbox_compose stop qbittorrent
       printf '%s\n' "${pw}" | _sbox_applogin qbittorrent-conf "${conf}" "${user}"
       _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent"
@@ -2979,7 +3132,7 @@ sbox_app_login() {
       ;;
     jellyfin)
       local status=0
-      _sbox_wait_url "http://127.0.0.1:8096/jellyfin/System/Info/Public" 300 || die "Jellyfin did not start."
+      _sbox_wait_url "http://127.0.0.1:8096/jellyfin/System/Info/Public" 300 || _sbox_container_wait_fail jellyfin "Jellyfin did not start."
       printf '%s\n' "${pw}" | _sbox_applogin jellyfin-wizard "http://127.0.0.1:8096/jellyfin" "${user}" || status=$?
       if ((status == 3)); then
         warn "Jellyfin's first-start wizard was already done, so its users are Jellyfin's own (Dashboard > Users). Nothing was changed."

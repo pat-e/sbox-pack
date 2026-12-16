@@ -43,6 +43,16 @@ EOF
 on_exit() {
   local status=$?
   sbox_shred_password_file || true
+  if ((status != 0)) && ! sbox_dry_run && sbox_install_pending_exists; then
+    local -a remaining=()
+    mapfile -t remaining < <(sbox_install_pending_remaining)
+    if ((${#remaining[@]} > 0)); then
+      printf 'sbox-pack: the install did not finish: %d app(s) are still to install (%s).\n' "${#remaining[@]}" "${remaining[*]}" >&2
+    else
+      printf 'sbox-pack: the install did not finish: the final setup (firewall, SSH, dashboard) has not run yet.\n' >&2
+    fi
+    printf 'Try again with: sudo sbox resume (or re-run install.sh --resume).\n' >&2
+  fi
   exit "${status}"
 }
 
@@ -191,37 +201,6 @@ summary() {
   fi
 }
 
-# Offer a reboot at the end so every service starts with its final settings
-# (and any new kernel, plus the docker group taking effect). Asked directly on
-# the terminal so the summary above stays visible. Unattended: SBOX_REBOOT=yes.
-offer_reboot() {
-  local user=$1 answer="" port
-  if sbox_dry_run; then
-    log "Would ask: Reboot now? [Y/n]"
-    return 0
-  fi
-  if sbox_noninteractive; then
-    if [[ "${SBOX_REBOOT:-no}" != yes ]]; then
-      log "Not rebooting (SBOX_REBOOT=yes in the answers file would). A reboot is a good idea: sudo reboot"
-      return 0
-    fi
-  else
-    [[ -t 0 ]] || return 0
-    read -r -p "Last question: reboot now? [Y/n] " answer || answer=n
-    if [[ -n "${answer}" && "${answer}" != [yY]* ]]; then
-      log "Not rebooting. Later: sudo reboot"
-      return 0
-    fi
-  fi
-  if ! sbox_systemd_running; then
-    log "systemd is not running here; not rebooting."
-    return 0
-  fi
-  port=$(sbox_conf_get SBOX_SSH_PORT 2>/dev/null || true)
-  log "Rebooting now. Log in again in a minute or two as ${user}${port:+ (SSH port ${port})}; the notes are in ~${user}/${SBOX_NOTES_NAME}."
-  systemctl reboot
-}
-
 main() {
   case "${1:-}" in
     -h | --help)
@@ -321,16 +300,24 @@ main() {
   # usable. SBOX_SKIP_MISSING turns an app without an install script into a
   # skip; the explicit `sbox install` command does not set it.
   sbox_link_manager
+  # Recorded before the first app runs: if an app or the final setup fails,
+  # `sbox resume` (or install.sh --resume) continues from this file.
+  if ! sbox_dry_run; then
+    sbox_install_pending_write first "${selected[@]+"${selected[@]}"}"
+  fi
   export SBOX_SKIP_MISSING=1
   sbox_install_apps "${selected[@]+"${selected[@]}"}"
   unset SBOX_SKIP_MISSING
   sbox_finish
+  if ! sbox_dry_run; then
+    sbox_install_pending_clear
+  fi
   summary "${user}" "${skipped[@]+"${skipped[@]}"}"
   bash "${SBOX_ROOT}/scripts/sbox" list
   if [[ "${SBOX_START_TS:-}" =~ ^[0-9]+$ ]] && ! sbox_dry_run; then
     log "sbox-pack install: done in $(sbox_duration $(($(date +%s) - SBOX_START_TS)))."
   fi
-  offer_reboot "${user}"
+  sbox_offer_reboot "${user}"
 }
 
 main "$@"

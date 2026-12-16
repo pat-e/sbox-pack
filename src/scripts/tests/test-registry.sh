@@ -458,6 +458,7 @@ help_out=$(bash "${TOP}/install.sh" --help)
 [[ "${help_out}" == *--answers* ]] || fail "install.sh --help should mention --answers"
 [[ "${help_out}" == *--import* ]] || fail "install.sh --help should mention --import"
 [[ "${help_out}" == *SSH* ]] || fail "install.sh --help should mention SSH"
+[[ "${help_out}" == *--resume* ]] || fail "install.sh --help should mention --resume"
 bash "${ROOT}/scripts/sbox" --help >/dev/null
 bash "${ROOT}/scripts/bootstrap.sh" --help >/dev/null
 ok "help"
@@ -714,5 +715,160 @@ done
 diff <(grep -v '^#' "${old_sab}") <(grep -v '^#' "${new_sab}" | grep -Fvx -e '    proxy_redirect https://127.0.0.1:65080/ /;' -e "    sub_filter 'https://127.0.0.1:65080/' '/';" -e '    proxy_set_header Forwarded "";') >/dev/null ||
   fail "sabnzbd-5.2.conf differs from nginx/apps/sabnzbd.conf in more than its three 5.2 lines"
 ok "SABnzbd 5.2 nginx location: version compare, version from labels/API, template choice, sync (--if-unmodified keeps a hand edit)"
+
+
+# --- an install that did not finish: install-pending, sbox resume ---
+export SBOX_PENDING="${work}/pending-stage"
+export SBOX_SYSTEMD_DIR="${work}/no-systemd"
+rm -rf "${SBOX_MARKERS}" "${SBOX_PENDING}" "${SBOX_STATE}"
+mkdir -p "${SBOX_MARKERS}"
+pending_file="${SBOX_INSTALL_PENDING}"
+[[ "${pending_file}" == "${SBOX_STATE}/install-pending" ]] || fail "install-pending default path: ${pending_file}"
+if sbox_install_pending_exists; then fail "install-pending exists before any write"; fi
+if sbox_install_pending_is_first; then fail "install-pending reports first without a file"; fi
+[[ -z "$(sbox_install_pending_apps)" ]] || fail "install-pending apps without a file"
+sbox_install_pending_write install qbittorrent
+sbox_install_pending_exists || fail "install-pending was not written"
+[[ "$(head -n 1 "${pending_file}")" == '# mode=install' ]] || fail "install-pending line 1: $(head -n 1 "${pending_file}")"
+[[ "$(stat -c '%a' "${pending_file}")" == 644 ]] || fail "install-pending mode: $(stat -c '%a' "${pending_file}")"
+if sbox_install_pending_is_first; then fail "mode=install reported as first"; fi
+apps_out=$(sbox_install_pending_apps)
+for a in base docker nginx qbittorrent; do
+  grep -qx "${a}" <<<"${apps_out}" || fail "install-pending lacks ${a}: ${apps_out}"
+done
+[[ "$(grep -c . <<<"${apps_out}")" == "$(sort -u <<<"${apps_out}" | grep -c .)" ]] || fail "install-pending lists an app twice"
+# A line that is no known app (or a comment, or blank) is skipped.
+printf '\n# a comment\nnosuchapp\n' >>"${pending_file}"
+grep -qx nosuchapp <(sbox_install_pending_apps) && fail "install-pending apps listed an unknown id"
+# A second write merges: mode=first wins, apps are the union.
+sbox_install_pending_write first sonarr
+sbox_install_pending_is_first || fail "mode=first was not set"
+[[ "$(head -n 1 "${pending_file}")" == '# mode=first' ]] || fail "merged line 1"
+apps_out=$(sbox_install_pending_apps)
+for a in base qbittorrent sonarr; do
+  grep -qx "${a}" <<<"${apps_out}" || fail "merged install-pending lacks ${a}: ${apps_out}"
+done
+grep -q nosuchapp "${pending_file}" && fail "rewrite kept an unknown id"
+# ... and a later "install" write must not turn first back into install.
+sbox_install_pending_write install prowlarr
+sbox_install_pending_is_first || fail "mode=first was lost by an install write"
+grep -qx prowlarr <(sbox_install_pending_apps) || fail "install write dropped its app"
+# remaining = not installed yet
+touch "${SBOX_MARKERS}/base" "${SBOX_MARKERS}/docker"
+rem_out=$(sbox_install_pending_remaining)
+grep -qx base <<<"${rem_out}" && fail "remaining lists an installed app"
+grep -qx sonarr <<<"${rem_out}" || fail "remaining lacks sonarr: ${rem_out}"
+# clear_if_done keeps the file while an app is missing, clear removes it.
+sbox_install_pending_clear_if_done
+sbox_install_pending_exists || fail "clear_if_done removed the file with apps left"
+sbox_install_pending_clear
+if sbox_install_pending_exists; then fail "install-pending was not cleared"; fi
+sbox_install_pending_write install sonarr
+while IFS= read -r a; do touch "${SBOX_MARKERS}/${a}"; done < <(sbox_install_pending_apps)
+sbox_install_pending_clear_if_done
+if sbox_install_pending_exists; then fail "clear_if_done kept a finished install"; fi
+if (sbox_install_pending_write bogus sonarr) 2>/dev/null; then fail "install-pending accepted mode bogus"; fi
+# staged finish files
+if sbox_has_staged_finish; then fail "staged finish without files"; fi
+mkdir -p "${SBOX_PENDING}"
+touch "${SBOX_PENDING}/nftables.conf"
+sbox_has_staged_finish || fail "staged nftables.conf not seen"
+rm -f "${SBOX_PENDING}/nftables.conf"
+touch "${SBOX_PENDING}/sshd-10-sbox.conf"
+sbox_has_staged_finish || fail "staged sshd drop-in not seen"
+rm -rf "${SBOX_PENDING}"
+ok "install-pending helpers"
+
+# sbox resume / sbox list. The OS check and the root check cannot be faked
+# from outside, so these run a scratch copy of the manager whose library
+# reads a Debian 13 os-release in the scratch folder, with an `id` that says
+# root. Nothing is installed: only --help and --dry-run reach any work.
+resume_help=$(bash "${ROOT}/scripts/sbox" resume --help)
+[[ "${resume_help}" == *"sbox resume"* && "${resume_help}" == *--dry-run* ]] || fail "sbox resume --help: ${resume_help}"
+[[ "$(bash "${ROOT}/scripts/sbox" --help)" == *"sbox resume"* ]] || fail "sbox --help does not list resume"
+set +e
+bash "${ROOT}/scripts/sbox" resume >"${work}/resume.out" 2>"${work}/resume.err"
+resume_status=$?
+set -e
+[[ "${resume_status}" -eq 2 ]] || fail "sbox resume without root status ${resume_status}"
+scratch="${work}/resume-tree"
+mkdir -p "${scratch}/scripts/lib" "${work}/fakebin"
+cp -- "${ROOT}/scripts/sbox" "${ROOT}/scripts/apps.conf" "${scratch}/scripts/"
+sed "s#file=\${1:-/etc/os-release}#file=\${1:-${work}/os-release}#" "${ROOT}/scripts/lib/common.sh" >"${scratch}/scripts/lib/common.sh"
+grep -q "${work}/os-release" "${scratch}/scripts/lib/common.sh" || fail "could not point the scratch library at a fake os-release"
+printf 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n' >"${work}/os-release"
+# The $ in the stub are for the stub's own shell.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = -u ]; then echo 0; else exec /usr/bin/id "$@"; fi\n' >"${work}/fakebin/id"
+chmod 0755 "${work}/fakebin/id"
+printf 'SBOX_MASTER=alice\n' >"${SBOX_CONF}"
+resume() { PATH="${work}/fakebin:${PATH}" SBOX_ROOT="${scratch}" bash "${scratch}/scripts/sbox" "$@"; }
+rm -rf "${SBOX_MARKERS}"
+mkdir -p "${SBOX_MARKERS}"
+rm -f "${pending_file}"
+out=$(resume resume 2>&1) || fail "sbox resume with nothing pending failed: ${out}"
+[[ "${out}" == *"No unfinished install to resume."* ]] || fail "sbox resume with nothing pending: ${out}"
+# Staged firewall/SSH files alone count only where systemd runs.
+mkdir -p "${SBOX_PENDING}"
+touch "${SBOX_PENDING}/sshd-10-sbox.conf"
+out=$(resume resume --dry-run 2>&1) || fail "sbox resume (staged, no systemd) failed: ${out}"
+[[ "${out}" == *"No unfinished install to resume."* ]] || fail "staged files without systemd are not unfinished: ${out}"
+mkdir -p "${SBOX_SYSTEMD_DIR}"
+out=$(resume resume --dry-run 2>&1) || fail "sbox resume --dry-run (staged, systemd) failed: ${out}"
+[[ "${out}" == *"only the final setup would run"* ]] || fail "sbox resume --dry-run with staged files only: ${out}"
+rm -rf "${SBOX_PENDING}" "${SBOX_SYSTEMD_DIR}"
+sbox_install_pending_write install sonarr
+cp -- "${pending_file}" "${work}/pending.before"
+out=$(resume resume --dry-run 2>&1) || fail "sbox resume --dry-run failed: ${out}"
+[[ "${out}" == *"Would install:"* && "${out}" == *sonarr* && "${out}" == *"Would run the final setup"* ]] || fail "sbox resume --dry-run: ${out}"
+cmp -s "${pending_file}" "${work}/pending.before" || fail "sbox resume --dry-run changed install-pending"
+[[ -z "$(ls -A "${SBOX_MARKERS}")" ]] || fail "sbox resume --dry-run wrote a marker"
+# sbox list: a note only while an install is pending, otherwise unchanged.
+list_pending=$(bash "${ROOT}/scripts/sbox" list)
+[[ "${list_pending}" == *"An install did not finish"* && "${list_pending}" == *"sudo sbox resume"* ]] || fail "sbox list shows no pending note: ${list_pending}"
+[[ "${list_pending}" == *"still to install"* ]] || fail "sbox list note lacks the remaining apps: ${list_pending}"
+sbox_install_pending_clear
+list_clean=$(bash "${ROOT}/scripts/sbox" list)
+[[ "${list_clean}" != *"did not finish"* && "${list_clean}" != *"sbox resume"* ]] || fail "sbox list shows a note without a pending install: ${list_clean}"
+[[ "${list_pending%%$'\n\n'An install*}" == "${list_clean}" ]] || fail "sbox list output changed beyond the pending note"
+ok "sbox resume and the list note"
+
+# install.sh knows the pending file (its own path variable).
+(
+  # shellcheck source=/dev/null
+  source "${TOP}/install.sh"
+  SBOX_INSTALL_PENDING="${work}/ip-test"
+  if install_pending; then exit 1; fi
+  : >"${SBOX_INSTALL_PENDING}"
+  install_pending
+) || fail "install.sh install_pending"
+ok "install.sh --resume helpers"
+
+# SBOX_WAIT_FACTOR multiplies the container waits; a container that never
+# came up shows its log and names sbox resume.
+(
+  n=0
+  sleep() { n=$((n + 1)); }
+  _sbox_wait_file "${work}/never-there" 2 || true
+  [[ "${n}" == 2 ]] || fail "_sbox_wait_file without a factor slept ${n} times"
+  n=0
+  SBOX_WAIT_FACTOR=3 _sbox_wait_file "${work}/never-there" 2 || true
+  [[ "${n}" == 6 ]] || fail "SBOX_WAIT_FACTOR=3 slept ${n} times, not 6"
+  n=0
+  SBOX_WAIT_FACTOR=0 _sbox_wait_file "${work}/never-there" 2 || true
+  [[ "${n}" == 2 ]] || fail "SBOX_WAIT_FACTOR=0 must be ignored (slept ${n} times)"
+  n=0
+  SBOX_WAIT_FACTOR=abc _sbox_wait_file "${work}/never-there" 2 || true
+  [[ "${n}" == 2 ]] || fail "SBOX_WAIT_FACTOR=abc must be ignored (slept ${n} times)"
+  n=0
+  curl() { printf '503'; }
+  SBOX_WAIT_FACTOR=2 _sbox_wait_url "http://127.0.0.1:1/x" 3 || true
+  [[ "${n}" == 6 ]] || fail "SBOX_WAIT_FACTOR=2 slept ${n} times for _sbox_wait_url, not 6"
+  docker() { printf 'listening failed\nsecond line\n'; }
+  msg=$( (_sbox_container_wait_fail sonarr "Sonarr did not start.") 2>&1 ) && fail "_sbox_container_wait_fail returned"
+  [[ "${msg}" == *"  listening failed"* && "${msg}" == *"Sonarr did not start."* ]] || fail "container log not shown: ${msg}"
+  [[ "${msg}" == *"sudo sbox resume"* && "${msg}" == *"sudo sbox install sonarr"* ]] || fail "no resume hint: ${msg}"
+) || exit 1
+ok "container wait factor and diagnostics"
 
 printf 'registry tests passed\n'

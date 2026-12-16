@@ -20,6 +20,7 @@ sudo bash install.sh
 - Always pulls the latest **release tag** via `git` and verifies every file against `SHA256SUMS` — never installs `main` directly.
 - Refuses to modify anything if the host is not a fresh Debian 13 or already has another panel installed.
 - Works with any git server or fork (`SBOX_REPO_URL` at the top of `install.sh`; see [docs/development.md](docs/development.md#using-another-git-server-or-forking)).
+- Interrupted installs can be finished anytime with `sudo sbox resume` (or `install.sh --resume`).
 
 ## Stack
 

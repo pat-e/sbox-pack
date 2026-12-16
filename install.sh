@@ -102,6 +102,7 @@ ANSWERS_KEYS="SBOX_REF SBOX_MASTER SBOX_APPS SBOX_IMPORT SBOX_HOSTNAME SBOX_SSH_
 usage() {
   cat <<'EOF'
 Usage: install.sh [--local] [--dry-run] [--answers FILE] [--import DIR] [--password-stdin]
+       install.sh --resume [--dry-run]
 
 Set up a freshly installed Debian 13 server with sbox-pack.
 
@@ -150,6 +151,14 @@ with --password-stdin, from stdin. It is never an environment variable or a
 command argument. Minimum length is 8.
 
 --import DIR is remembered for later app installers, which copy DIR/<app>/.
+
+--resume finishes an install that did not finish (an app script failed, a
+container started too slowly on a busy server, the connection dropped): it
+runs sudo sbox resume, which installs the apps still missing and runs the
+final setup again. It fetches nothing and does not update sbox-pack. When the
+earlier install stopped before sbox was set up, --resume starts the install
+again as usual (the master user is kept). A plain install.sh on such a
+server offers to resume as well.
 
 Apps whose scripts/install/<app>.sh is not in the tree yet are skipped and
 not marked installed. This script does not change SSH; the base app does.
@@ -277,6 +286,12 @@ export_handoff() {
   export SBOX_PASSWORD_STDIN="${PASSWORD_STDIN}"
   export SBOX_ANSWERS_FILE="${ANSWERS}"
   export SBOX_IMPORT_FLAG="${IMPORT_FLAG}"
+}
+
+# An install that started (stage 2 wrote this file) and did not finish.
+# Same path as SBOX_INSTALL_PENDING in scripts/lib/common.sh.
+install_pending() {
+  [[ -f "${SBOX_INSTALL_PENDING:-/var/lib/sbox-pack/install-pending}" ]]
 }
 
 install_finished() {
@@ -442,6 +457,40 @@ publish_tree() {
 link_manager() {
   install -d -m 0755 /usr/local/sbin
   ln -sfn /opt/sbox-pack/scripts/sbox /usr/local/sbin/sbox
+}
+
+# --resume, or the offer in update_existing: hand over to the installed
+# `sbox resume` (it installs the apps still missing and runs the final setup
+# again). Nothing is fetched. When sbox was never set up, the earlier install
+# stopped too early for that: return, and the caller installs as usual (the
+# master user of that run is reused).
+run_resume() {
+  local status=0
+  preflight_os
+  preflight_arch
+  if ! install_finished; then
+    log "The earlier install stopped before sbox was set up. Starting the install again."
+    return 0
+  fi
+  if [[ "${LOCAL}" == 1 && "${DRY}" == 0 ]]; then
+    log "Refreshing /opt/sbox-pack from this checkout first."
+    publish_tree "${SCRIPT_DIR}"
+    link_manager
+  fi
+  if ! /opt/sbox-pack/scripts/sbox resume --help >/dev/null 2>&1; then
+    die "The installed sbox-pack predates sbox resume, so it cannot resume. Finish the install with: sudo sbox (the checklist), or sudo sbox install <app>. Nothing was changed."
+  fi
+  if [[ -n "${ANSWERS}" ]]; then
+    parse_answers_inline "${ANSWERS}"
+    export SBOX_NONINTERACTIVE=1
+  fi
+  export SBOX_PASSWORD_STDIN="${PASSWORD_STDIN}"
+  if [[ "${DRY}" == 1 ]]; then
+    /usr/local/sbin/sbox resume --dry-run || status=$?
+  else
+    /usr/local/sbin/sbox resume || status=$?
+  fi
+  exit "${status}"
 }
 
 # --- machine checks. Same rules as the sbox_assert_* functions in common.sh,
@@ -881,6 +930,9 @@ run_local() {
     publish_tree "${SCRIPT_DIR}"
     link_manager
     log "Scripts refreshed (VERSION=local). Use sbox to manage apps."
+    if install_pending; then
+      log "An earlier install did not finish. Resume it with: sudo sbox resume"
+    fi
     exit 0
   fi
   if [[ "${DRY}" == 1 ]]; then
@@ -926,6 +978,22 @@ run_tag() {
 update_existing() {
   local installed status=0 reply=""
   installed=$(head -n 1 /opt/sbox-pack/VERSION 2>/dev/null | tr -d '[:space:]')
+  # An install that did not finish comes first: finish it before anything
+  # else is changed (an update would run on top of half the apps).
+  if install_pending; then
+    if [[ "${DRY}" == 1 ]]; then
+      log "An earlier sbox-pack ${installed} install did not finish. This would resume it (sudo sbox resume). Nothing was changed."
+      exit 0
+    fi
+    if [[ -t 0 ]]; then
+      read -r -p "An earlier sbox-pack ${installed} install did not finish. Resume it now? [Y/n] " reply || true
+      if [[ -z "${reply}" || "${reply}" == [yY]* ]]; then
+        run_resume
+      fi
+      die "Nothing was changed. Resume later with: sudo sbox resume"
+    fi
+    die "An earlier sbox-pack ${installed} install did not finish. Resume it with: sudo sbox resume (or install.sh --resume). Nothing was changed."
+  fi
   case "${installed}" in
     "${SBOX_REF_PINNED}") die "sbox-pack ${installed} is already installed. Nothing was changed. Later releases: sudo sbox update" ;;
     local) die "sbox-pack was installed from a checkout. Refresh it from there: sudo ./install.sh --local" ;;
@@ -961,7 +1029,7 @@ reexec_root() {
   fi
   command -v sudo >/dev/null 2>&1 || die "install.sh needs root, and sudo is not installed. Log in as root (su -) and run it again."
   # Answer keys and the password-file path cross sudo; the password does not.
-  local keep="SBOX_NONINTERACTIVE,SBOX_DRY_RUN,SBOX_MASTER_PASSWORD_FILE,SBOX_REPO_URL,SBOX_UPDATE,SBOX_START_TS,${ANSWERS_KEYS// /,}"
+  local keep="SBOX_NONINTERACTIVE,SBOX_DRY_RUN,SBOX_MASTER_PASSWORD_FILE,SBOX_REPO_URL,SBOX_UPDATE,SBOX_START_TS,SBOX_WAIT_FACTOR,${ANSWERS_KEYS// /,}"
   exec sudo --preserve-env="${keep}" bash "${SCRIPT_FILE}" "$@"
 }
 
@@ -969,6 +1037,7 @@ parse_args() {
   HELP=0
   LOCAL=0
   DRY=0
+  RESUME=0
   ANSWERS=""
   IMPORT_FLAG=""
   PASSWORD_STDIN=0
@@ -984,6 +1053,10 @@ parse_args() {
         ;;
       --dry-run)
         DRY=1
+        shift
+        ;;
+      --resume)
+        RESUME=1
         shift
         ;;
       --password-stdin)
@@ -1041,6 +1114,11 @@ main() {
     ANSWERS=$(readlink -f -- "${ANSWERS}")
   fi
   trap on_exit EXIT
+  if [[ "${RESUME}" == 1 ]]; then
+    # Exits when sbox is set up; returns when it is not (the install then
+    # starts again below).
+    run_resume
+  fi
   if [[ "${LOCAL}" == 0 ]] && pin_is_placeholder; then
     follow_newest "$@"
   fi
