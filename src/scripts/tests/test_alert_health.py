@@ -251,6 +251,41 @@ class HealthConditionsTest(unittest.TestCase):
         with mock.patch.object(health.shutil, "which", return_value=None):
             self.assertEqual(health.smart_scan(), [])
 
+    def test_detect_vm_and_smart_zero_temp_on_vm(self) -> None:
+        kvm = mock.Mock(returncode=0, stdout="kvm\n")
+        bare = mock.Mock(returncode=1, stdout="none\n")
+        with mock.patch.object(health.shutil, "which", return_value="/usr/bin/systemd-detect-virt"), \
+                mock.patch.object(health, "run", return_value=kvm) as mocked:
+            self.assertEqual(health.detect_vm(), "kvm")
+        mocked.assert_called_once_with(["systemd-detect-virt", "--vm"], timeout=5)
+        with mock.patch.object(health.shutil, "which", return_value="/usr/bin/systemd-detect-virt"), \
+                mock.patch.object(health, "run", return_value=bare):
+            self.assertIsNone(health.detect_vm())
+        with mock.patch.object(health.shutil, "which", return_value=None):
+            self.assertIsNone(health.detect_vm())
+
+        # Virtual SCSI disks on a VM report 0 C; clear it to None while keeping
+        # real positive readings (e.g. a passed-through physical disk).
+        scan_out = json.dumps({"devices": [
+            {"name": "/dev/sda", "type": "scsi", "protocol": "SCSI"},
+            {"name": "/dev/sdb", "type": "sat", "protocol": "ATA"},
+        ]})
+        sda_out = json.dumps({"smart_status": {"passed": True}, "temperature": {"current": 0}})
+        sdb_out = json.dumps({"smart_status": {"passed": True}, "temperature": {"current": 33}})
+
+        def fake_run(cmd: list[str], timeout: int = 30) -> mock.Mock:
+            res = mock.Mock(returncode=0)
+            res.stdout = scan_out if "--scan-open" in cmd else (sda_out if "/dev/sda" in cmd else sdb_out)
+            return res
+
+        with mock.patch.object(health.shutil, "which", return_value="/usr/sbin/smartctl"), \
+                mock.patch.object(health, "run", side_effect=fake_run):
+            vm_entries = health.smart_scan(vm="kvm")
+            hw_entries = health.smart_scan(vm=None)
+        self.assertIsNone(vm_entries[0]["temperature"])
+        self.assertEqual(vm_entries[1]["temperature"], 33)
+        self.assertEqual(hw_entries[0]["temperature"], 0)
+
 
 class WireGuardFail2banTest(unittest.TestCase):
     # Fake keys: 43 base64 characters and "=", like WireGuard's, not real ones.

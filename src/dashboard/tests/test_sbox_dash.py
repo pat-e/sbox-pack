@@ -307,10 +307,20 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(o["memory"]["used_pct"], 37.5)
         self.assertEqual(o["disk_alerts"], {"warning": "10%", "critical": "5%"})
         self.assertEqual(o["disks"][0]["level"], "ok")
+        self.assertIsNone(o["vm"])
         self.assertEqual(len(o["services"]), 5)
         self.assertFalse(o["docker"]["stale"])
         self.assertEqual([link["path"] for link in o["links"]],
                          ["/speedtest/", "/prowlarr/", "/rutorrent/", "/sabnzbd/", "/sonarr/"])
+
+    def test_overview_vm_field(self) -> None:
+        orig = self.adapter.read_json
+        self.adapter.read_json = lambda p: ({**(orig(p) or {}), "vm": "kvm"} if p == self.adapter.health else orig(p))  # type: ignore[method-assign]
+        try:
+            o = json.loads(self.req("GET", "/panel/api/overview")[2])
+        finally:
+            self.adapter.read_json = orig  # type: ignore[method-assign]
+        self.assertEqual(o["vm"], "kvm")
 
     def test_action_rules(self) -> None:
         good = {"unit": "vsftpd.service", "action": "start"}

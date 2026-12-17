@@ -261,7 +261,18 @@ def run(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str] |
         return None
 
 
-def smart_scan() -> list[dict[str, Any]]:
+def detect_vm() -> str | None:
+    """Hypervisor name from systemd-detect-virt --vm (e.g. 'kvm'), or None on bare metal."""
+    if not shutil.which("systemd-detect-virt"):
+        return None
+    out = run(["systemd-detect-virt", "--vm"], timeout=5)
+    if out is None or out.returncode != 0:
+        return None
+    name = out.stdout.strip()
+    return name if name and name != "none" else None
+
+
+def smart_scan(vm: str | None = None) -> list[dict[str, Any]]:
     if not shutil.which("smartctl"):
         return []
     # --scan-open opens each device so smartctl resolves SATA disks behind
@@ -291,7 +302,10 @@ def smart_scan() -> list[dict[str, Any]]:
                 info = {}
             entry["model"] = info.get("model_name")
             entry["passed"] = info.get("smart_status", {}).get("passed")
-            entry["temperature"] = info.get("temperature", {}).get("current")
+            temp = info.get("temperature", {}).get("current")
+            # Virtual SCSI disks (e.g. QEMU/KVM) return a bogus 0 C from
+            # SCSI log pages; keep positive readings (e.g. passthrough disks).
+            entry["temperature"] = None if vm and isinstance(temp, (int, float)) and temp <= 0 else temp
             # Exit bit 1 with no health result: the disk was asleep and -n
             # standby left it alone (smartctl(8) EXIT STATUS).
             entry["standby"] = bool(out.returncode & 2) and "smart_status" not in info
@@ -299,13 +313,13 @@ def smart_scan() -> list[dict[str, Any]]:
     return results
 
 
-def smart_cached(cache: Path) -> list[dict[str, Any]]:
+def smart_cached(cache: Path, vm: str | None = None) -> list[dict[str, Any]]:
     try:
         if time.time() - cache.stat().st_mtime < SMART_CACHE_SECONDS:
             return json.loads(cache.read_text())
     except (OSError, ValueError):
         pass
-    results = smart_scan()
+    results = smart_scan(vm=vm)
     write_json(cache, results)
     return results
 
@@ -531,6 +545,7 @@ def main(env: Mapping[str, str]) -> int:
     disks = disk_usage(parse_mounts((proc / "mounts").read_text()))
     for fs in disks:
         fs["level"] = disk_level(fs, levels)
+    vm = detect_vm()
     snapshot: dict[str, Any] = {
         "version": 1,
         "generated": now(),
@@ -538,8 +553,9 @@ def main(env: Mapping[str, str]) -> int:
         # reverse-DNS name (e.g. 12345.dedi.<provider>.net) on many rented
         # servers; the name the site and its certificate use is the one meant.
         "host": web,
+        "vm": vm,
         "raid": parse_mdstat(mdstat),
-        "smart": smart_cached(run_dir / "smart-cache.json"),
+        "smart": smart_cached(run_dir / "smart-cache.json", vm=vm),
         "disks": disks,
         "disk_alerts": levels,
         "alerts_conf": alerts_conf,

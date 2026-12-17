@@ -353,6 +353,15 @@ function renderDisks(o) {
       el("tr", { class: "diskbar" }, el("td", { colspan: "4" }, bar(d.used_pct, diskColor(d)),
         el("div", { class: "muted", text: `Disk utilization at ${d.used_pct} %` })))])) : el("span", { class: "muted", text: "no data" }));
 }
+function smartTempCell(s, vm) {
+  if (s.standby) return el("td", { class: "num", text: "" });
+  if (s.temperature != null && (!vm || s.temperature > 0)) return el("td", { class: "num", text: s.temperature });
+  if (vm) {
+    const label = typeof vm === "string" ? `virtual machine (${vm})` : "virtual machine";
+    return el("td", { class: "num muted", text: "VM", title: `${label} — no drive temperature sensor` });
+  }
+  return el("td", { class: "num", text: "" });
+}
 function renderRaid(o) {
   const out = [];
   for (const md of o.raid) {
@@ -368,8 +377,8 @@ function renderRaid(o) {
   if (o.smart.length) out.push(el("table", {}, el("tr", {}, el("th", { text: "Disk" }), el("th", { text: "SMART" }), el("th", { class: "num", text: "°C" })),
     o.smart.map((s) => el("tr", {}, el("td", { text: s.device }),
       el("td", {}, s.standby ? pill("standby", "") : s.passed === true ? pill("passed", "active") : s.passed === false ? pill("FAILED", "critical") : pill("?", "")),
-      el("td", { class: "num", text: s.temperature ?? "" })))));
-  // A VM has neither: then the box is left out instead of saying so.
+      smartTempCell(s, o.vm)))));
+  // A VM with no virtual SMART devices and no RAID has neither: then the box is left out.
   fill($("raid"), out);
   setEmpty("raid", out.length === 0);
 }
