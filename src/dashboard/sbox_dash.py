@@ -819,6 +819,7 @@ class Dashboard:
             "memory": mem | {"used_h": iec(mem["used"]), "total_h": iec(mem["total"]),
                              "available_h": iec(mem["available"])},
             "disks": disks,
+            "vm": health.get("vm"),
             "raid": health.get("raid") or [],
             "smart": health.get("smart") or [],
             "certs": health.get("certs") or [],
