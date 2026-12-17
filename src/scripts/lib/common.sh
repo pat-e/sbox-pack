@@ -5674,6 +5674,13 @@ sbox_fail2ban_refresh() {
   if [[ "${nginx}" == true && ! -f /etc/fail2ban/filter.d/authelia.conf && -f "${SBOX_ROOT}/fail2ban/filter.d/authelia.conf" ]]; then
     sbox_install_file "${SBOX_ROOT}/fail2ban/filter.d/authelia.conf" /etc/fail2ban/filter.d/authelia.conf 0644
   fi
+  # The [sbox-blacklist] jail needs its filter and action (servers that updated have neither yet).
+  if [[ ! -f /etc/fail2ban/filter.d/sbox-blacklist.conf && -f "${SBOX_ROOT}/fail2ban/filter.d/sbox-blacklist.conf" ]]; then
+    sbox_install_file "${SBOX_ROOT}/fail2ban/filter.d/sbox-blacklist.conf" /etc/fail2ban/filter.d/sbox-blacklist.conf 0644
+  fi
+  if [[ ! -f /etc/fail2ban/action.d/sbox-blacklist.conf && -f "${SBOX_ROOT}/fail2ban/action.d/sbox-blacklist.conf" ]]; then
+    sbox_install_file "${SBOX_ROOT}/fail2ban/action.d/sbox-blacklist.conf" /etc/fail2ban/action.d/sbox-blacklist.conf 0644
+  fi
   sbox_render_template "${SBOX_ROOT}/fail2ban/jail.d/sbox.local" "${SBOX_F2B_JAIL}" 0644 \
     "SSH_PORTS=$(sbox_ssh_ports_csv)" "NGINX=${nginx}" "VSFTPD=${vsftpd}"
   if sbox_dry_run; then
@@ -5685,7 +5692,12 @@ sbox_fail2ban_refresh() {
   err=$(fail2ban-client -t 2>&1) || die "fail2ban-client -t rejects the jails: ${err}"
   if sbox_systemd_running && systemctl is-active --quiet fail2ban.service; then
     systemctl reload fail2ban.service
-    log "fail2ban reloaded (jails for: sshd$([[ "${nginx}" == true ]] && printf ', nginx')$([[ "${vsftpd}" == true ]] && printf ', vsftpd'), recidive)."
+    log "fail2ban reloaded (jails for: sshd$([[ "${nginx}" == true ]] && printf ', nginx')$([[ "${vsftpd}" == true ]] && printf ', vsftpd'), recidive, sbox-blacklist)."
+    # The permanent blacklist file is the truth for the [sbox-blacklist] jail: ban what the
+    # jail lost (fail2ban's database, a restart) and keep nothing that was removed.
+    if [[ -f "${SBOX_ROOT}/scripts/sbox-f2b" && -f /etc/fail2ban/sbox-blacklist.list ]]; then
+      python3 "${SBOX_ROOT}/scripts/sbox-f2b" blacklist sync || warn "fail2ban blacklist sync failed"
+    fi
   fi
 }
 

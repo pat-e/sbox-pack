@@ -501,6 +501,26 @@ bash "${ROOT}/scripts/bootstrap.sh" --dry-run >"${work}/boot.out" 2>"${work}/boo
 boot_status=$?
 set -e
 [[ "${boot_status}" -eq 2 ]] || fail "bootstrap --dry-run without root status ${boot_status}"
+# sbox f2b / sbox fail2ban: --help and help reach scripts/sbox-f2b without the
+# app being installed; anything else needs the fail2ban marker.
+for alias in f2b fail2ban; do
+  f2b_help=$(bash "${ROOT}/scripts/sbox" "${alias}" --help) || fail "sbox ${alias} --help failed"
+  [[ "${f2b_help}" == *"sbox f2b blacklist"* && "${f2b_help}" == *"sbox f2b whitelist"* ]] || fail "sbox ${alias} --help: ${f2b_help}"
+  [[ "$(bash "${ROOT}/scripts/sbox" "${alias}")" == "${f2b_help}" ]] || fail "sbox ${alias} without arguments should print the help"
+  [[ "$(bash "${ROOT}/scripts/sbox" "${alias}" help)" == "${f2b_help}" ]] || fail "sbox ${alias} help should print the help"
+  set +e
+  f2b_out=$(bash "${ROOT}/scripts/sbox" "${alias}" status 2>&1)
+  f2b_status=$?
+  set -e
+  [[ "${f2b_status}" -ne 0 && "${f2b_out}" == *"fail2ban app is not installed"* ]] || fail "sbox ${alias} status without the app: ${f2b_status} ${f2b_out}"
+done
+# Subcommand groups appear in top-level help as compact overview lines and all
+# accept both `help` and `--help`.
+top_help=$(bash "${ROOT}/scripts/sbox" help)
+for grp in f2b authelia wg rtorrent hostname; do
+  [[ "${top_help}" == *"sbox ${grp} "* ]] || fail "sbox help does not list ${grp}"
+  [[ "$(bash "${ROOT}/scripts/sbox" "${grp}" help)" == "$(bash "${ROOT}/scripts/sbox" "${grp}" --help)" ]] || fail "sbox ${grp} help differs from --help"
+done
 ok "sbox commands"
 
 # ~/step_by_step_guide.txt: only the installed apps' steps, numbered in

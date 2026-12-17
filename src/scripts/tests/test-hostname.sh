@@ -218,7 +218,7 @@ run "${d}" -- hostname set --help
 ((rc == 0)) || fail "hostname set --help: rc ${rc}"
 has "${d}/out" "sudo sbox hostname set <new-host>"
 run "${d}" -- --help
-has "${d}/out" "sbox hostname set <host>"
+has "${d}/out" "sbox hostname [subcommand]"
 ok "help texts"
 
 # --- status --------------------------------------------------------------------------

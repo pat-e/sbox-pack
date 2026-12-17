@@ -66,3 +66,15 @@ enabled = true
 bantime = 1w
 findtime = 1d
 maxretry = 3
+
+# Permanent manual blacklist managed by `sudo sbox f2b blacklist`.
+# Never expires (bantime = -1) and persists across restarts/reboots.
+[sbox-blacklist]
+enabled = true
+filter = sbox-blacklist
+backend = polling
+logpath = /dev/null
+banaction = sbox-blacklist
+bantime = -1
+findtime = 1d
+maxretry = 1

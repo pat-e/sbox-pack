@@ -2,7 +2,8 @@
 # fail2ban app. fail2ban reads jail.conf, jail.d/*.conf (Debian's
 # defaults-debian.conf), then jail.local and jail.d/*.local, so this file
 # overrides Debian's defaults. It never sets ignoreip: the last [DEFAULT]
-# ignoreip wins, so only 00-ignoreip.local (sbox-f2b-ignore) may set it.
+# ignoreip wins, so only 00-ignoreip.local (sudo sbox f2b whitelist ..., formerly
+# sbox-f2b-ignore, which still works) may set it.
 [DEFAULT]
 # fail2ban's own nftables table (inet f2b-table); Docker's and sbox-pack's
 # tables are not touched.
