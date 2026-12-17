@@ -10,6 +10,8 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -503,6 +505,74 @@ class AlertStoreTest(unittest.TestCase):
         alert.raise_alert(data, "new", "health", "critical", "new")
         self.assertEqual(len(data["alerts"]), alert.MAX_ALERTS)
         self.assertIn("new", [a["id"] for a in data["alerts"]])
+
+
+class AlertsConfMigrationTest(unittest.TestCase):
+    def run_migration(self, tmp: Path, conf: Path, dry_run: bool = False) -> subprocess.CompletedProcess[str]:
+        markers = tmp / "installed"
+        markers.mkdir(parents=True, exist_ok=True)
+        (markers / "base").write_text("")
+        env = {
+            **os.environ,
+            "SBOX_ROOT": str(SCRIPTS.parent),
+            "SBOX_MARKERS": str(markers),
+            "SBOX_LOG_FILE": str(tmp / "install.log"),
+            "SBOX_ALERTS_CONF": str(conf),
+            "SBOX_DRY_RUN": "1" if dry_run else "0",
+        }
+        return subprocess.run(
+            ["bash", str(SCRIPTS / "migrations" / "0042-alerts-conf-comments.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_updates_comment_and_preserves_custom_values(self) -> None:
+        old_file = (
+            "# /etc/sbox-pack/alerts.conf\n"
+            "# A value sbox-health cannot read raises its own warning on the dashboard,\n"
+            "# and the default (10% and 5%) is used until it is fixed.\n"
+            "#\n"
+            "DISK_WARN_FREE=1TiB\n"
+            "DISK_CRITICAL_FREE=300GiB\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            conf = tmp / "alerts.conf"
+            conf.write_text(old_file)
+
+            dry = self.run_migration(tmp, conf, dry_run=True)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertEqual(conf.read_text(), old_file)
+
+            res = self.run_migration(tmp, conf)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            updated = conf.read_text()
+            self.assertIn("#   DISK_WARN_FREE=10%       WARNING  (yellow bar)", updated)
+            self.assertIn("#   DISK_CRITICAL_FREE=5%    CRITICAL (red bar)", updated)
+            self.assertIn("DISK_WARN_FREE=1TiB\nDISK_CRITICAL_FREE=300GiB\n", updated)
+            self.assertEqual(conf.stat().st_mode & 0o777, 0o644)
+            # sbox-health still parses the updated file cleanly with the user's values
+            levels = health.disk_levels(conf)
+            self.assertEqual(levels["errors"], [])
+            self.assertEqual(levels["warning"]["value"], "1TiB")
+            self.assertEqual(levels["critical"]["value"], "300GiB")
+
+            # Re-running is idempotent
+            again = self.run_migration(tmp, conf)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(conf.read_text(), updated)
+
+    def test_leaves_custom_file_untouched(self) -> None:
+        custom = "# my custom alerts.conf\nDISK_WARN_FREE=500GiB\nDISK_CRITICAL_FREE=off\n"
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            conf = tmp / "alerts.conf"
+            conf.write_text(custom)
+            res = self.run_migration(tmp, conf)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(conf.read_text(), custom)
 
 
 if __name__ == "__main__":
