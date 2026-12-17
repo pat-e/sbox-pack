@@ -149,6 +149,11 @@ See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `d
 | `sudo sbox authelia totp` | Enroll or rotate TOTP 2FA (Terminal QR/key or Browser) and enable `two_factor` |
 | `sudo sbox authelia totp-off` | Remove stored TOTP secret and switch back to `one_factor` (password only) |
 | `sudo sbox rtorrent add-door on\|off\|rotate\|status` | Manage the ruTorrent add-only door (`/rtorrent-add`, token in `~/rtorrent-door.txt`) |
+| `sudo sbox f2b status\|banned [jail]` | Show fail2ban jail counts or currently banned IPs (alias: `sbox fail2ban`) |
+| `sudo sbox f2b ban\|unban <ip> [jail]` | Temporarily ban an IP (default: `recidive`, 1 week) or unban without whitelisting |
+| `sudo sbox f2b whitelist list\|add\|remove` | Manage IPs/CIDRs fail2ban never bans (alias: `ignore`; `list` needs no `sudo`) |
+| `sudo sbox f2b blacklist list\|add\|remove\|sync` | Manage permanently dropped IPs/CIDRs (`[sbox-blacklist]`, survives reboots) |
+| `sudo sbox f2b test\|reload` | Validate fail2ban config (`fail2ban-client -t`) or reload and sync the blacklist |
 | `sbox hostname` | Show OS, sbox-pack, Docker container, certificate, and app hostname state (flags drift) |
 | `sudo sbox hostname set <host> [--letsencrypt]` | Cleanly rename the server across OS, Docker, nginx, Authelia, vsftpd, and apps |
 
@@ -182,6 +187,31 @@ sudo sbox hostname set new.example.com --no-letsencrypt --dry-run
 - **Old certificate cleanup:** if the previous hostname had a Let's Encrypt certificate that no config file references anymore, interactive mode asks whether to remove it (`--remove-old-cert` / `--keep-old-cert` non-interactively) so certbot does not fail renewing a domain that moved to another server.
 
 Manual follow-ups printed at the end: Syncthing's existing device name (`Actions → Settings → General → Device Name`), remote WireGuard peer configs if the endpoint was a hostname, the ruTorrent add-only door URL in browser add-ons, and bookmarks / FTP clients.
+
+### Managing fail2ban
+
+`sbox f2b` (alias `sbox fail2ban`) wraps everyday fail2ban operations, the never-ban whitelist, and a persistent manual blacklist in one place:
+
+```bash
+sudo sbox f2b status                              # service state, all jails, whitelist/blacklist counts
+sudo sbox f2b status sshd                         # full status and banned IPs for one jail
+sudo sbox f2b banned [jail]                       # list currently banned IPs across all jails (or one)
+sudo sbox f2b ban 198.51.100.42 [jail]            # temporary ban (default: recidive, 1 week, all ports)
+sudo sbox f2b unban 198.51.100.42 [jail]          # unban without adding to the whitelist
+sbox f2b whitelist list                           # show never-ban entries (alias: ignore; no sudo needed)
+sudo sbox f2b whitelist add 192.0.2.10 "home"     # never ban this IP or CIDR (also unbans single IPs)
+sudo sbox f2b whitelist remove 192.0.2.10
+sbox f2b blacklist list                           # show permanently dropped IPs/CIDRs (no sudo needed)
+sudo sbox f2b blacklist add 198.51.100.0/24 "bot" # permanently drop TCP/UDP/ICMP, survives reboots
+sudo sbox f2b blacklist remove 198.51.100.0/24
+sudo sbox f2b test                                # validate config (fail2ban-client -t)
+sudo sbox f2b reload                              # validate, reload fail2ban, and re-sync blacklist
+```
+
+- **Temporary vs. permanent bans:** `sbox f2b ban` takes a single IP and applies a temporary ban in an existing jail (default `recidive`). `sbox f2b unban` lifts temporary bans without touching the whitelist or permanent blacklist (and prints a reminder if the IP is permanently blacklisted).
+- **Whitelist (`ignoreip`):** stored in `/etc/fail2ban/jail.d/00-ignoreip.local`. Loopback (`127.0.0.1/8`, `::1`) and the WireGuard subnet (`10.100.0.0/24`) are always ignored. Changes are tested with `fail2ban-client -t` and rolled back automatically if rejected. The legacy `/usr/local/sbin/sbox-f2b-ignore` command remains installed as a compatibility wrapper.
+- **Permanent blacklist:** stored in `/etc/fail2ban/sbox-blacklist.list` and enforced by the `[sbox-blacklist]` jail (`bantime = -1`) using a dedicated nftables interval set in `table inet f2b-table` that drops all IPv4/IPv6 traffic (TCP, UDP, and ICMP) for both single IPs and CIDR ranges. Bans persist across fail2ban restarts and server reboots, and `sbox f2b reload` / `sbox update` reconcile the live jail with the file via `sbox f2b blacklist sync`.
+- **Safety guards:** networks wider than `/16` (IPv4) or `/48` (IPv6) are refused for both lists; loopback, WireGuard, and whitelisted ranges cannot be banned or blacklisted; whitelist and blacklist entries cannot overlap; overlapping blacklist CIDRs are refused; banning or blacklisting your own active SSH client IP requires `--force`. Most mutating subcommands also accept `--dry-run`.
 
 ## Updates and rollbacks
 

@@ -1,4 +1,8 @@
-"""Unit tests for scripts/sbox-f2b-ignore (stdlib only, no fail2ban needed)."""
+"""Unit tests for scripts/sbox-f2b-ignore, the compatibility wrapper around `sbox f2b whitelist`.
+
+The behaviour itself is tested in test_f2b.py; here only that the old command
+line keeps working (stdlib only, no fail2ban needed).
+"""
 
 from __future__ import annotations
 
@@ -19,26 +23,29 @@ ignore = importlib.util.module_from_spec(spec)
 loader.exec_module(ignore)
 
 
-class IgnoreListTest(unittest.TestCase):
+class IgnoreWrapperTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.file = Path(self.tmp.name) / "00-ignoreip.local"
-        patches = [mock.patch.object(ignore, "FILE", self.file), mock.patch.object(ignore, "fail2ban", lambda *a: None)]
+        self.load_f2b = ignore.load_f2b
+        self.f2b = self.load_f2b()
+        patches = [
+            mock.patch.object(ignore, "load_f2b", lambda: self.f2b),
+            mock.patch.object(self.f2b, "WHITELIST_FILE", self.file),
+            mock.patch.object(self.f2b, "BLACKLIST_FILE", Path(self.tmp.name) / "sbox-blacklist.list"),
+            mock.patch.object(self.f2b, "client", lambda *a: None),
+            mock.patch.object(self.f2b, "require_root", lambda action: None),
+        ]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def run_main(self, *args: str) -> tuple[int, str]:
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            try:
-                code = ignore.main(["sbox-f2b-ignore", *args])
-            except SystemExit as exc:
-                code = 1 if exc.code not in (0, None) else 0
-        return code, out.getvalue()
+    def run_main(self, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ignore.main(["sbox-f2b-ignore", *args])
+        return code, out.getvalue(), err.getvalue()
 
     def ignoreip(self) -> str:
         return next(line for line in self.file.read_text().splitlines() if line.startswith("ignoreip"))
@@ -51,8 +58,9 @@ class IgnoreListTest(unittest.TestCase):
         self.assertEqual(self.ignoreip(), "ignoreip = 127.0.0.1/8 ::1 10.100.0.0/24 192.0.2.10 198.51.100.0/28")
         self.assertIn("# entry: 192.0.2.10 home router", self.file.read_text())
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o644)
-        code, out = self.run_main("list")
+        code, out, _ = self.run_main("list")
         self.assertEqual(code, 0)
+        self.assertIn("always: 127.0.0.1/8 ::1 10.100.0.0/24", out)
         self.assertIn("198.51.100.0/28", out)
         self.assertEqual(self.run_main("remove", "192.0.2.10/32")[0], 0)
         self.assertNotIn("192.0.2.10", self.ignoreip())
@@ -60,7 +68,7 @@ class IgnoreListTest(unittest.TestCase):
 
     def test_duplicates_and_canonical_forms(self) -> None:
         self.run_main("add", "2001:db8::1/128")
-        code, out = self.run_main("add", "2001:db8::1")
+        code, out, _ = self.run_main("add", "2001:db8::1")
         self.assertEqual(code, 0)
         self.assertIn("already ignored", out)
         self.assertIn("2001:db8::1", self.ignoreip())
@@ -71,9 +79,20 @@ class IgnoreListTest(unittest.TestCase):
         self.assertFalse(self.file.exists())
         self.assertEqual(self.run_main("add", "10.1.0.0/16")[0], 0)
 
-    def test_usage(self) -> None:
+    def test_usage_and_help(self) -> None:
         self.assertEqual(self.run_main()[0], 2)
         self.assertEqual(self.run_main("frobnicate")[0], 2)
+        self.assertEqual(self.run_main("add")[0], 2)
+        for flag in ("-h", "--help"):
+            code, out, _ = self.run_main(flag)
+            self.assertEqual(code, 0)
+            self.assertIn("compatibility wrapper for `sudo sbox f2b whitelist", out)
+
+    def test_old_file_override_variable(self) -> None:
+        # SBOX_F2B_IGNORE_FILE is read when sbox-f2b is loaded.
+        other = Path(self.tmp.name) / "other.local"
+        with mock.patch.dict("os.environ", {"SBOX_F2B_IGNORE_FILE": str(other)}):
+            self.assertEqual(self.load_f2b().WHITELIST_FILE, other)
 
 
 if __name__ == "__main__":

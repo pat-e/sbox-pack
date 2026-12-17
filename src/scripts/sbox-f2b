@@ -1,0 +1,832 @@
+#!/usr/bin/python3
+"""sbox f2b: manage fail2ban (also: sbox fail2ban).
+
+  sudo sbox f2b status [jail]          jails with banned-now / total counts, or one jail
+  sudo sbox f2b banned [jail]          every banned IP and the jail that holds it
+  sudo sbox f2b ban <ip> [jail]        temporary manual ban (default jail: recidive, 1 week)
+  sudo sbox f2b unban <ip> [jail]      lift a temporary ban (not the whitelist, not the blacklist)
+  sudo sbox f2b whitelist list|add|remove|init   addresses fail2ban never bans (alias: ignore)
+  sudo sbox f2b blacklist list|add|remove|sync   addresses banned permanently, also after reboots
+  sudo sbox f2b test                   fail2ban-client -t (alias: check)
+  sudo sbox f2b reload                 check, reload fail2ban, re-sync the blacklist
+
+Options (before or after the other words): --dry-run (ban, unban, whitelist
+add|remove|init, blacklist add|remove|sync, reload: show, change nothing) and
+--force (ban, blacklist add: allow the address you are connected from).
+
+Whitelist: /etc/fail2ban/jail.d/00-ignoreip.local, the only file that sets
+[DEFAULT] ignoreip (fail2ban uses the last one it reads, so exactly one file
+may set it). Always ignored: 127.0.0.1/8, ::1 and the WireGuard subnet
+10.100.0.0/24. Your entries are "# entry: <address> <comment>" lines plus the
+ignoreip value (fail2ban only knows ";" as an inline comment). add/remove
+rewrite the file atomically, check it with `fail2ban-client -t` (the old file
+comes back if that fails) and reload fail2ban. `whitelist add <ip>` also
+unbans the address everywhere. Networks wider than /16 (IPv4) or /48 (IPv6)
+are refused: ignoring that much would switch fail2ban off.
+
+Blacklist: /etc/fail2ban/sbox-blacklist.list is the source of truth for the
+[sbox-blacklist] jail (bantime = -1, nftables drop for TCP, UDP and ICMP, single
+addresses and CIDR networks). The jail's bans live in fail2ban's database;
+`blacklist sync` (run by `reload` and `sbox update`) makes them match the file
+again after anything unusual. An address cannot be on the whitelist and the
+blacklist at once, and two blacklist entries must not overlap.
+
+Temporary bans (ban/unban) take one single address, no network: for a
+network use `blacklist add`. Read-only: whitelist list, blacklist list.
+Everything else needs root.
+
+Exit codes: 0 ok, 1 error, 2 usage (or not root).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import ipaddress
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import NamedTuple
+
+Net = ipaddress.IPv4Network | ipaddress.IPv6Network
+Addr = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+WHITELIST_FILE = Path(os.environ.get("SBOX_F2B_IGNORE_FILE", "/etc/fail2ban/jail.d/00-ignoreip.local"))
+BLACKLIST_FILE = Path(os.environ.get("SBOX_F2B_BLACKLIST_FILE", "/etc/fail2ban/sbox-blacklist.list"))
+BASE = ("127.0.0.1/8", "::1", "10.100.0.0/24")
+MIN_PREFIX = {4: 16, 6: 48}
+ENTRY = re.compile(r"^# entry: (\S+)(?: (.*))?$")
+BLACKLIST_JAIL = "sbox-blacklist"
+DEFAULT_BAN_JAIL = "recidive"
+
+WHITELIST_HEADER = """\
+# /etc/fail2ban/jail.d/00-ignoreip.local, managed by sbox f2b whitelist.
+# Change it with: sudo sbox f2b whitelist add|remove ...
+# The only file that sets [DEFAULT] ignoreip (the last one fail2ban reads wins).
+"""
+
+BLACKLIST_HEADER = """\
+# /etc/fail2ban/sbox-blacklist.list, managed by sbox f2b blacklist.
+# Change it with: sudo sbox f2b blacklist add|remove ...
+# Addresses and networks banned for good. fail2ban never reads this file: the
+# [sbox-blacklist] jail (bantime = -1) holds the bans, and `sudo sbox f2b
+# blacklist sync` (run by reload and sbox update) makes the jail match it.
+"""
+
+
+class Fail(Exception):
+    """An error to report; `code` is the exit status (1 error, 2 usage or not root)."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------
+# Running things, and the root check. Tests replace these two.
+# ---------------------------------------------------------------------------
+
+
+def run_cmd(argv: Sequence[str], timeout: int = 60) -> subprocess.CompletedProcess[str] | None:
+    """Run a program (no shell); None when it is not installed."""
+    if not shutil.which(argv[0]):
+        return None
+    try:
+        return subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(list(argv), 1, "", str(exc))
+
+
+def client(*args: str) -> subprocess.CompletedProcess[str] | None:
+    return run_cmd(["fail2ban-client", *args])
+
+
+def need_client(*args: str) -> subprocess.CompletedProcess[str]:
+    res = client(*args)
+    if res is None:
+        raise Fail("fail2ban-client not found: install the fail2ban app (sudo sbox install fail2ban).")
+    return res
+
+
+def require_root(action: str) -> None:
+    """Exit 2 with the sudo command to run when a privileged action is started as a normal user."""
+    if os.geteuid() != 0:
+        raise Fail(f"'{action}' needs root. Run it with: sudo sbox f2b {action} ...", 2)
+
+
+def message(res: subprocess.CompletedProcess[str]) -> str:
+    return (res.stdout + res.stderr).strip() or f"exit status {res.returncode}"
+
+
+# ---------------------------------------------------------------------------
+# Addresses
+# ---------------------------------------------------------------------------
+
+
+def parse_network(text: str) -> Net:
+    """An IP address or CIDR network, host bits cleared; refuses ones wide enough to hit everything."""
+    try:
+        net = ipaddress.ip_network(text, strict=False)
+    except ValueError as exc:
+        raise Fail(f"{text} is not an IP address or network ({exc})") from None
+    if net.prefixlen < MIN_PREFIX[net.version]:
+        raise Fail(f"{net} is too wide (/{MIN_PREFIX[net.version]} or narrower only).")
+    return net
+
+
+def parse_single_ip(text: str) -> Addr:
+    """One IPv4 or IPv6 address for the temporary jail bans; a network points at the blacklist."""
+    if "/" in text:
+        raise Fail(
+            "Temporary jail bans accept a single IP address. "
+            f"To block a CIDR network permanently, use: sudo sbox f2b blacklist add {text}"
+        )
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        raise Fail(f"{text} is not an IP address.") from None
+
+
+def canonical(net: Net) -> str:
+    return str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+
+
+def overlaps(a: Net, b: Net) -> bool:
+    return a.version == b.version and a.overlaps(b)
+
+
+def contains(net: Net, addr: Addr) -> bool:
+    return net.version == addr.version and addr in net
+
+
+def to_net(text: str) -> Net | None:
+    try:
+        return ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return None
+
+
+def ssh_client_ip() -> Addr | None:
+    """The address this session came from (sshd sets SSH_CONNECTION, older setups SSH_CLIENT)."""
+    for var in ("SSH_CONNECTION", "SSH_CLIENT"):
+        words = os.environ.get(var, "").split()
+        if words:
+            try:
+                addr = ipaddress.ip_address(words[0])
+            except ValueError:
+                continue
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+                return addr.ipv4_mapped
+            return addr
+    return None
+
+
+def refuse_own_ip(net: Net, force: bool) -> None:
+    own = ssh_client_ip()
+    if own is not None and contains(net, own) and not force:
+        raise Fail(
+            f"{canonical(net)} contains {own}, the address you are connected from. "
+            "Banning it would cut you off. Use --force if you really mean it."
+        )
+
+
+# ---------------------------------------------------------------------------
+# The two files: "# entry: <address> <comment>" lines, written atomically
+# ---------------------------------------------------------------------------
+
+
+def read_entries(path: Path) -> list[tuple[str, str]]:
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    entries = []
+    for line in lines:
+        match = ENTRY.match(line)
+        if match:
+            entries.append((match.group(1), (match.group(2) or "").strip()))
+    return entries
+
+
+def render_whitelist(entries: list[tuple[str, str]]) -> str:
+    body = [WHITELIST_HEADER]
+    body += [f"# entry: {addr} {comment}".rstrip() + "\n" for addr, comment in entries]
+    body.append("[DEFAULT]\n")
+    body.append("ignoreip = " + " ".join([*BASE, *(addr for addr, _ in entries)]) + "\n")
+    return "".join(body)
+
+
+def render_blacklist(entries: list[tuple[str, str]]) -> str:
+    return BLACKLIST_HEADER + "".join(f"# entry: {addr} {comment}".rstrip() + "\n" for addr, comment in entries)
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """Temp file in the same directory, then rename: fail2ban never reads half a file."""
+    fd, tmp = tempfile.mkstemp(prefix=".sbox-f2b.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def file_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def whitelist_nets() -> list[tuple[str, Net]]:
+    """The always-ignored ranges plus the user's entries, as (text, network)."""
+    out: list[tuple[str, Net]] = []
+    for text in [*BASE, *(addr for addr, _ in read_entries(WHITELIST_FILE))]:
+        net = to_net(text)
+        if net is not None:
+            out.append((text, net))
+    return out
+
+
+def blacklist_nets() -> list[tuple[str, Net]]:
+    out: list[tuple[str, Net]] = []
+    for text, _ in read_entries(BLACKLIST_FILE):
+        net = to_net(text)
+        if net is not None:
+            out.append((text, net))
+    return out
+
+
+def refuse_protected(net: Net, what: str) -> None:
+    """Never ban loopback, the WireGuard subnet or a whitelisted address (what: 'ban' or 'blacklist')."""
+    base = [(text, to_net(text)) for text in BASE]
+    for text, other in base:
+        if other is not None and overlaps(net, other):
+            raise Fail(
+                f"Refusing to {what} {canonical(net)}: it overlaps {text}, "
+                "which is always ignored (loopback/WireGuard)."
+            )
+    for text, other in whitelist_nets():
+        if text not in BASE and overlaps(net, other):
+            raise Fail(
+                f"Refusing to {what} {canonical(net)}: it overlaps {text} on the whitelist. "
+                f"Remove it from the whitelist first: sudo sbox f2b whitelist remove {text}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# fail2ban's state
+# ---------------------------------------------------------------------------
+
+
+class JailStatus(NamedTuple):
+    current: int
+    total: int
+    banned: list[str]
+
+
+def parse_jail_list(text: str) -> list[str]:
+    match = re.search(r"Jail list:\s*(.*)", text)
+    if not match:
+        return []
+    return [name.strip() for name in match.group(1).split(",") if name.strip()]
+
+
+def parse_jail_status(text: str) -> JailStatus:
+    def number(label: str) -> int:
+        match = re.search(rf"{label}:\s*(\d+)", text)
+        return int(match.group(1)) if match else 0
+
+    match = re.search(r"Banned IP list:[ \t]*(.*)", text)
+    banned = match.group(1).split() if match else []
+    return JailStatus(number("Currently banned"), number("Total banned"), banned)
+
+
+def active_jails() -> list[str]:
+    res = need_client("status")
+    if res.returncode != 0:
+        raise Fail(f"fail2ban is not running or not reachable: {message(res)}")
+    return parse_jail_list(res.stdout)
+
+
+def jail_status(jail: str) -> JailStatus:
+    res = need_client("status", jail)
+    if res.returncode != 0:
+        raise Fail(f"fail2ban-client status {jail} failed: {message(res)}")
+    return parse_jail_status(res.stdout)
+
+
+def require_jail(jail: str, jails: list[str]) -> None:
+    if jail not in jails:
+        raise Fail(f"{jail} is not an active jail. Active jails: {', '.join(jails) or '(none)'}")
+
+
+def blacklist_jail_live() -> bool:
+    """fail2ban answers and the [sbox-blacklist] jail runs (so bans can be applied now)."""
+    res = client("status")
+    return res is not None and res.returncode == 0 and BLACKLIST_JAIL in parse_jail_list(res.stdout)
+
+
+def same_ip(text: str, addr: Addr) -> bool:
+    try:
+        return ipaddress.ip_address(text) == addr
+    except ValueError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# status, banned
+# ---------------------------------------------------------------------------
+
+
+def parse_flags(args: list[str], allowed: tuple[str, ...]) -> tuple[list[str], set[str]]:
+    """Split flags from words wherever they stand; an unknown -option is a usage error."""
+    words: list[str] = []
+    flags: set[str] = set()
+    for arg in args:
+        if arg in allowed:
+            flags.add(arg)
+        elif arg.startswith("-") and arg != "-":
+            raise Fail(f"unknown option: {arg}. See sbox f2b --help", 2)
+        else:
+            words.append(arg)
+    return words, flags
+
+
+def usage_error(text: str) -> Fail:
+    return Fail(f"{text}. See sbox f2b --help", 2)
+
+
+def cmd_status(args: list[str]) -> int:
+    words, _ = parse_flags(args, ())
+    if len(words) > 1:
+        raise usage_error("sbox f2b status takes at most one jail")
+    require_root("status")
+    if words:
+        jails = active_jails()
+        require_jail(words[0], jails)
+        res = need_client("status", words[0])
+        if res.returncode != 0:
+            raise Fail(f"fail2ban-client status {words[0]} failed: {message(res)}")
+        print(res.stdout.rstrip())
+        return 0
+    ping = need_client("ping")
+    if ping.returncode != 0:
+        state = run_cmd(["systemctl", "is-active", "fail2ban.service"])
+        hint = f" (systemd: {state.stdout.strip()})" if state is not None and state.stdout.strip() else ""
+        raise Fail(f"fail2ban is not running{hint}. Start it: sudo systemctl start fail2ban.service")
+    state = run_cmd(["systemctl", "is-active", "fail2ban.service"])
+    unit = f" (systemd: {state.stdout.strip()})" if state is not None and state.stdout.strip() else ""
+    print(f"fail2ban is running{unit}.")
+    print()
+    print(f"{'JAIL':<28} {'BANNED NOW':>10} {'TOTAL BANNED':>13}")
+    for jail in active_jails():
+        res = need_client("status", jail)
+        if res.returncode == 0:
+            st = parse_jail_status(res.stdout)
+            print(f"{jail:<28} {st.current:>10} {st.total:>13}")
+        else:
+            print(f"{jail:<28} {'?':>10} {'?':>13}")
+    print()
+    print(f"Whitelist: {len(read_entries(WHITELIST_FILE))} entries of yours (sbox f2b whitelist list)")
+    print(f"Blacklist: {len(read_entries(BLACKLIST_FILE))} entries (sbox f2b blacklist list)")
+    return 0
+
+
+def cmd_banned(args: list[str]) -> int:
+    words, _ = parse_flags(args, ())
+    if len(words) > 1:
+        raise usage_error("sbox f2b banned takes at most one jail")
+    require_root("banned")
+    jails = active_jails()
+    if words:
+        require_jail(words[0], jails)
+        banned = jail_status(words[0]).banned
+        if not banned:
+            print(f"No IPs are currently banned in {words[0]}.")
+            return 0
+        print(f"Banned in {words[0]} ({len(banned)}):")
+        for ip in banned:
+            print(f"  {ip}")
+        return 0
+    rows = [(jail, ip) for jail in jails for ip in jail_status(jail).banned]
+    if not rows:
+        print("No IPs are currently banned.")
+        return 0
+    print(f"{'JAIL':<28} BANNED IP")
+    for jail, ip in rows:
+        print(f"{jail:<28} {ip}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# ban, unban (temporary, in fail2ban's own jails)
+# ---------------------------------------------------------------------------
+
+
+def cmd_ban(args: list[str]) -> int:
+    words, flags = parse_flags(args, ("--force", "--dry-run"))
+    if not 1 <= len(words) <= 2:
+        raise usage_error("usage: sbox f2b ban <ip> [jail] [--force] [--dry-run]")
+    require_root("ban")
+    addr = parse_single_ip(words[0])
+    jail = words[1] if len(words) == 2 else DEFAULT_BAN_JAIL
+    if jail == BLACKLIST_JAIL:
+        raise Fail(f"For a permanent ban use: sudo sbox f2b blacklist add {addr}")
+    net = ipaddress.ip_network(str(addr))
+    refuse_protected(net, "ban")
+    refuse_own_ip(net, "--force" in flags)
+    require_jail(jail, active_jails())
+    if "--dry-run" in flags:
+        print(f"Would ban {addr} in jail {jail}: fail2ban-client set {jail} banip {addr}")
+        return 0
+    res = need_client("set", jail, "banip", str(addr))
+    if res.returncode != 0:
+        raise Fail(f"fail2ban-client set {jail} banip {addr} failed: {message(res)}")
+    print(f"Banned {addr} in jail {jail}. Lift it with: sudo sbox f2b unban {addr} {jail}")
+    return 0
+
+
+def blacklisted(addr: Addr, jails: list[str]) -> bool:
+    """The address is on the persistent blacklist: in the file, or banned in the live jail."""
+    if any(contains(net, addr) for _, net in blacklist_nets()):
+        return True
+    if BLACKLIST_JAIL in jails:
+        for text in jail_status(BLACKLIST_JAIL).banned:
+            net = to_net(text)
+            if net is not None and contains(net, addr):
+                return True
+    return False
+
+
+def cmd_unban(args: list[str]) -> int:
+    words, flags = parse_flags(args, ("--dry-run",))
+    if not 1 <= len(words) <= 2:
+        raise usage_error("usage: sbox f2b unban <ip> [jail] [--dry-run]")
+    require_root("unban")
+    addr = parse_single_ip(words[0])
+    dry = "--dry-run" in flags
+    jails = active_jails()
+    if len(words) == 2:
+        jail = words[1]
+        if jail == BLACKLIST_JAIL:
+            raise Fail(f"To lift a permanent ban use: sudo sbox f2b blacklist remove {addr}")
+        require_jail(jail, jails)
+        if dry:
+            print(f"Would unban {addr} in jail {jail}: fail2ban-client set {jail} unbanip {addr}")
+            return 0
+        res = need_client("set", jail, "unbanip", str(addr))
+        if res.returncode != 0:
+            raise Fail(f"fail2ban-client set {jail} unbanip {addr} failed: {message(res)}")
+        print(f"Unbanned {addr} in jail {jail}.")
+        return 0
+    hits = [
+        jail
+        for jail in jails
+        if jail != BLACKLIST_JAIL and any(same_ip(ip, addr) for ip in jail_status(jail).banned)
+    ]
+    for jail in hits:
+        if dry:
+            print(f"Would unban {addr} in jail {jail}: fail2ban-client set {jail} unbanip {addr}")
+            continue
+        res = need_client("set", jail, "unbanip", str(addr))
+        if res.returncode != 0:
+            raise Fail(f"fail2ban-client set {jail} unbanip {addr} failed: {message(res)}")
+    if not hits:
+        print(f"{addr} is not banned in any temporary jail.")
+    elif not dry:
+        print(f"Unbanned {addr} in: {', '.join(hits)}. It is not on the whitelist, so it can be banned again.")
+    if blacklisted(addr, jails):
+        print(f"Note: {addr} is on the persistent blacklist; remove it with: sudo sbox f2b blacklist remove {addr}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# whitelist (ignoreip)
+# ---------------------------------------------------------------------------
+
+
+def write_whitelist(entries: list[tuple[str, str]]) -> None:
+    """Write the file, let fail2ban test it (old file back on error), reload a running fail2ban."""
+    WHITELIST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    old = WHITELIST_FILE.read_text() if WHITELIST_FILE.exists() else None
+    atomic_write(WHITELIST_FILE, render_whitelist(entries))
+    test = client("-t")
+    if test is not None and test.returncode != 0:
+        if old is None:
+            WHITELIST_FILE.unlink(missing_ok=True)
+        else:
+            atomic_write(WHITELIST_FILE, old)
+        raise Fail(
+            f"fail2ban-client -t rejected the change, the old file is back:\n{test.stdout}{test.stderr}".rstrip()
+        )
+    ping = client("ping")
+    if ping is not None and ping.returncode == 0:
+        rel = client("reload")
+        if rel is not None and rel.returncode != 0:
+            raise Fail(f"fail2ban-client reload failed:\n{rel.stdout}{rel.stderr}".rstrip())
+
+
+def cmd_whitelist(args: list[str]) -> int:
+    if not args:
+        raise usage_error("usage: sbox f2b whitelist list|add|remove|init")
+    sub, rest = args[0], args[1:]
+    if sub == "list":
+        words, _ = parse_flags(rest, ())
+        if words:
+            raise usage_error("sbox f2b whitelist list takes no arguments")
+        print("always: " + " ".join(BASE))
+        for addr, comment in read_entries(WHITELIST_FILE):
+            print(f"{addr:<40} {comment}".rstrip())
+        return 0
+    if sub == "init":
+        words, flags = parse_flags(rest, ("--dry-run",))
+        if words:
+            raise usage_error("sbox f2b whitelist init takes no arguments")
+        require_root("whitelist init")
+        with file_lock(WHITELIST_FILE):
+            if not WHITELIST_FILE.exists():
+                if "--dry-run" in flags:
+                    print(f"Would create {WHITELIST_FILE} with the always-ignored addresses.")
+                else:
+                    write_whitelist([])
+        return 0
+    if sub == "add":
+        words, flags = parse_flags(rest, ("--dry-run",))
+        if not words:
+            raise usage_error("usage: sbox f2b whitelist add <ip-or-network> [comment...] [--dry-run]")
+        require_root("whitelist add")
+        net = parse_network(words[0])
+        addr = canonical(net)
+        comment = re.sub(r"\s+", " ", " ".join(words[1:])).strip()
+        with file_lock(WHITELIST_FILE):
+            entries = read_entries(WHITELIST_FILE)
+            if any(net == to_net(text) for text in BASE) or any(addr == a for a, _ in entries):
+                print(f"{addr} is already ignored.")
+                return 0
+            for text, other in blacklist_nets():
+                if overlaps(net, other):
+                    raise Fail(
+                        f"{addr} overlaps {text} on the permanent blacklist. "
+                        f"Remove that first: sudo sbox f2b blacklist remove {text}"
+                    )
+            if "--dry-run" in flags:
+                print(f"Would add {addr} to the fail2ban whitelist.")
+                return 0
+            entries.append((addr, comment))
+            write_whitelist(entries)
+        if "/" not in addr:
+            # Safe for every jail: an overlap with the blacklist was refused above.
+            client("unban", addr)
+        print(f"fail2ban now ignores {addr}.")
+        return 0
+    if sub == "remove":
+        words, flags = parse_flags(rest, ("--dry-run",))
+        if len(words) != 1:
+            raise usage_error("usage: sbox f2b whitelist remove <ip-or-network> [--dry-run]")
+        require_root("whitelist remove")
+        addr = canonical(parse_network(words[0]))
+        with file_lock(WHITELIST_FILE):
+            entries = read_entries(WHITELIST_FILE)
+            kept = [(a, c) for a, c in entries if a != addr]
+            if len(kept) == len(entries):
+                raise Fail(f"{addr} is not on the whitelist.")
+            if "--dry-run" in flags:
+                print(f"Would remove {addr} from the fail2ban whitelist.")
+                return 0
+            write_whitelist(kept)
+        print(f"fail2ban no longer ignores {addr}.")
+        return 0
+    raise usage_error(f"unknown whitelist command: {sub} (expected list, add, remove or init)")
+
+
+# ---------------------------------------------------------------------------
+# blacklist (permanent, the [sbox-blacklist] jail)
+# ---------------------------------------------------------------------------
+
+
+def live_blacklist() -> set[str]:
+    """What the [sbox-blacklist] jail bans now, as canonical entries."""
+    out = set()
+    for text in jail_status(BLACKLIST_JAIL).banned:
+        net = to_net(text)
+        out.add(canonical(net) if net is not None else text)
+    return out
+
+
+def ban_live(addr: str) -> None:
+    res = need_client("set", BLACKLIST_JAIL, "banip", addr)
+    if res.returncode != 0:
+        raise Fail(
+            f"fail2ban-client set {BLACKLIST_JAIL} banip {addr} failed: {message(res)}\n"
+            "The entry is in the file; `sudo sbox f2b blacklist sync` retries."
+        )
+
+
+def unban_live(addr: str) -> None:
+    res = need_client("set", BLACKLIST_JAIL, "unbanip", addr)
+    if res.returncode != 0:
+        raise Fail(f"fail2ban-client set {BLACKLIST_JAIL} unbanip {addr} failed: {message(res)}")
+
+
+def blacklist_sync(dry: bool) -> int:
+    """Make the live jail match the file: ban what is missing, unban what the file no longer has."""
+    jails = active_jails()
+    if BLACKLIST_JAIL not in jails:
+        raise Fail(f"The {BLACKLIST_JAIL} jail is not active. Check the config: sudo sbox f2b test")
+    want = {addr for addr, _ in read_entries(BLACKLIST_FILE)}
+    have = live_blacklist()
+    add, drop = sorted(want - have), sorted(have - want)
+    for addr in add:
+        if dry:
+            print(f"Would ban {addr} in {BLACKLIST_JAIL}.")
+        else:
+            ban_live(addr)
+            print(f"Banned {addr} in {BLACKLIST_JAIL}.")
+    for addr in drop:
+        if dry:
+            print(f"Would unban {addr} in {BLACKLIST_JAIL} (not in the file).")
+        else:
+            unban_live(addr)
+            print(f"Unbanned {addr} in {BLACKLIST_JAIL} (not in the file).")
+    if not add and not drop:
+        print(f"The {BLACKLIST_JAIL} jail already matches {BLACKLIST_FILE}.")
+    return 0
+
+
+def cmd_blacklist(args: list[str]) -> int:
+    if not args:
+        raise usage_error("usage: sbox f2b blacklist list|add|remove|sync")
+    sub, rest = args[0], args[1:]
+    if sub == "list":
+        words, _ = parse_flags(rest, ())
+        if words:
+            raise usage_error("sbox f2b blacklist list takes no arguments")
+        entries = read_entries(BLACKLIST_FILE)
+        if not entries:
+            print("No addresses are permanently blacklisted.")
+        for addr, comment in entries:
+            print(f"{addr:<40} {comment}".rstrip())
+        return 0
+    if sub == "sync":
+        words, flags = parse_flags(rest, ("--dry-run",))
+        if words:
+            raise usage_error("sbox f2b blacklist sync takes no arguments")
+        require_root("blacklist sync")
+        return blacklist_sync("--dry-run" in flags)
+    if sub == "add":
+        words, flags = parse_flags(rest, ("--force", "--dry-run"))
+        if not words:
+            raise usage_error("usage: sbox f2b blacklist add <ip-or-network> [comment...] [--force] [--dry-run]")
+        require_root("blacklist add")
+        net = parse_network(words[0])
+        addr = canonical(net)
+        comment = re.sub(r"\s+", " ", " ".join(words[1:])).strip()
+        refuse_protected(net, "blacklist")
+        refuse_own_ip(net, "--force" in flags)
+        dry = "--dry-run" in flags
+        with file_lock(BLACKLIST_FILE):
+            entries = read_entries(BLACKLIST_FILE)
+            if any(addr == a for a, _ in entries):
+                print(f"{addr} is already blacklisted.")
+                # A stale jail (restart without the database, fail2ban started later): make sure it bans.
+                if not dry and blacklist_jail_live() and addr not in live_blacklist():
+                    ban_live(addr)
+                    print(f"Banned {addr} in {BLACKLIST_JAIL}.")
+                return 0
+            # nftables interval sets reject overlapping intervals, so one entry may not contain another.
+            for text, other in blacklist_nets():
+                if overlaps(net, other):
+                    raise Fail(
+                        f"{addr} overlaps {text}, which is already blacklisted. "
+                        f"Remove it first (sudo sbox f2b blacklist remove {text}) or keep it as it is."
+                    )
+            if dry:
+                print(f"Would blacklist {addr} permanently (all ports, TCP, UDP and ICMP).")
+                return 0
+            BLACKLIST_FILE.parent.mkdir(parents=True, exist_ok=True)
+            entries.append((addr, comment))
+            atomic_write(BLACKLIST_FILE, render_blacklist(entries))
+            live = blacklist_jail_live()
+            if live:
+                ban_live(addr)
+        if live:
+            print(f"Blacklisted {addr}: banned permanently in {BLACKLIST_JAIL}.")
+        else:
+            print(f"Blacklisted {addr} in {BLACKLIST_FILE}. fail2ban is not running with the {BLACKLIST_JAIL} jail;")
+            print("it is applied when you run: sudo sbox f2b blacklist sync")
+        return 0
+    if sub == "remove":
+        words, flags = parse_flags(rest, ("--dry-run",))
+        if len(words) != 1:
+            raise usage_error("usage: sbox f2b blacklist remove <ip-or-network> [--dry-run]")
+        require_root("blacklist remove")
+        addr = canonical(parse_network(words[0]))
+        with file_lock(BLACKLIST_FILE):
+            entries = read_entries(BLACKLIST_FILE)
+            kept = [(a, c) for a, c in entries if a != addr]
+            if len(kept) == len(entries):
+                raise Fail(f"{addr} is not on the blacklist.")
+            if "--dry-run" in flags:
+                print(f"Would remove {addr} from the permanent blacklist.")
+                return 0
+            atomic_write(BLACKLIST_FILE, render_blacklist(kept))
+            live = blacklist_jail_live()
+            if live and addr in live_blacklist():
+                unban_live(addr)
+        print(f"Removed {addr} from the permanent blacklist.")
+        return 0
+    raise usage_error(f"unknown blacklist command: {sub} (expected list, add, remove or sync)")
+
+
+# ---------------------------------------------------------------------------
+# test, reload
+# ---------------------------------------------------------------------------
+
+
+def cmd_test(args: list[str]) -> int:
+    words, _ = parse_flags(args, ())
+    if words:
+        raise usage_error("sbox f2b test takes no arguments")
+    require_root("test")
+    res = need_client("-t")
+    print((res.stdout + res.stderr).rstrip())
+    return res.returncode
+
+
+def systemd_running() -> bool:
+    return Path("/run/systemd/system").is_dir()
+
+
+def cmd_reload(args: list[str]) -> int:
+    words, flags = parse_flags(args, ("--dry-run",))
+    if words:
+        raise usage_error("sbox f2b reload takes no arguments")
+    require_root("reload")
+    test = need_client("-t")
+    if test.returncode != 0:
+        raise Fail(f"fail2ban-client -t rejects the config, nothing reloaded:\n{test.stdout}{test.stderr}".rstrip())
+    use_systemd = systemd_running() and shutil.which("systemctl") is not None
+    how = "systemctl reload fail2ban.service" if use_systemd else "fail2ban-client reload"
+    if "--dry-run" in flags:
+        print(f"Config test passed. Would run: {how}, then sync the blacklist.")
+        return 0
+    res = run_cmd(["systemctl", "reload", "fail2ban.service"]) if use_systemd else client("reload")
+    if res is None or res.returncode != 0:
+        raise Fail(f"{how} failed: {message(res) if res is not None else 'not found'}")
+    print("fail2ban reloaded.")
+    # The server answers a moment after the reload command returns.
+    for _ in range(20):
+        ping = client("ping")
+        if ping is not None and ping.returncode == 0:
+            break
+        time.sleep(0.5)
+    return blacklist_sync(False)
+
+
+# ---------------------------------------------------------------------------
+
+
+COMMANDS = {
+    "status": cmd_status,
+    "banned": cmd_banned,
+    "ban": cmd_ban,
+    "unban": cmd_unban,
+    "whitelist": cmd_whitelist,
+    "ignore": cmd_whitelist,
+    "blacklist": cmd_blacklist,
+    "test": cmd_test,
+    "check": cmd_test,
+    "reload": cmd_reload,
+}
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    if not args:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if args[0] in ("-h", "--help", "help") or (len(args) > 1 and args[-1] in ("-h", "--help") and args[0] in COMMANDS):
+        print(__doc__)
+        return 0
+    handler = COMMANDS.get(args[0])
+    try:
+        if handler is None:
+            raise usage_error(f"unknown command: {args[0]}")
+        return handler(args[1:])
+    except Fail as exc:
+        print(f"sbox f2b: {exc}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

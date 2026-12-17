@@ -721,7 +721,9 @@ ls /home/seed/backup/*/usr/local/sbin/sbox-alert >/dev/null 2>&1 || { cat /tmp/m
 bash /src/src/scripts/migrations/0024-tools-as-links.sh >/tmp/m24.out 2>&1 && [ "$(grep -c '^Unchanged: /usr/local/sbin/' /tmp/m24.out)" = 2 ] || { cat /tmp/m24.out; fail "migration 0024 re-run"; }
 fail2ban-client -t >/dev/null 2>&1 || fail "fail2ban-client -t rejects the config"
 grep -qx 'port = 22,2222' /etc/fail2ban/jail.d/sbox.local || fail "sshd jail ports: $(grep '^port' /etc/fail2ban/jail.d/sbox.local | head -1)"
-[ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 10 ] || fail "expected 10 jails on (sshd, authelia, 6 nginx, vsftpd, recidive): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
+[ "$(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)" = 11 ] || fail "expected 11 jails on (sshd, authelia, 6 nginx, vsftpd, recidive, sbox-blacklist): $(grep -c '^enabled = true' /etc/fail2ban/jail.d/sbox.local)"
+[ -f /etc/fail2ban/filter.d/sbox-blacklist.conf ] && [ -f /etc/fail2ban/action.d/sbox-blacklist.conf ] || fail "the sbox-blacklist filter/action are not installed"
+grep -qx 'banaction = sbox-blacklist' /etc/fail2ban/jail.d/sbox.local || fail "the sbox-blacklist jail has no banaction"
 [ "$(awk '/^\[vsftpd\]/ { f = 1 } f && /^enabled/ { print; exit }' /etc/fail2ban/jail.d/sbox.local)" = "enabled = true" ] || fail "vsftpd jail off although vsftpd is installed"
 grep -qx 'ignoreip = 127.0.0.1/8 ::1 10.100.0.0/24 192.0.2.10 198.51.100.0/28' /etc/fail2ban/jail.d/00-ignoreip.local || fail "ignore list: $(grep ignoreip /etc/fail2ban/jail.d/00-ignoreip.local)"
 for f in authelia nginx-sbox-probe nginx-sbox-applogin; do
@@ -733,7 +735,21 @@ for f in authelia nginx-sbox-probe nginx-sbox-applogin; do
     [ "$hit" = "$want" ] || fail "$f on $kind.log: $hit of $total lines matched, want $want"
   done
 done
-ok "fail2ban: config test, 10 jails on (authelia + nginx-http-auth + vsftpd too), ignore list, all custom filters exact on their sample logs"
+# sbox f2b without the daemon (no systemd here): the whitelist and blacklist files, the config test.
+sbox f2b --help | grep -q 'sbox f2b blacklist' || fail "sbox f2b --help"
+sbox fail2ban whitelist list | grep -q '^always: 127.0.0.1/8 ::1 10.100.0.0/24' || fail "sbox fail2ban whitelist list"
+sbox f2b whitelist list | grep -q '^192.0.2.10 ' || fail "sbox f2b whitelist list lacks the install-time entry"
+/usr/local/sbin/sbox-f2b-ignore list | grep -q '^198.51.100.0/28 ' || fail "sbox-f2b-ignore (compatibility wrapper) list"
+sbox f2b blacklist add 198.51.100.77 "container test" >/dev/null || fail "sbox f2b blacklist add"
+grep -qx '# entry: 198.51.100.77 container test' /etc/fail2ban/sbox-blacklist.list || fail "blacklist file: $(cat /etc/fail2ban/sbox-blacklist.list)"
+[ "$(stat -c %a /etc/fail2ban/sbox-blacklist.list)" = 644 ] || fail "blacklist file mode"
+sbox f2b blacklist list | grep -q '^198.51.100.77 ' || fail "sbox f2b blacklist list"
+if sbox f2b blacklist add 198.51.100.0/28 >/dev/null 2>&1; then fail "blacklist accepted a network that is on the whitelist"; fi
+if sbox f2b whitelist add 198.51.100.77 >/dev/null 2>&1; then fail "whitelist accepted an address that is on the blacklist"; fi
+sbox f2b blacklist remove 198.51.100.77 >/dev/null || fail "sbox f2b blacklist remove"
+sbox f2b blacklist list | grep -q 'No addresses are permanently blacklisted' || fail "blacklist not empty after remove"
+sbox f2b test >/dev/null || fail "sbox f2b test (fail2ban-client -t)"
+ok "fail2ban: config test, 11 jails on (authelia + nginx-http-auth + vsftpd + sbox-blacklist too), ignore list, all custom filters exact on their sample logs, sbox f2b whitelist/blacklist/test"
 
 # docker app: docker-ce from Docker's repository (no daemon without systemd,
 # but the compose CLI checks files on its own), the master in group docker.

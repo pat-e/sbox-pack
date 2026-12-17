@@ -10,8 +10,12 @@
 #     vsftpd, recidive. Re-rendered at the end of every install run, so a
 #     jail is on only for an installed app.
 #   - filter.d/nginx-sbox-{probe,applogin}.conf (sample logs in fail2ban/tests/)
-#   - /usr/local/sbin/sbox-f2b-ignore and jail.d/00-ignoreip.local: addresses
-#     never banned. Asked for here (unattended: SBOX_F2B_IGNORE, a space- or
+#   - filter.d + action.d/sbox-blacklist.conf: the [sbox-blacklist] jail, a
+#     permanent ban (bantime = -1, nftables drop) for addresses and networks
+#     added with `sudo sbox f2b blacklist add`
+#   - jail.d/00-ignoreip.local (managed by `sbox f2b whitelist`; the old
+#     /usr/local/sbin/sbox-f2b-ignore still works): addresses never banned.
+#     Asked for here (unattended: SBOX_F2B_IGNORE, a space- or
 #     comma-separated list; empty for none).
 #
 # Usage: fail2ban.sh [--dry-run]
@@ -28,7 +32,7 @@ case "${1:-}" in
   "") ;;
   --dry-run) export SBOX_DRY_RUN=1 ;;
   -h | --help)
-    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *) usage_error "unknown argument: $1" ;;
@@ -39,9 +43,10 @@ log "fail2ban app: SSH, nginx and FTP jails with nftables bans."
 pkg_install fail2ban python3-systemd
 
 sbox_install_file "${SBOX_ROOT}/fail2ban/jail.d/00-sbox-defaults.local" /etc/fail2ban/jail.d/00-sbox-defaults.local 0644
-for filter in authelia nginx-sbox-probe nginx-sbox-applogin; do
+for filter in authelia nginx-sbox-probe nginx-sbox-applogin sbox-blacklist; do
   sbox_install_file "${SBOX_ROOT}/fail2ban/filter.d/${filter}.conf" "/etc/fail2ban/filter.d/${filter}.conf" 0644
 done
+sbox_install_file "${SBOX_ROOT}/fail2ban/action.d/sbox-blacklist.conf" /etc/fail2ban/action.d/sbox-blacklist.conf 0644
 sbox_link_tool sbox-f2b-ignore
 
 # Addresses never banned: your home, a second server, ...
@@ -50,21 +55,21 @@ if sbox_noninteractive; then
   ignore=${SBOX_F2B_IGNORE}
 else
   ignore=${SBOX_F2B_IGNORE:-}
-  ask ignore "Addresses fail2ban must never ban (your home IP, another server). Space-separated IPs or networks; empty for none. More later with sbox-f2b-ignore add." "${ignore}"
+  ask ignore "Addresses fail2ban must never ban (your home IP, another server). Space-separated IPs or networks; empty for none. More later with: sudo sbox f2b whitelist add." "${ignore}"
 fi
 SBOX_F2B_INSTALLING=1
 export SBOX_F2B_INSTALLING
 if ! sbox_dry_run; then
-  /usr/local/sbin/sbox-f2b-ignore init
+  python3 "${SBOX_ROOT}/scripts/sbox-f2b" whitelist init
 fi
 for addr in ${ignore//,/ }; do
   if sbox_dry_run; then
     log "Would add ${addr} to the fail2ban ignore list."
   else
-    /usr/local/sbin/sbox-f2b-ignore add "${addr}" "added at install"
+    python3 "${SBOX_ROOT}/scripts/sbox-f2b" whitelist add "${addr}" "added at install"
   fi
 done
 
 sbox_fail2ban_refresh
 sbox_systemctl enable --now fail2ban.service
-sbox_note "fail2ban app done. Bans: sudo fail2ban-client banned; ignore list: sudo sbox-f2b-ignore list"
+sbox_note "fail2ban app done. Status: sudo sbox f2b status; banned: sudo sbox f2b banned; never banned: sudo sbox f2b whitelist list; banned for good: sudo sbox f2b blacklist list"
