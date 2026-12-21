@@ -25,7 +25,7 @@ sudo bash install.sh
 ## Stack
 
 - **Host services:** nginx + bare-metal Authelia (optional TOTP 2FA) + certbot, nftables, fail2ban, vsftpd (FTP over TLS, chrooted FTP-only users), WireGuard exit node, dashboard (`/panel/`), OpenSpeedTest (`/speedtest/`), rclone, CLI tools (`glances`, `btop`, `htop`, `fastfetch`, `tmux`, `eza`, `pwsh`).
-- **Docker apps** *(single `~/docker/docker-compose.yml` with profiles)*: Sonarr, Prowlarr, SABnzbd, qBittorrent, qui, rTorrent / ruTorrent, Syncthing, FlareSolverr, SFTPGo, FileZilla, JDownloader, Jellyfin *(optional)*, Website *(nginx + PHP in Docker, optional)*.
+- **Docker apps** *(single `~/docker/docker-compose.yml` with profiles)*: Sonarr, Prowlarr, SABnzbd, qBittorrent, qui, rTorrent / ruTorrent, Syncthing, FlareSolverr, SFTPGo, FileZilla, JDownloader, Jellyfin *(optional)*, Website *(nginx + PHP in Docker, optional)*, webircchat *(Web IRC & XDCC, beta, optional)*.
 
 All web apps share one hostname (`https://<host>/<app>/`) behind a unified login, with container web UIs bound to `127.0.0.1` only.
 
