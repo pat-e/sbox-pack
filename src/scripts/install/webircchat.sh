@@ -8,6 +8,7 @@
 #   - ~/docker/webircchat (config) and ~/irc (downloads and incomplete, /irc in
 #     the container, on one mount so finished downloads move atomically)
 #   - the container, on 127.0.0.1:9000, alone on its own Docker network
+#   - Passive DCC: 50000-50020/tcp (public)
 #   - nginx: /irc/ (Authelia; the app has no login of its own)
 #
 # Usage: webircchat.sh [--dry-run]
@@ -35,5 +36,5 @@ home=$(sbox_master_home)
 log "webircchat app: webircchat (beta) in ~/docker."
 sbox_docker_app_install webircchat \
   "${home}/irc" "${home}/irc/downloads" "${home}/irc/incomplete"
-sbox_note "webircchat app done: https://$(sbox_web_host)/irc/"
+sbox_note "webircchat app done: https://$(sbox_web_host)/irc/ Passive DCC: 50000-50020/tcp (public)."
 sbox_note "Finished downloads: ~/irc/downloads (in progress: ~/irc/incomplete); config: ~/docker/webircchat."

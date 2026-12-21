@@ -19,10 +19,9 @@
 #     untrusted IRC servers and XDCC bots, has no login inside, and needs no
 #     access to any other container, so it sits alone on its own network.
 #
-# Passive/reverse DCC (for bots that cannot connect back to you) needs
-# TCP 50000-50020 to reach the container: publish that range in
-# docker-compose.override.yml and open it in nftables, then uncomment the
-# two variables below.
+# Docker publishes TCP 50000-50020 for Passive (Reverse) DCC only while
+# webircchat runs. As with rTorrent, qBittorrent and Syncthing, Docker DNAT
+# bypasses nftables input. The web UI stays on 127.0.0.1:9000 for nginx.
 services:
   webircchat:
     image: ghcr.io/pat-e/webircchat:latest
@@ -37,14 +36,15 @@ services:
       - TZ=${TZ}
       - BASE_PATH=/irc
       - EXTERNAL_AUTH=Authelia
-      # Passive DCC: needs TCP 50000-50020 opened in docker-compose.override.yml
-      # and in nftables.
-      # - DCC_PASSIVE_ENABLED=true
+      # Saved UI settings override these defaults. The image defaults to
+      # ports 50000-50020 and detects public IPv4 via api.ipify.org.
+      - DCC_PASSIVE_ENABLED=true
       # - DCC_PUBLIC_IP=${DCC_PUBLIC_IP}
     volumes:
       - ./webircchat:/config
       - ${SBOX_HOME}/irc:/irc
     ports:
       - "127.0.0.1:9000:9000"
+      - "50000-50020:50000-50020" # public: webircchat Passive DCC (docs/apps/ports.md)
     networks:
       - webircchat

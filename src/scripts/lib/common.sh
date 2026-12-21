@@ -3954,7 +3954,7 @@ SBOX_SSH_RESULT=none
 
 # Ports other sbox-pack apps use by default (docs/apps/ports.md and local
 # 127.0.0.1 app ports); sshd must not take one of them.
-SBOX_RESERVED_PORTS="21 80 443 5800 5801 8080 8088 8096 8191 8333 8384 8989 9696 10334 10767 19754 22000 42181 51000 61963 65080"
+SBOX_RESERVED_PORTS="21 80 443 5800 5801 8080 8088 8089 8096 8191 8333 8384 8989 9000 9091 9696 10334 10767 19754 22000 42181 51000 61963 65080"
 
 sbox_ssh_current_port() {
   local port
@@ -3971,6 +3971,8 @@ sbox_ssh_port_valid() {
   done
   # vsftpd's passive range.
   ((port < 40000 || port > 40100)) || return 1
+  # webircchat's Passive DCC range.
+  ((port < 50000 || port > 50020)) || return 1
   return 0
 }
 

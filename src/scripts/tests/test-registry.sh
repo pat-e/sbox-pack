@@ -35,6 +35,12 @@ ok() {
   printf 'ok: %s\n' "$*"
 }
 
+for port in 8089 9000 9091 50000 50010 50020; do
+  if sbox_ssh_port_valid "${port}"; then fail "SSH accepted reserved port ${port}"; fi
+done
+sbox_ssh_port_valid 2022 || fail "SSH rejected port 2022"
+ok "SSH port reservations"
+
 expect_ref() {
   local ref=$1
   if ! sbox_ref_valid "${ref}"; then
