@@ -12,7 +12,7 @@ All Docker apps run in one Compose project (`~/docker`), segmented across seven 
 | `website` (`sbox_website`) | Website | Isolated alone because it serves public PHP/HTML pages and must not reach internal services |
 | `webircchat` (`sbox_webircchat`) | webircchat | Isolated alone because it connects to external IRC servers and XDCC bots, has no internal login, and does not talk to other apps |
 
-Every network has outbound internet access. Host nginx still reaches each container via its `127.0.0.1` published port ([nginx.md](nginx.md)), and public P2P ports (`61963`, `42181`, `22000`) are unaffected ([ports.md](ports.md)).
+Every network has outbound internet access. Host nginx still reaches each container via its `127.0.0.1` published port ([nginx.md](nginx.md)), and public P2P/DCC ports (`61963`, `42181`, `22000`, `50000–50020`) are unaffected ([ports.md](ports.md)).
 
 ## Why segment networks
 
