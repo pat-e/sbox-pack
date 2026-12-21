@@ -109,6 +109,12 @@ grep -q 'Would create master user seed' /tmp/err || fail "non-interactive dry ru
 [ "$(order)" = "base nginx docker sonarr" ] || fail "non-interactive install order: $(order)"
 ok "non-interactive dry run with quoted answers"
 
+printf '%s\n' 'SBOX_MASTER="seed"' 'SBOX_APPS="nginx webircchat"' >/tmp/answers
+run bash /src/install.sh --local --dry-run --answers /tmp/answers </dev/null
+[ "$st" -eq 0 ] || { cat /tmp/err; fail "webircchat dry run: status $st"; }
+[ "$(order)" = "base nginx docker webircchat" ] || fail "webircchat install order: $(order)"
+ok "webircchat opt-in pulls in Docker"
+
 # An existing login user (the Debian installer always creates one) can be
 # taken over; a system or nologin account cannot.
 useradd --create-home --shell /bin/bash firstuser

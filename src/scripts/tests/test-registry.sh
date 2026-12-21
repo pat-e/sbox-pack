@@ -108,17 +108,19 @@ fi
 ok "reserved names"
 
 sbox_apps_load
-[[ "${#SBOX_APP_ORDER[@]}" -eq 24 ]] || fail "expected 24 apps, got ${#SBOX_APP_ORDER[@]}"
+[[ "${#SBOX_APP_ORDER[@]}" -eq 25 ]] || fail "expected 25 apps, got ${#SBOX_APP_ORDER[@]}"
 expected_ids=(
   base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard
   openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing
-  flaresolverr sftpgo filezilla jdownloader jellyfin website
+  flaresolverr sftpgo filezilla jdownloader jellyfin website webircchat
 )
 [[ "${SBOX_APP_ORDER[*]}" == "${expected_ids[*]}" ]] || fail "app order: ${SBOX_APP_ORDER[*]}"
 [[ "$(sbox_app_field jellyfin default)" == off ]] || fail "jellyfin should default off"
 [[ "$(sbox_app_field jellyfin tui)" == yes ]] || fail "jellyfin should be in the checklist"
 [[ "$(sbox_app_field website default)" == off ]] || fail "website should default off"
 [[ "$(sbox_app_field website tui)" == yes ]] || fail "website should be in the checklist"
+[[ "$(sbox_app_field webircchat default)" == off ]] || fail "webircchat should default off"
+[[ "$(sbox_app_field webircchat tui)" == yes ]] || fail "webircchat should be in the checklist"
 [[ "$(sbox_app_field base tui)" == no ]] || fail "base should be hidden"
 [[ "$(sbox_app_field docker tui)" == no ]] || fail "docker should be hidden"
 ok "registry"
@@ -490,6 +492,7 @@ ok "install.sh refusals"
 rm -f "${SBOX_CONF}"
 list_out=$(bash "${ROOT}/scripts/sbox" list)
 [[ "${list_out}" == *jellyfin* ]] || fail "sbox list should mention jellyfin"
+[[ "${list_out}" == *webircchat* ]] || fail "sbox list should mention webircchat"
 [[ "${list_out}" == *"(not configured)"* ]] || fail "sbox list should run without a master user"
 set +e
 bash "${ROOT}/scripts/sbox" install nginx >"${work}/install.out" 2>"${work}/install.err"

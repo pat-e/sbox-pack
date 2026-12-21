@@ -111,6 +111,7 @@ Pass `--answers <file>` (or environment variables) for non-interactive runs. The
 | `rtorrent` | rTorrent + ruTorrent (`crazymax/rtorrent-rutorrent`, peers on `61963/tcp`) | Docker |
 | `jellyfin` | Media server *(optional, off by default)* | Docker |
 | `website` | Isolated web server (nginx + PHP-FPM + SQLite) serving `~/website` at `/` *(optional, off by default)* | Docker |
+| `webircchat` | Web IRC client & XDCC download manager at `/irc/` *(beta, optional, off by default)* | Docker |
 
 ### Connecting apps together
 

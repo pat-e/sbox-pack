@@ -1,0 +1,50 @@
+# webircchat (ghcr.io/pat-e/webircchat), a web IRC client with XDCC downloads.
+# Beta, optional and off by default.
+#
+# How it fits in:
+#   - BASE_PATH=/irc: the app answers under /irc/ itself, so nginx passes
+#     the path on unchanged (nginx/apps/webircchat.conf).
+#   - AUTH_PASSWORD stays unset: the app has no login of its own. Authelia
+#     guards /irc/ (chat, API, downloads, WebSocket) and nginx's auth.conf
+#     strips the Authorization header. EXTERNAL_AUTH=Authelia tells Settings
+#     which login protects the app so it doesn't warn about an unset password.
+#   - ~/docker/webircchat (/config) stores the SQLite database, YAML files
+#     (presets.yml, session.yml, downloads-queue.yml, ui.yml) and
+#     extract-passwords.txt.
+#   - One mount for ~/irc (/irc in the container): XDCC downloads land in
+#     ~/irc/incomplete and are renamed into ~/irc/downloads when done. Both
+#     must be on the same mount, or the rename would be a copy and stop
+#     being atomic.
+#   - Network "webircchat" (docs/apps/network.md): the app connects to
+#     untrusted IRC servers and XDCC bots, has no login inside, and needs no
+#     access to any other container, so it sits alone on its own network.
+#
+# Passive/reverse DCC (for bots that cannot connect back to you) needs
+# TCP 50000-50020 to reach the container: publish that range in
+# docker-compose.override.yml and open it in nftables, then uncomment the
+# two variables below.
+services:
+  webircchat:
+    image: ghcr.io/pat-e/webircchat:latest
+    container_name: webircchat
+    hostname: ${SBOX_HOSTNAME}
+    profiles: ["webircchat"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+      - BASE_PATH=/irc
+      - EXTERNAL_AUTH=Authelia
+      # Passive DCC: needs TCP 50000-50020 opened in docker-compose.override.yml
+      # and in nftables.
+      # - DCC_PASSIVE_ENABLED=true
+      # - DCC_PUBLIC_IP=${DCC_PUBLIC_IP}
+    volumes:
+      - ./webircchat:/config
+      - ${SBOX_HOME}/irc:/irc
+    ports:
+      - "127.0.0.1:9000:9000"
+    networks:
+      - webircchat

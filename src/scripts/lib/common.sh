@@ -4803,6 +4803,7 @@ rtorrent|/rutorrent/|ruTorrent|rtorrent
 sabnzbd|/sabnzbd/|SABnzbd|sabnzbd
 sonarr|/sonarr/|Sonarr|sonarr
 syncthing|/syncthing/|Syncthing|syncthing
+webircchat|/irc/|webircchat|webircchat
 website|/|Website|website
 EOF
 }
