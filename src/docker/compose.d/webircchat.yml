@@ -6,7 +6,11 @@
 #     the path on unchanged (nginx/apps/webircchat.conf).
 #   - AUTH_PASSWORD stays unset: the app has no login of its own. Authelia
 #     guards /irc/ (chat, API, downloads, WebSocket) and nginx's auth.conf
-#     strips the Authorization header.
+#     strips the Authorization header. EXTERNAL_AUTH=Authelia tells Settings
+#     which login protects the app so it doesn't warn about an unset password.
+#   - ~/docker/webircchat (/config) stores the SQLite database, YAML files
+#     (presets.yml, session.yml, downloads-queue.yml, ui.yml) and
+#     extract-passwords.txt.
 #   - One mount for ~/irc (/irc in the container): XDCC downloads land in
 #     ~/irc/incomplete and are renamed into ~/irc/downloads when done. Both
 #     must be on the same mount, or the rename would be a copy and stop
@@ -32,6 +36,7 @@ services:
       - UMASK=${UMASK}
       - TZ=${TZ}
       - BASE_PATH=/irc
+      - EXTERNAL_AUTH=Authelia
       # Passive DCC: needs TCP 50000-50020 opened in docker-compose.override.yml
       # and in nftables.
       # - DCC_PASSIVE_ENABLED=true
