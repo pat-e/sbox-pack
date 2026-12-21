@@ -194,6 +194,20 @@ for f in "${PUBLIC[@]}"; do
   if grep -q 'snippets/auth.conf' "${f}" && grep -E '^[[:space:]]*return[[:space:]]' "${f}" | grep -Evq '^[[:space:]]*return[[:space:]]+403;[[:space:]]*$'; then
     die "${f}: 'return' in a location behind auth.conf bypasses the login. Proxy or serve files instead."
   fi
+  # snippets/proxy.conf already sets proxy_read_timeout 300s and
+  # proxy_http_version 1.1; nginx rejects a second copy in the same block.
+  if awk '
+    /^[[:space:]]*(#|$)/ { next }
+    /\{/ { depth++; has_inc[depth] = 0; has_dup[depth] = 0 }
+    /include[[:space:]]+snippets\/proxy\.conf;/ { has_inc[depth] = 1 }
+    /^[[:space:]]*(proxy_read_timeout|proxy_http_version)[[:space:]]/ { has_dup[depth] = 1 }
+    /\}/ {
+      if (has_inc[depth] && has_dup[depth]) exit 1
+      depth--
+    }
+  ' "${f}"; then :; else
+    die "${f}: duplicates proxy_read_timeout or proxy_http_version already set in snippets/proxy.conf (write the proxy headers directly instead of including proxy.conf)."
+  fi
 done
 
 # Compose fragments: 127.0.0.1-only ports, no host network, no privileged
