@@ -35,7 +35,7 @@ The master user is added to group `docker` so `docker` and `docker compose` work
 Checked by `sbox-compose` and `scripts/tests/lint-compose.sh` (via `check.sh`):
 
 - Single `services:` top-level key, one service matching the filename, with `profiles: ["<app>"]` and `restart: unless-stopped`.
-- All published ports bind to `127.0.0.1` (because Docker DNAT bypasses host nftables input rules). Only explicit P2P/sync exceptions (`rtorrent` 61963, `qbittorrent` 42181, `syncthing` 22000) may omit `127.0.0.1`, marked with `# public:` and listed in [docs/apps/ports.md](../../docs/apps/ports.md).
+- All published ports bind to `127.0.0.1` (because Docker DNAT bypasses host nftables input rules). Only explicit P2P/sync/DCC exceptions (`rtorrent` 61963, `qbittorrent` 42181, `syncthing` 22000, `webircchat` 50000–50020) may omit `127.0.0.1`, marked with `# public:` and listed in [docs/apps/ports.md](../../docs/apps/ports.md).
 - No `network_mode: host`, no `privileged: true`, no Docker socket mount, no systemd wrapper units.
 - Uses `PUID`/`PGID`/`TZ`/`UMASK` from `.env` (`USER_ID`/`GROUP_ID` on `jlesage` images).
 - Tracks rolling image tags (`:latest`, plus `:libtorrentv1` for qBittorrent).
@@ -71,7 +71,7 @@ Image preference: **linuxserver.io** where available, otherwise the Saltbox or o
 | `jdownloader` | `jlesage/jdownloader-2` | `127.0.0.1:5801` → `/jdown/` |
 | `jellyfin` *(optional)* | `lscr.io/linuxserver/jellyfin` | `127.0.0.1:8096` → `/jellyfin/` |
 | `website` *(optional)* | `lscr.io/linuxserver/nginx` | `127.0.0.1:8088` → `/` ([docs/website.md](../../docs/website.md)) |
-| `webircchat` *(beta, optional)* | `ghcr.io/pat-e/webircchat` | `127.0.0.1:9000` → `/irc/` |
+| `webircchat` *(beta, optional)* | `ghcr.io/pat-e/webircchat` | `127.0.0.1:9000` → `/irc/` · `50000–50020/tcp` public (Passive DCC) |
 
 ### Per-app first-run defaults
 

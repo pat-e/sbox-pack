@@ -63,7 +63,7 @@ ask_ssh_port() {
     while true; do
       ask port "SSH port. sshd listens on ${current} now. Another port keeps most scanners away; the firewall app opens whatever you choose." "${port}"
       if ! sbox_ssh_port_valid "${port}"; then
-        sbox_msgbox "Port ${port} is not usable: use 1-65535, and not a port another sbox-pack app uses (21, 80, 443, 40000-40100, 22000, 42181, 51000, 61963 and the local app ports)."
+        sbox_msgbox "Port ${port} is not usable: use 1-65535, and not a port another sbox-pack app uses (21, 80, 443, 22000, 40000-40100, 42181, 50000-50020, 51000, 61963 and the local app ports)."
         continue
       fi
       break

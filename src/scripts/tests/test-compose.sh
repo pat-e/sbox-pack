@@ -136,6 +136,10 @@ lint "${bad}" >/dev/null || fail "lint: volumes after ports were read as ports"
 # A P2P port with its comment passes.
 printf '%s\n' 'services:' '  x:' '    restart: unless-stopped' '    ports:' '      - "42181:42181/udp" # public: peers (docs/apps/ports.md)' >"${bad}"
 lint "${bad}" >/dev/null || fail "lint: a commented public port was refused"
+printf '%s\n' 'services:' '  x:' '    restart: unless-stopped' '    ports:' '      - "50000-50020:50000-50020"' >"${bad}"
+lint_refuses "a public port range" 'not on 127.0.0.1'
+printf '%s\n' 'services:' '  x:' '    restart: unless-stopped' '    ports:' '      - "50000-50020:50000-50020" # public: Passive DCC' >"${bad}"
+lint "${bad}" >/dev/null || fail "lint: a commented public port range was refused"
 shopt -s nullglob
 real=("${ROOT}"/docker/compose.d/*.yml)
 if ((${#real[@]})); then
