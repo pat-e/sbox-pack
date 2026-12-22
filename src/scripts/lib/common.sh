@@ -3716,6 +3716,10 @@ sbox_docker_app_backup() {
   command -v 7z >/dev/null 2>&1 || pkg_install 7zip >&2 || return 1
   # Run 7z as the master user so symlinks inside ~/docker or ~/backup cannot
   # make root read or overwrite files outside the master user's privileges.
+  # -snl stores symbolic links as links instead of dereferencing them:
+  # containers like crazymax/rtorrent-rutorrent create symlinks pointing to
+  # in-container paths (e.g. /data/...) that are dangling on the host, which
+  # would otherwise make 7z exit 1 with errno=2 and block the update.
   # Jellyfin's cache and transcodes are rebuilt by Jellyfin; logs are not needed.
   # shellcheck disable=SC2016 # $1..$4 are expanded by the inner sh as the master user
   if ! runuser -u "${user}" -- sh -c '
@@ -3726,7 +3730,7 @@ sbox_docker_app_backup() {
     chmod 0700 -- "$home/backup" "$home/backup/docker"
     rm -f -- "$tmp"
     cd "$home"
-    if ! 7z a -t7z -mx=5 -bd -bso0 -bsp0 \
+    if ! 7z a -t7z -snl -mx=5 -bd -bso0 -bsp0 \
       -x"!docker/jellyfin/cache" -x"!docker/jellyfin/transcodes" -xr"!logs" -xr"!*.log" \
       "$tmp" "docker/$app"; then
       rm -f -- "$tmp"
