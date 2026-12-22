@@ -231,4 +231,18 @@ if helper 'sbox_docker_app_remove alpha 1'; then fail "purge followed a symlinke
 rm -f "${dk}/alpha"
 ok "symlinked ~/docker/<app> refused"
 
+# sbox_docker_app_backup must pass -snl to 7z so in-container symlinks (dangling
+# on the host, e.g. crazymax/rtorrent-rutorrent's /data/...) are stored as links
+# instead of failing the backup with errno=2.
+mkdir -p "${dk}/alpha"
+ln -s /data/nonexistent "${dk}/alpha/in-container-link"
+# shellcheck disable=SC2016 # the stub body runs later, in the stub
+stub 7z 'printf "7z %s\n" "$*" >>"${STUB_LOG}"; prev=""; for a in "$@"; do [[ "$prev" == *".7z.new" ]] && break; prev=$a; done; : >"$prev"'
+: >"${work}/log"
+helper 'sbox_master_home() { printf "%s\n" "'"${work}/home"'"; }; sbox_docker_app_backup alpha' || fail "backup: $(cat "${work}/out")"
+grep -q '^7z a -t7z -snl ' "${work}/log" || fail "backup did not pass -snl to 7z: $(cat "${work}/log")"
+[[ -f "${work}/home/backup/docker/alpha-before-update.7z" ]] || fail "backup archive was not moved into place"
+[[ "$(stat -c %a "${work}/home/backup/docker/alpha-before-update.7z")" == 600 ]] || fail "backup archive is not 0600"
+ok "docker app backup passes -snl (preserves symlinks, ignores dangling targets)"
+
 printf 'compose tests passed\n'
