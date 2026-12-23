@@ -1,5 +1,4 @@
 # webircchat (ghcr.io/pat-e/webircchat), a web IRC client with XDCC downloads.
-# Beta, optional and off by default.
 #
 # How it fits in:
 #   - BASE_PATH=/irc: the app answers under /irc/ itself, so nginx passes
@@ -11,10 +10,9 @@
 #   - ~/docker/webircchat (/config) stores the SQLite database, YAML files
 #     (presets.yml, session.yml, downloads-queue.yml, ui.yml) and
 #     extract-passwords.txt.
-#   - One mount for ~/irc (/irc in the container): XDCC downloads land in
-#     ~/irc/incomplete and are renamed into ~/irc/downloads when done. Both
-#     must be on the same mount, or the rename would be a copy and stop
-#     being atomic.
+#   - One mount for ~/irc (/irc in the container) holds incomplete, downloads
+#     and chatlogs. Finished XDCC downloads move atomically from incomplete
+#     to downloads because both directories share that mount.
 #   - Network "webircchat" (docs/apps/network.md): the app connects to
 #     untrusted IRC servers and XDCC bots, has no login inside, and needs no
 #     access to any other container, so it sits alone on its own network.

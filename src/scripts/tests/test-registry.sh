@@ -118,14 +118,14 @@ sbox_apps_load
 expected_ids=(
   base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard
   openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing
-  flaresolverr sftpgo filezilla jdownloader jellyfin website webircchat
+  flaresolverr sftpgo filezilla jdownloader webircchat jellyfin website
 )
 [[ "${SBOX_APP_ORDER[*]}" == "${expected_ids[*]}" ]] || fail "app order: ${SBOX_APP_ORDER[*]}"
 [[ "$(sbox_app_field jellyfin default)" == off ]] || fail "jellyfin should default off"
 [[ "$(sbox_app_field jellyfin tui)" == yes ]] || fail "jellyfin should be in the checklist"
 [[ "$(sbox_app_field website default)" == off ]] || fail "website should default off"
 [[ "$(sbox_app_field website tui)" == yes ]] || fail "website should be in the checklist"
-[[ "$(sbox_app_field webircchat default)" == off ]] || fail "webircchat should default off"
+[[ "$(sbox_app_field webircchat default)" == on ]] || fail "webircchat should default on"
 [[ "$(sbox_app_field webircchat tui)" == yes ]] || fail "webircchat should be in the checklist"
 [[ "$(sbox_app_field base tui)" == no ]] || fail "base should be hidden"
 [[ "$(sbox_app_field docker tui)" == no ]] || fail "docker should be hidden"

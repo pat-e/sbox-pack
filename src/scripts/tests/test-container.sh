@@ -97,10 +97,10 @@ order() { awk '/^Install order:$/ { f = 1; next } f && /^  / { print $1; next } 
 run bash /src/install.sh --local --dry-run </dev/null
 [ "$st" -eq 0 ] || { cat /tmp/err; fail "interactive dry run: status $st"; }
 grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry run did not plan the master prompt"
-[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr sftpgo filezilla jdownloader" ] || fail "default install order: $(order)"
+[ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr sftpgo filezilla jdownloader webircchat" ] || fail "default install order: $(order)"
 grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
 grep -q 'Would ask: Reboot now' /tmp/err || fail "the dry run does not plan the reboot question"
-ok "interactive dry run (jellyfin off by default)"
+ok "interactive dry run (webircchat on, jellyfin and website off by default)"
 
 printf '%s\n' 'SBOX_MASTER="seed"' 'SBOX_APPS="nginx sonarr"' >/tmp/answers
 run bash /src/install.sh --local --dry-run --answers /tmp/answers </dev/null
@@ -113,7 +113,7 @@ printf '%s\n' 'SBOX_MASTER="seed"' 'SBOX_APPS="nginx webircchat"' >/tmp/answers
 run bash /src/install.sh --local --dry-run --answers /tmp/answers </dev/null
 [ "$st" -eq 0 ] || { cat /tmp/err; fail "webircchat dry run: status $st"; }
 [ "$(order)" = "base nginx docker webircchat" ] || fail "webircchat install order: $(order)"
-ok "webircchat opt-in pulls in Docker"
+ok "selecting webircchat pulls in Docker"
 
 # An existing login user (the Debian installer always creates one) can be
 # taken over; a system or nologin account cannot.
