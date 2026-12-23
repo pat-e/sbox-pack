@@ -31,7 +31,7 @@ ok() {
 # A scratch sbox-pack tree with the library, sbox-compose and our fragments.
 tree="${work}/tree"
 mkdir -p "${tree}/scripts/lib" "${tree}/docker/compose.d"
-cp "${ROOT}/scripts/lib/common.sh" "${tree}/scripts/lib/"
+cp "${ROOT}"/scripts/lib/{common,docker,web,security,dashboard,hostname}.sh "${tree}/scripts/lib/"
 cp "${ROOT}/scripts/sbox-compose" "${tree}/scripts/"
 frag() { cat >"${tree}/docker/compose.d/$1.yml"; }
 
@@ -80,7 +80,7 @@ fi
 
 empty="${work}/empty"
 mkdir -p "${empty}/scripts/lib"
-cp "${ROOT}/scripts/lib/common.sh" "${empty}/scripts/lib/"
+cp "${ROOT}"/scripts/lib/{common,docker,web,security,dashboard,hostname}.sh "${empty}/scripts/lib/"
 grep -qx 'services: {}' <(SBOX_ROOT="${empty}" bash "${tree}/scripts/sbox-compose" render) || fail "render: no fragments should give services: {}"
 ok "render without fragments"
 
