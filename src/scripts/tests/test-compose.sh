@@ -245,6 +245,83 @@ grep -q '^7z a -t7z -snl -mx=1 ' "${work}/log" || fail "backup did not pass -snl
 [[ "$(stat -c %a "${work}/home/backup/docker/alpha-before-update.7z")" == 600 ]] || fail "backup archive is not 0600"
 ok "docker app backup passes -snl (preserves symlinks, ignores dangling targets)"
 
+# The log survives process substitution, just like a real CLI invocation.
+: >"${work}/log"
+helper "$(cat <<'TEST'
+  sbox_compose_query() {
+    echo "$*" >>"$STUB_LOG"
+    echo '{"services":{"alpha":{"image":"busybox:1.37"}}}'
+  }
+  _sbox_compose_config_prime
+  [[ "$(_sbox_compose_service_networks)" == "alpha sbox_default" ]]
+  [[ "$(_sbox_compose_images)" == "alpha busybox:1.37" ]]
+  [[ $(wc -l <"$STUB_LOG") == 1 ]]
+  _sbox_compose_config_cache_clear
+  [[ "$(_sbox_compose_images)" == "alpha busybox:1.37" ]]
+TEST
+)" || fail "compose snapshot: $(cat "${work}/out")"
+[[ $(grep -cx 'config --format json' "${work}/log") == 2 ]] || fail "compose cache did not invalidate"
+ok "one Compose render shared by network and image readers until cleared"
+
+# gamma is missing. Docker emits the other rows and returns failure.
+: >"${work}/log"
+helper "$(cat <<'TEST'
+  _sbox_compose_service_networks() { printf '%s\n' 'alpha a b' 'beta b' 'gamma c' 'delta d'; }
+  sbox_docker_networks_prune() { :; }
+  sbox_compose() { echo "$*" >>"$STUB_LOG"; }
+  docker() {
+    echo "${1} ${2} ${3} ${*:6}" >>"$STUB_LOG"
+    printf '%s\n' '/beta|false|a ' '/alpha|true|b a ' '/delta|true|a '
+    return 1
+  }
+  sbox_docker_networks_apply
+TEST
+)" || fail "network batch: $(cat "${work}/out")"
+[[ $(<"${work}/log") == 'inspect --type container alpha beta gamma delta
+up --no-start --no-deps --force-recreate beta
+up -d --no-deps --force-recreate delta' ]] || fail "network calls: $(cat "${work}/log")"
+ok "one network inspect skips missing and unchanged apps and preserves stopped state"
+
+batch_stubs=$(cat <<'TEST'
+  _sbox_compose_images() {
+    printf '%s\n' 'alpha busybox:1.37' 'beta jlesage/jdownloader-2:latest' 'gamma busybox:1.37' 'other excluded'
+  }
+  sbox_compose() { echo "$*" >>"$STUB_LOG"; }
+  docker() {
+    if [[ $1 == inspect ]]; then
+      echo "${1} ${2} ${3} ${*:6}" >>"$STUB_LOG"
+      printf '%s\n' '/beta|old|false' '/alpha|current|true'
+      return 1
+    fi
+    echo "images ${*:5}" >>"$STUB_LOG"
+    if [[ $4 == '{{.Id}}' ]]; then
+      echo current
+    else
+      printf '%s\n' 'new|alias:latest jlesage/jdownloader-2:latest|' 'current|busybox:1.37|busybox@sha256:example'
+    fi
+  }
+TEST
+)
+: >"${work}/log"
+helper "${batch_stubs}
+  SBOX_UPDATE_NO_BACKUP=1 sbox_docker_update_apps alpha beta gamma" || fail "update batch: $(cat "${work}/out")"
+[[ $(<"${work}/log") == 'inspect --type container alpha beta gamma
+images busybox:1.37 jlesage/jdownloader-2:latest
+stop beta
+up --no-start --no-deps beta
+up -d alpha gamma' ]] || fail "update calls: $(cat "${work}/log")"
+ok "targeted updates batch selected containers and unique images, including missing containers"
+
+: >"${work}/log"
+helper "${batch_stubs}
+  sbox_docker_image_states() { printf '%s\n' 'alpha busybox@sha256:example same' 'beta custom same' 'gamma missing missing'; }
+  sbox_docker_check_report" || fail "check batch: $(cat "${work}/out")"
+[[ $(<"${work}/log") == 'inspect --type container alpha beta
+images busybox@sha256:example custom
+images custom' ]] || fail "check calls: $(cat "${work}/log")"
+grep -q 'beta .*new image downloaded, not running yet' "${work}/out" || fail "check missed downloaded image"
+ok "check matches digests and retries only unmatched image names"
+
 # Record only Compose calls. A changed image exercises the per-app pass,
 # while the project-wide pass must collect orphans exactly once.
 update_calls() {
@@ -253,9 +330,8 @@ update_calls() {
     _sbox_compose_images() { echo 'alpha image'; }
     docker() {
       case \"\$*\" in
-        'image inspect '*) echo '$1' ;;
-        *State.Running*) echo '$2' ;;
-        *) echo current ;;
+        'image inspect '*) echo '$1|image|' ;;
+        *) echo '/alpha|current|$2' ;;
       esac
     }
     sbox_compose() { echo \"\$*\" >>\"\$STUB_LOG\"; }

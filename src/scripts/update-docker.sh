@@ -47,6 +47,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 sbox_require_root "update-docker.sh"
+if ((check || ${#apps[@]})); then
+  _sbox_compose_config_prime
+fi
 if ((${#apps[@]})); then
   enabled=" $(_sbox_compose_images | cut -d' ' -f1 | tr '\n' ' ') "
   for app in "${apps[@]}"; do
@@ -60,9 +63,11 @@ if ((check)); then
 fi
 sbox_ipv6_keep_ra
 bash "${SBOX_ROOT}/scripts/sbox-compose" install
+_sbox_compose_config_cache_clear
 # SBOX_DOCKER_IPV6 changed (migration 0014, or by hand): switch the network
 # before the per-app update, which recreates single containers only.
 sbox_docker_network_sync
+_sbox_compose_config_prime
 # Containers whose app moved to another network (docs/apps/network.md) are
 # re-created on it; unused networks go.
 sbox_docker_networks_apply
