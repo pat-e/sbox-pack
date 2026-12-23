@@ -11,6 +11,7 @@
 # server refuses is tried twice more (20 s, 60 s); then the apps whose image
 # arrived are updated and the run ends with an error.
 # With app names, only those apps are checked, pulled and updated.
+# Stopped apps in that selection stay stopped even when their image changes.
 # --check only shows which apps have a new image and changes nothing.
 # sbox update runs it (sbox update <app>, sbox update --check too); by hand:
 # sudo update-docker.sh. Compose runs as the master user.
@@ -75,6 +76,7 @@ fi
 pull=()
 same=()
 unknown=()
+log "Checking Docker images for updates..."
 while read -r app image state; do
   case "${state}" in
     same) same+=("${app}") ;;
@@ -120,11 +122,6 @@ else
   log "No Docker image has an update on its image server: nothing to download."
 fi
 sbox_docker_update_apps "${apps[@]}"
-# Only for the whole project: it would also start apps stopped on purpose
-# outside the ones named.
-if ! sbox_dry_run && ((${#apps[@]} == 0)); then
-  sbox_compose up -d --remove-orphans --no-recreate
-fi
 sbox_run docker image prune -f
 ((pulled)) || die "not every Docker image could be downloaded (see docker compose pull above); those apps keep their current version. Run sudo sbox update again later."
 if ((${#apps[@]})); then

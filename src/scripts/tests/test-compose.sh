@@ -240,9 +240,39 @@ ln -s /data/nonexistent "${dk}/alpha/in-container-link"
 stub 7z 'printf "7z %s\n" "$*" >>"${STUB_LOG}"; prev=""; for a in "$@"; do [[ "$prev" == *".7z.new" ]] && break; prev=$a; done; : >"$prev"'
 : >"${work}/log"
 helper 'sbox_master_home() { printf "%s\n" "'"${work}/home"'"; }; sbox_docker_app_backup alpha' || fail "backup: $(cat "${work}/out")"
-grep -q '^7z a -t7z -snl ' "${work}/log" || fail "backup did not pass -snl to 7z: $(cat "${work}/log")"
+grep -q '^7z a -t7z -snl -mx=1 ' "${work}/log" || fail "backup did not pass -snl -mx=1 to 7z: $(cat "${work}/log")"
 [[ -f "${work}/home/backup/docker/alpha-before-update.7z" ]] || fail "backup archive was not moved into place"
 [[ "$(stat -c %a "${work}/home/backup/docker/alpha-before-update.7z")" == 600 ]] || fail "backup archive is not 0600"
 ok "docker app backup passes -snl (preserves symlinks, ignores dangling targets)"
+
+# Record only Compose calls. A changed image exercises the per-app pass,
+# while the project-wide pass must collect orphans exactly once.
+update_calls() {
+  : >"${work}/log"
+  helper "
+    _sbox_compose_images() { echo 'alpha image'; }
+    docker() {
+      case \"\$*\" in
+        'image inspect '*) echo '$1' ;;
+        *State.Running*) echo '$2' ;;
+        *) echo current ;;
+      esac
+    }
+    sbox_compose() { echo \"\$*\" >>\"\$STUB_LOG\"; }
+    SBOX_UPDATE_NO_BACKUP=1 sbox_docker_update_apps ${3:-}
+  " || fail "update: $(cat "${work}/out")"
+  calls=$(<"${work}/log")
+}
+update_calls current true
+[[ "${calls}" == 'up -d --remove-orphans alpha' ]] || fail "full update: ${calls}"
+update_calls new true
+[[ "${calls}" == $'stop alpha\nup -d alpha\nup -d --remove-orphans --no-recreate' ]] || fail "all images changed: ${calls}"
+update_calls current true alpha
+[[ "${calls}" == 'up -d alpha' ]] || fail "targeted update: ${calls}"
+update_calls current false alpha
+[[ -z "${calls}" ]] || fail "stopped app: ${calls}"
+update_calls new false alpha
+[[ "${calls}" == $'stop alpha\nup --no-start --no-deps alpha' ]] || fail "stopped app with a new image: ${calls}"
+ok "only full updates remove orphans, targeted updates keep stopped apps stopped"
 
 printf 'compose tests passed\n'

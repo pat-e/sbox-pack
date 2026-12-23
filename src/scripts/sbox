@@ -757,6 +757,7 @@ cmd_update() {
     sbox_tag_newer "${to}" "${tag}" || die "${to} is not newer than the installed ${tag}. To go back to the previous version: sudo sbox rollback"
     target=${to}
   else
+    [[ "${check}" == 1 ]] || log "Checking for sbox-pack updates..."
     target=$(sbox_release_tags | sbox_update_target "${tag}")
   fi
   if [[ "${check}" == 1 ]]; then

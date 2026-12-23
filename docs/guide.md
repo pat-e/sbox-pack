@@ -109,9 +109,9 @@ Pass `--answers <file>` (or environment variables) for non-interactive runs. The
 | `rclone` | Latest upstream GitHub `.deb` release + FUSE `user_allow_other` | Native |
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `sftpgo`, `filezilla`, `jdownloader` | Seedbox and media web apps | Docker |
 | `rtorrent` | rTorrent + ruTorrent (`crazymax/rtorrent-rutorrent`, peers on `61963/tcp`) | Docker |
+| `webircchat` | Web IRC client & XDCC download manager at `/irc/` (Passive DCC on `50000–50020/tcp`) | Docker |
 | `jellyfin` | Media server *(optional, off by default)* | Docker |
 | `website` | Isolated web server (nginx + PHP-FPM + SQLite) serving `~/website` at `/` *(optional, off by default)* | Docker |
-| `webircchat` | Web IRC client & XDCC download manager at `/irc/` *(beta, optional, off by default)* | Docker |
 
 ### Connecting apps together
 

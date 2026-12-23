@@ -120,7 +120,8 @@ done
 
 SC=$(shellcheck_bin)
 printf 'shellcheck -x (%s)\n' "${SC}"
-"${SC}" -x "${SCRIPTS[@]}" || die "shellcheck failed"
+jobs=$(nproc 2>/dev/null || printf 4)
+printf '%s\0' "${SCRIPTS[@]}" | xargs -0 -P "${jobs}" -n 4 "${SC}" -x || die "shellcheck failed"
 
 # A function whose last line is `[[ test ]] && cmd` returns 1 when the test
 # is false, whatever cmd is (even die), and under set -e that stops the

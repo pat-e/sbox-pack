@@ -1434,7 +1434,7 @@ sbox_release_tree() {
 # Keep the exported trees (and the git tags) of the installed and the
 # previous release only.
 sbox_release_cache_prune() {
-  local keep_a keep_b d t
+  local keep_a keep_b d t announced=0 pruned=0
   [[ -d "${SBOX_RELEASE_CACHE}" ]] || return 0
   keep_a=$(sbox_installed_tag)
   keep_b=$(head -n 1 "$(sbox_root).prev/VERSION" 2>/dev/null | tr -d '[:space:]' || true)
@@ -1442,14 +1442,26 @@ sbox_release_cache_prune() {
     [[ -e "${d}" ]] || continue
     case "$(basename "${d}")" in
       "${keep_a}" | "${keep_b}") ;;
-      *) rm -rf -- "${d}" ;;
+      *)
+        ((announced)) || log "Cleaning up old release cache..."
+        announced=1
+        rm -rf -- "${d}"
+        ;;
     esac
   done
   if [[ -f "${SBOX_GIT_CACHE}/HEAD" ]] && command -v git >/dev/null 2>&1; then
     while IFS= read -r t; do
-      [[ "${t}" == "${keep_a}" || "${t}" == "${keep_b}" ]] || git --git-dir="${SBOX_GIT_CACHE}" tag -d "${t}" >/dev/null 2>&1 || true
+      [[ "${t}" == "${keep_a}" || "${t}" == "${keep_b}" ]] && continue
+      ((announced)) || log "Cleaning up old release cache..."
+      announced=1
+      if git --git-dir="${SBOX_GIT_CACHE}" tag -d "${t}" >/dev/null 2>&1; then
+        pruned=1
+      fi
     done < <(git --git-dir="${SBOX_GIT_CACHE}" tag -l)
-    git --git-dir="${SBOX_GIT_CACHE}" gc --quiet --prune=now >/dev/null 2>&1 || true
+    # Only deleting a tag can make cached Git objects unreachable.
+    if ((pruned)); then
+      git --git-dir="${SBOX_GIT_CACHE}" gc --quiet --prune=now >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -3599,7 +3611,8 @@ sbox_update_run() {
 #   3. Only an app with a new image is stopped, its ~/docker/<app> saved as
 #      ~/backup/docker/<app>-before-update.7z (7-Zip; one archive per app,
 #      replaced only when the new one is complete; 0600, the master's: it
-#      holds the app's keys) and started again on the new image.
+#      holds the app's keys). Targeted updates recreate a stopped app on
+#      the new image without starting it.
 #   4. docker compose up -d for the other apps only recreates a container
 #      whose settings changed; untouched apps keep running.
 # A failed backup leaves that app on its old image (with a warning); the
@@ -3714,6 +3727,7 @@ sbox_docker_app_backup() {
   dest="${home}/backup/docker/${app}-before-update.7z"
   tmp="${home}/backup/docker/.${app}-before-update.7z.new"
   command -v 7z >/dev/null 2>&1 || pkg_install 7zip >&2 || return 1
+  log "Backing up ~/docker/${app} before update..."
   # Run 7z as the master user so symlinks inside ~/docker or ~/backup cannot
   # make root read or overwrite files outside the master user's privileges.
   # -snl stores symbolic links as links instead of dereferencing them:
@@ -3730,7 +3744,7 @@ sbox_docker_app_backup() {
     chmod 0700 -- "$home/backup" "$home/backup/docker"
     rm -f -- "$tmp"
     cd "$home"
-    if ! 7z a -t7z -snl -mx=5 -bd -bso0 -bsp0 \
+    if ! 7z a -t7z -snl -mx=1 -bd -bso0 -bsp0 \
       -x"!docker/jellyfin/cache" -x"!docker/jellyfin/transcodes" -xr"!logs" -xr"!*.log" \
       "$tmp" "docker/$app"; then
       rm -f -- "$tmp"
@@ -3768,7 +3782,7 @@ sbox_docker_update_apps() {
     fi
     log "${app}: new image (${image})."
     if sbox_dry_run; then
-      log "Would stop ${app}, save ~/docker/${app} and start it on the new image."
+      log "Would stop ${app}, save ~/docker/${app} and recreate it on the new image."
       new_apps+=("${app}")
       continue
     fi
@@ -3782,12 +3796,24 @@ sbox_docker_update_apps() {
       held_apps+=("${app}")
       continue
     fi
-    sbox_compose up -d "${app}"
+    if (($#)) && [[ "${was_running}" == false ]]; then
+      sbox_compose up --no-start --no-deps "${app}"
+    else
+      sbox_compose up -d "${app}"
+    fi
     new_apps+=("${app}")
   done < <(_sbox_compose_images)
-  if ! sbox_dry_run && ((${#same_apps[@]})); then
-    # Recreates only containers whose settings changed; the rest keep running.
-    sbox_compose up -d "${same_apps[@]}"
+  if ! sbox_dry_run; then
+    # Fold orphan cleanup into the settings refresh on a full update.
+    # A targeted update must leave the rest of the project alone.
+    if (($#)); then
+      ((${#same_apps[@]} == 0)) || sbox_compose up -d "${same_apps[@]}"
+    elif ((${#same_apps[@]})); then
+      sbox_compose up -d --remove-orphans "${same_apps[@]}"
+    else
+      # Don't switch an app whose backup failed to its new image.
+      sbox_compose up -d --remove-orphans --no-recreate
+    fi
   fi
   # SABnzbd's nginx location follows its version (5.2.0 needs another one,
   # sbox_sabnzbd_nginx_src): switched right after a new image, both ways.
@@ -3879,7 +3905,9 @@ sbox_update_rest() {
   fi
   sbox_release_cache_prune
   # The dashboard runs from the tree, so a new release needs a restart.
-  if sbox_marker_installed dashboard && sbox_systemd_running && ! sbox_dry_run; then
+  if [[ "${prev_sums}" == "${root}.prev/SHA256SUMS" ]] &&
+    sbox_marker_installed dashboard && sbox_systemd_running && ! sbox_dry_run; then
+    log "Restarting dashboard..."
     systemctl try-restart sbox-dash.service || warn "could not restart sbox-dash.service"
   fi
   ((docker_rc == 0)) || die "the Docker apps were not all updated (see the messages above); everything else is done. Run sudo sbox update again later."

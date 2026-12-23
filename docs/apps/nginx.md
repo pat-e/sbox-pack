@@ -59,6 +59,6 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/rutorrent/` | `rtorrent` | `http://127.0.0.1:8080/` (container nginx; cross-site POSTs blocked in `sbox-rutorrent.conf`) | Authelia (internal XMLRPC `rtorrent:8000/RPC2` keeps `rpc.htpasswd`) |
 | `/rtorrent-add/php/addtorrent.php` | `rtorrent` | `http://127.0.0.1:8080/php/addtorrent.php` (add-only, `GET`/`POST`, CSRF + `limit_req`) | Dedicated HTTP Basic Auth app token (`~/rtorrent-door.txt`, managed via `sudo sbox rtorrent add-door`) |
 | `/` | `website` *(optional)* | `http://127.0.0.1:8088` (`snippets/website.conf`, strips `Authorization`) | None (public isolated container; `404` when not installed) |
-| `/irc/` | `webircchat` *(beta, optional)* | `http://127.0.0.1:9000` (`BASE_PATH=/irc`, WebSockets + unbuffered downloads) | Authelia (`/irc` also behind Authelia, redirects to `/irc/`) |
+| `/irc/` | `webircchat` | `http://127.0.0.1:9000` (`BASE_PATH=/irc`, WebSockets + unbuffered downloads) | Authelia (`/irc` also behind Authelia, redirects to `/irc/`) |
 
 For custom location files (`my-*.conf`) and extra domains, see [website.md](../website.md).
