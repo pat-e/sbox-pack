@@ -11,7 +11,7 @@ The `nftables` app opens only the ports below, and only for apps that are instal
 | `61963` | TCP | `rtorrent` | Peer port; published by Docker (above Linux ephemeral range `32768–60999`; DHT outbound-only) |
 | `42181` | TCP, UDP | `qbittorrent` | Peer port; published by Docker |
 | `22000` | TCP, UDP | `syncthing` | Sync port; published by Docker |
-| `50000–50020` | TCP | `webircchat` | Passive (Reverse) DCC transfers; published by Docker when `webircchat` is enabled |
+| `50000–50020` | TCP | `webircchat` | Passive (Reverse) DCC transfers; published by Docker |
 | ICMP, ICMPv6 | — | `nftables` | Echo/MTU/unreachable (IPv4) and ICMPv6 (neighbour discovery, PMTU) |
 
 Intentionally closed: Jellyfin `7359/udp`, Syncthing `21027/udp` (LAN discovery), and all services bound to `127.0.0.1`.
@@ -20,4 +20,4 @@ Intentionally closed: Jellyfin `7359/udp`, Syncthing `21027/udp` (LAN discovery)
 
 Docker publishes container ports via DNAT rules that run before the host's `input` hook, bypassing host input filtering. That is why every container UI binds strictly to `127.0.0.1`, leaving only the explicit P2P/sync/DCC ports above exposed publicly (and only while each app's Compose profile is enabled). Container-to-container traffic is controlled separately by Docker networks ([network.md](network.md)).
 
-When the host has a public IPv6 address and default route, `SBOX_DOCKER_IPV6=yes` is recorded in `/etc/sbox-pack/sbox.conf`. Docker then enables IPv6 on the Compose networks and exposes those same public container ports (`61963`, `42181`, `22000`, and `50000–50020` when `webircchat` is installed) over IPv6 as well. Ports bound to `127.0.0.1` remain IPv4-loopback only.
+When the host has a public IPv6 address and default route, `SBOX_DOCKER_IPV6=yes` is recorded in `/etc/sbox-pack/sbox.conf`. Docker then enables IPv6 on the Compose networks and exposes those same public container ports (`61963`, `42181`, `22000`, `50000–50020`) over IPv6 as well. Ports bound to `127.0.0.1` remain IPv4-loopback only.

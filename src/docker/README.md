@@ -69,9 +69,9 @@ Image preference: **linuxserver.io** where available, otherwise the Saltbox or o
 | `sftpgo` | `drakkan/sftpgo:latest` | `127.0.0.1:8089` → `/sftpgo/` ([sftpgo.md](../../docs/apps/sftpgo.md)) |
 | `filezilla` | `jlesage/filezilla` | `127.0.0.1:5800` → `/ftp/` |
 | `jdownloader` | `jlesage/jdownloader-2` | `127.0.0.1:5801` → `/jdown/` |
+| `webircchat` | `ghcr.io/pat-e/webircchat` | `127.0.0.1:9000` → `/irc/` · `50000–50020/tcp` public (Passive DCC) |
 | `jellyfin` *(optional)* | `lscr.io/linuxserver/jellyfin` | `127.0.0.1:8096` → `/jellyfin/` |
 | `website` *(optional)* | `lscr.io/linuxserver/nginx` | `127.0.0.1:8088` → `/` ([docs/website.md](../../docs/website.md)) |
-| `webircchat` *(beta, optional)* | `ghcr.io/pat-e/webircchat` | `127.0.0.1:9000` → `/irc/` · `50000–50020/tcp` public (Passive DCC) |
 
 ### Per-app first-run defaults
 
