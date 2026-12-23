@@ -901,4 +901,30 @@ ok "install.sh --resume helpers"
 ) || exit 1
 ok "container wait factor and diagnostics"
 
+# sbox_apps_load / _sbox_trim_var and sbox_dash_containers with an unprimed
+# registry (SBOX_APPS_LOADED=0, as in `sbox update --continue`).
+(
+  val=$' \t  hello world  \t '
+  _sbox_trim_var val
+  [[ "${val}" == "hello world" ]] || fail "_sbox_trim_var: '${val}'"
+  empty=$'  \t  '
+  _sbox_trim_var empty
+  [[ -z "${empty}" ]] || fail "_sbox_trim_var empty: '${empty}'"
+
+  export SBOX_MARKERS="${work}/dash-markers"
+  mkdir -p "${SBOX_MARKERS}"
+  for a in base nginx docker dashboard sonarr webircchat vsftpd; do
+    : >"${SBOX_MARKERS}/${a}"
+  done
+  SBOX_APPS_LOADED=0
+  got=$(sbox_dash_containers)
+  [[ "${got}" == $'sonarr\nwebircchat' ]] || fail "sbox_dash_containers unprimed: ${got}"
+  SBOX_APPS_LOADED=0
+  sbox_dash_render_config "${work}/dash-config.toml"
+  sbox_dash_render_sudoers "${work}/dash-sudoers"
+  grep -q 'name = "webircchat"' "${work}/dash-config.toml" || fail "dash-config.toml lacks webircchat"
+  grep -q 'sbox-container@restart-webircchat.service' "${work}/dash-sudoers" || fail "dash-sudoers lacks webircchat"
+) || exit 1
+ok "in-place trim and unprimed dashboard container rendering"
+
 printf 'registry tests passed\n'

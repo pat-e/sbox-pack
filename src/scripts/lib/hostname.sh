@@ -294,9 +294,10 @@ sbox_rtorrent_add_door_refresh_host() {
 # compose fragment sets `hostname: ${SBOX_HOSTNAME}`: "app 1" or "app 0".
 _sbox_hostname_docker_apps() {
   local app frag
+  sbox_apps_load
   while IFS= read -r app; do
-    sbox_app_known "${app}" || continue
-    [[ "${app}" != docker && "$(sbox_app_field "${app}" type)" == docker ]] || continue
+    [[ -n "${SBOX_APP_TYPE[${app}]+x}" ]] || continue
+    [[ "${app}" != docker && "${SBOX_APP_TYPE[${app}]}" == docker ]] || continue
     frag="$(sbox_root)/docker/compose.d/${app}.yml"
     if grep -qE '^[[:space:]]*hostname:[[:space:]]*\$\{SBOX_HOSTNAME\}' "${frag}" 2>/dev/null; then
       printf '%s 1\n' "${app}"

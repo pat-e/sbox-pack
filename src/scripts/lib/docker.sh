@@ -86,7 +86,7 @@ sbox_compose_profiles_add() {
   local part found=0
   IFS=',' read -r -a parts <<<"${current// /}"
   for part in "${parts[@]}"; do
-    part=$(sbox_trim "${part}")
+    _sbox_trim_var part
     [[ -n "${part}" ]] || continue
     next+=("${part}")
     [[ "${part}" == "${app}" ]] && found=1
@@ -120,7 +120,7 @@ sbox_compose_profiles_remove() {
   local part
   IFS=',' read -r -a parts <<<"${current// /}"
   for part in "${parts[@]}"; do
-    part=$(sbox_trim "${part}")
+    _sbox_trim_var part
     [[ -n "${part}" ]] || continue
     [[ "${part}" == "${app}" ]] && continue
     next+=("${part}")

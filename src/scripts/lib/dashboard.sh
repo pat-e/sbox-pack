@@ -433,8 +433,10 @@ sbox_dash_containers() {
   if ! sbox_marker_installed dashboard && [[ "${SBOX_DASH_INSTALLING:-0}" != 1 ]]; then
     return 0
   fi
+  sbox_apps_load
   while IFS= read -r app; do
-    [[ "${app}" != docker && "$(sbox_app_field "${app}" type)" == docker ]] || continue
+    sbox_app_known "${app}" || die "unknown app: ${app}"
+    [[ "${app}" != docker && "${SBOX_APP_TYPE[${app}]}" == docker ]] || continue
     printf '%s\n' "${app}"
   done < <(sbox_markers_list)
 }
@@ -519,6 +521,7 @@ sbox_dash_nginx_install() {
 
 sbox_dash_refresh() {
   sbox_marker_installed dashboard || [[ "${SBOX_DASH_INSTALLING:-0}" == 1 ]] || return 0
+  sbox_apps_load
   if sbox_dry_run; then
     log "Would render ${SBOX_DASH_CONFIG} and ${SBOX_DASH_SUDOERS} for: $(sbox_dash_units | cut -d'|' -f1 | paste -sd' ' -)."
     return 0
