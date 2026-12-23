@@ -56,6 +56,7 @@ import http.server
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -1113,6 +1114,12 @@ def main(argv: list[str]) -> int:
 
     httpd = _Server((listen, port), Handler)
     httpd.daemon_threads = True
+
+    def shutdown(_signum: int, _frame: object) -> None:
+        # shutdown() waits for serve_forever() to return on the main thread.
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, shutdown)
     stop = threading.Event()
     threading.Thread(target=samplers, args=(dash, stop), daemon=True).start()
     print(f"sbox-dash: listening on http://{listen}:{port}{dash.base_path}/"
