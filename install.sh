@@ -82,6 +82,11 @@ SBOX_RELEASE_CACHE="${SBOX_RELEASE_CACHE:-/var/cache/sbox-pack/releases}"
 # `sbox update` of older releases reads this list (one path per line).
 CORE_FILES=(
   scripts/lib/common.sh
+  scripts/lib/docker.sh
+  scripts/lib/web.sh
+  scripts/lib/security.sh
+  scripts/lib/dashboard.sh
+  scripts/lib/hostname.sh
   scripts/install-stage2.sh
   scripts/sbox
   scripts/apps.conf

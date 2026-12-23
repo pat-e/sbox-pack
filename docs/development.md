@@ -9,7 +9,7 @@ sbox-pack/
 ├── install.sh       stage-1 installer (main picks the newest release tag)
 ├── docs/            user and reference documentation (index: docs/README.md)
 └── src/             runtime payload installed to /opt/sbox-pack
-    ├── scripts/         sbox CLI, per-app install/remove/update scripts, migrations, common.sh, tests
+    ├── scripts/         sbox CLI, per-app install/remove/update scripts, migrations, lib/ (common.sh + topic libraries), tests
     ├── dashboard/       Python dashboard server, UI, login form, sample data, unit tests
     ├── docker/          Compose fragments (compose.d/), seeds, daemon.json, .env.example
     ├── nginx/           site config, snippets, conf.d maps/zones, per-app locations
