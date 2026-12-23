@@ -208,6 +208,13 @@ sbox_trim() {
   printf '%s' "${s}"
 }
 
+# Trim leading and trailing whitespace of the named variable in place (no subshell).
+_sbox_trim_var() {
+  local -n _sbox_tv=$1
+  _sbox_tv="${_sbox_tv#"${_sbox_tv%%[![:space:]]*}"}"
+  _sbox_tv="${_sbox_tv%"${_sbox_tv##*[![:space:]]}"}"
+}
+
 # ---------------------------------------------------------------------------
 # Host checks. install.sh calls these before it writes anything.
 # ---------------------------------------------------------------------------
@@ -1006,13 +1013,13 @@ sbox_apps_load() {
     tui=""
     files=""
     IFS='|' read -r id label type needs default tui files <<<"${line}"
-    id=$(sbox_trim "${id}")
-    label=$(sbox_trim "${label}")
-    type=$(sbox_trim "${type}")
-    needs=$(sbox_trim "${needs}")
-    default=$(sbox_trim "${default}")
-    tui=$(sbox_trim "${tui}")
-    files=$(sbox_trim "${files}")
+    _sbox_trim_var id
+    _sbox_trim_var label
+    _sbox_trim_var type
+    _sbox_trim_var needs
+    _sbox_trim_var default
+    _sbox_trim_var tui
+    _sbox_trim_var files
     [[ "${id}" =~ ^[a-z][a-z0-9-]*$ ]] || die "${file}:${lineno}: bad app id"
     [[ -n "${label}" ]] || die "${file}:${lineno}: missing label"
     [[ "${type}" == bare || "${type}" == docker ]] || die "${file}:${lineno}: type must be bare or docker"
@@ -1036,7 +1043,7 @@ sbox_apps_load() {
     local -a need_ids=()
     IFS=',' read -r -a need_ids <<<"${needs}"
     for need in "${need_ids[@]}"; do
-      need=$(sbox_trim "${need}")
+      _sbox_trim_var need
       [[ -n "${need}" ]] || continue
       [[ -n "${SBOX_APP_TYPE[${need}]+x}" ]] || die "app ${app} needs unknown app ${need}"
     done
@@ -1066,28 +1073,32 @@ sbox_app_field() {
 
 # Print one needed app id per line. "-" and empty mean no needs.
 sbox_app_needs() {
-  local raw
-  raw=$(sbox_app_field "$1" needs)
+  local id=$1 raw
+  sbox_apps_load
+  sbox_app_known "${id}" || die "unknown app: ${id}"
+  raw=${SBOX_APP_NEEDS[${id}]}
   [[ "${raw}" == "-" || -z "${raw}" ]] && return 0
   local -a parts=()
   local part
   IFS=',' read -r -a parts <<<"${raw}"
   for part in "${parts[@]}"; do
-    part=$(sbox_trim "${part}")
+    _sbox_trim_var part
     [[ -n "${part}" ]] || continue
     printf '%s\n' "${part}"
   done
 }
 
 sbox_app_files() {
-  local raw
-  raw=$(sbox_app_field "$1" files)
+  local id=$1 raw
+  sbox_apps_load
+  sbox_app_known "${id}" || die "unknown app: ${id}"
+  raw=${SBOX_APP_FILES[${id}]}
   [[ "${raw}" == "-" || -z "${raw}" ]] && return 0
   local -a parts=()
   local part
   IFS=',' read -r -a parts <<<"${raw}"
   for part in "${parts[@]}"; do
-    part=$(sbox_trim "${part}")
+    _sbox_trim_var part
     [[ -n "${part}" ]] || continue
     sbox_assert_relpath "${part}"
     printf '%s\n' "${part}"
@@ -1192,8 +1203,8 @@ ask_checklist() {
   local -a args=()
   local id label state count=0
   for id in "${SBOX_APP_ORDER[@]}"; do
-    [[ "$(sbox_app_field "${id}" tui)" == yes ]] || continue
-    label=$(sbox_app_field "${id}" label)
+    [[ "${SBOX_APP_TUI[${id}]}" == yes ]] || continue
+    label=${SBOX_APP_LABEL[${id}]}
     if [[ "${mode}" == manage ]]; then
       if sbox_marker_installed "${id}"; then
         state=on
@@ -1204,7 +1215,7 @@ ask_checklist() {
       if sbox_marker_installed "${id}"; then
         state=on
       else
-        state=$(sbox_app_field "${id}" default)
+        state=${SBOX_APP_DEFAULT[${id}]}
       fi
     fi
     args+=("${id}" "${label}" "${state}")
@@ -1244,9 +1255,7 @@ sbox_marker_file() {
 }
 
 sbox_marker_installed() {
-  local f
-  f=$(sbox_marker_file "$1")
-  [[ -f "${f}" ]]
+  [[ -f "${SBOX_MARKERS}/$1" ]]
 }
 
 sbox_marker_write() {
@@ -1282,7 +1291,7 @@ sbox_markers_list() {
   local f base
   for f in "${SBOX_MARKERS}"/*; do
     [[ -f "${f}" ]] || continue
-    base=$(basename "${f}")
+    base=${f##*/}
     [[ "${base}" == .* ]] && continue
     printf '%s\n' "${base}"
   done
@@ -1523,11 +1532,19 @@ sbox_fetch() {
 }
 
 # Programs in the tree are 0755, everything else 0644.
-sbox_file_mode() {
+_sbox_file_is_exec() {
   case "$1" in
-    *.sh | scripts/sbox | scripts/sbox-* | letsencrypt/sbox-deploy | nftables/sbox-nft-apply) printf '0755\n' ;;
-    *) printf '0644\n' ;;
+    *.sh | scripts/sbox | scripts/sbox-* | letsencrypt/sbox-deploy | nftables/sbox-nft-apply) return 0 ;;
+    *) return 1 ;;
   esac
+}
+
+sbox_file_mode() {
+  if _sbox_file_is_exec "$1"; then
+    printf '0755\n'
+  else
+    printf '0644\n'
+  fi
 }
 
 sbox_verify_sha256() {
@@ -2123,27 +2140,26 @@ sbox_update_target() {
 
 # Download release $1 into the new directory $2 (see the steps above).
 sbox_stage_release() {
-  local tag=$1 stage=$2 pin_ref pin_sums actual rel app files
+  local tag=$1 stage=$2 cache pin_ref pin_sums actual app files
   local meta="${stage}.meta"
   install -d -m 0700 "${meta}"
   # The whole tag, fetched and checked once (stops on any mismatch).
-  sbox_release_tree "${tag}" >/dev/null || exit 1
-  _sbox_release_file "${tag}" "${meta}/install.sh" install.sh
+  cache=$(sbox_release_tree "${tag}") || exit 1
+  [[ -f "${cache}/install.sh" && ! -L "${cache}/install.sh" ]] || die "release ${tag} has no file install.sh."
+  cp -- "${cache}/install.sh" "${meta}/install.sh"
   pin_ref=$(sed -n 's/^SBOX_REF_PINNED="\(.*\)"$/\1/p' "${meta}/install.sh")
   pin_sums=$(sed -n 's/^SBOX_SUMS_PINNED="\(.*\)"$/\1/p' "${meta}/install.sh")
   [[ "${pin_ref}" == "${tag}" ]] || die "the install.sh of ${tag} is pinned to '${pin_ref}', not ${tag}. Nothing was changed."
   [[ "${pin_sums}" =~ ^[0-9a-fA-F]{64}$ ]] || die "the install.sh of ${tag} carries no SHA256SUMS pin. Nothing was changed."
-  _sbox_release_file "${tag}" "${stage}/SHA256SUMS" SHA256SUMS
+  [[ -f "${cache}/SHA256SUMS" && ! -L "${cache}/SHA256SUMS" ]] || die "release ${tag} has no file SHA256SUMS."
+  cp -- "${cache}/SHA256SUMS" "${stage}/SHA256SUMS"
   actual=$(sha256sum "${stage}/SHA256SUMS" | awk '{ print $1 }')
   [[ "${actual,,}" == "${pin_sums,,}" ]] || die "SHA256SUMS of ${tag} does not match the pin in its install.sh. Nothing was changed."
   chmod 0644 "${stage}/SHA256SUMS"
   # The tag's own core list; its apps.conf then names the apps' files.
   awk '/^CORE_FILES=\(/ { f = 1; next } f && /^\)/ { exit } f { print $1 }' "${meta}/install.sh" >"${meta}/core"
   grep -qx 'scripts/apps.conf' "${meta}/core" || die "the install.sh of ${tag} lists no core files. Nothing was changed."
-  while IFS= read -r rel; do
-    sbox_assert_relpath "${rel}"
-    _sbox_stage_file "${tag}" "${stage}" "${rel}"
-  done <"${meta}/core"
+  _sbox_stage_batch "${tag}" "${cache}" "${stage}" "${meta}/core"
   : >"${meta}/want"
   for app in $(sbox_markers_list); do
     files=$(awk -F'|' -v id="${app}" '$1 == id { print $7; exit }' "${stage}/scripts/apps.conf")
@@ -2153,29 +2169,54 @@ sbox_stage_release() {
   # Files the current tree fetched later on (Let's Encrypt, ...), when the
   # new release still has them; dropped ones go.
   (cd "$(sbox_root)" && find . -type f ! -name SHA256SUMS ! -name VERSION -printf '%P\n') |
-    while IFS= read -r rel; do
-      if awk -v p="${rel}" '$2 == p { found = 1 } END { exit !found }' "${stage}/SHA256SUMS"; then
-        printf '%s\n' "${rel}"
-      fi
-    done >>"${meta}/want"
+    awk 'NR == FNR { ok[$2] = 1; next } ($0 in ok) { print }' "${stage}/SHA256SUMS" - >>"${meta}/want"
   awk '$2 ~ /^scripts\/migrations\// { print $2 }' "${stage}/SHA256SUMS" >>"${meta}/want"
   sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "${meta}/want" | grep -v '^$' | sort -u | grep -vxF -f "${meta}/core" >"${meta}/files" || true
-  while IFS= read -r rel; do
-    sbox_assert_relpath "${rel}"
-    _sbox_stage_file "${tag}" "${stage}" "${rel}"
-  done <"${meta}/files"
+  _sbox_stage_batch "${tag}" "${cache}" "${stage}" "${meta}/files"
   [[ "$(head -n 1 "${stage}/VERSION" | tr -d '[:space:]')" == "${tag}" ]] || die "VERSION of ${tag} does not say ${tag}. Nothing was changed."
   log "Checked $(($(wc -l <"${meta}/core") + $(wc -l <"${meta}/files"))) files of ${tag} against its SHA256SUMS."
   rm -rf -- "${meta}"
 }
 
-_sbox_stage_file() {
-  local tag=$1 stage=$2 rel=$3 tmp
-  tmp="${stage}.meta/dl"
-  _sbox_release_file "${tag}" "${tmp}" "${rel}"
-  sbox_verify_sha256 "${rel}" "${tmp}" "${stage}/SHA256SUMS"
-  install -D -m "$(sbox_file_mode "${rel}")" -o root -g root "${tmp}" "${stage}/${rel}"
-  rm -f -- "${tmp}"
+# Stage and verify a newline-separated list of relative paths ($4) from the
+# checked release directory ($2) into $3, checking every file in one batch
+# against $3/SHA256SUMS instead of spawning awk/cp/sha256sum per file.
+_sbox_stage_batch() {
+  local tag=$1 cache=$2 stage=$3 list=$4 rel mode
+  local sums="${stage}.meta/batch.sums"
+  [[ -s "${list}" ]] || return 0
+  while IFS= read -r rel; do
+    sbox_assert_relpath "${rel}"
+    [[ -f "${cache}/${rel}" && ! -L "${cache}/${rel}" ]] || die "release ${tag} has no file ${rel}."
+  done <"${list}"
+  awk '
+    NR == FNR {
+      sums[$2] = $1
+      next
+    }
+    {
+      if (!($0 in sums)) {
+        printf "sbox-pack: error: SHA256SUMS has no entry for %s\n", $0 > "/dev/stderr"
+        exit 1
+      }
+      if (sums[$0] !~ /^[0-9a-fA-F]{64}$/) {
+        printf "sbox-pack: error: SHA256SUMS entry for %s is not a sha256 hex digest\n", $0 > "/dev/stderr"
+        exit 1
+      }
+      printf "%s  %s\n", sums[$0], $0
+    }
+  ' "${stage}/SHA256SUMS" "${list}" >"${sums}" || exit 1
+  while IFS= read -r rel; do
+    if _sbox_file_is_exec "${rel}"; then
+      mode=0755
+    else
+      mode=0644
+    fi
+    install -D -m "${mode}" -o root -g root "${cache}/${rel}" "${stage}/${rel}"
+  done <"${list}"
+  (cd "${stage}" && sha256sum --quiet --strict -c "${sums}") ||
+    die "checksum mismatch while staging ${tag}"
+  rm -f -- "${sums}"
 }
 
 # Swap the staged tree in; the current one becomes /opt/sbox-pack.prev.
@@ -2204,11 +2245,16 @@ sbox_run_migrations() {
   local -a all=("$(sbox_root)"/scripts/migrations/[0-9][0-9][0-9][0-9]-*.sh)
   shopt -u nullglob
   local -a todo=()
+  local -A prev_migs=()
+  if [[ -f "${prev_sums}" ]]; then
+    while IFS= read -r name; do
+      [[ -n "${name}" ]] && prev_migs[${name}]=1
+    done < <(awk '$2 ~ /^scripts\/migrations\// { sub(/^scripts\/migrations\//, "", $2); print $2 }' "${prev_sums}")
+  fi
   for f in "${all[@]+"${all[@]}"}"; do
-    name=$(basename "${f}")
+    name=${f##*/}
     [[ -f "${dir}/${name}" ]] && continue
-    if [[ ! -f "${dir}/${name}.failed" && ! -f "${dir}/${name}.pending" && -f "${prev_sums}" ]] &&
-      awk -v p="scripts/migrations/${name}" '$2 == p { found = 1 } END { exit !found }' "${prev_sums}"; then
+    if [[ ! -f "${dir}/${name}.failed" && ! -f "${dir}/${name}.pending" && -n "${prev_migs[${name}]+x}" ]]; then
       continue
     fi
     todo+=("${f}")

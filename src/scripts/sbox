@@ -341,9 +341,9 @@ cmd_list() {
     fi
     printf '%-16s %-16s %-8s %-8s %s\n' \
       "${id}" "${status}" \
-      "$(sbox_app_field "${id}" type)" \
-      "$(sbox_app_field "${id}" default)" \
-      "$(sbox_app_field "${id}" label)"
+      "${SBOX_APP_TYPE[${id}]}" \
+      "${SBOX_APP_DEFAULT[${id}]}" \
+      "${SBOX_APP_LABEL[${id}]}"
   done
   cmd_list_pending_note
 }

@@ -71,8 +71,8 @@ default_tui_ids() {
   sbox_apps_load
   local id
   for id in "${SBOX_APP_ORDER[@]}"; do
-    [[ "$(sbox_app_field "${id}" tui)" == yes ]] || continue
-    [[ "$(sbox_app_field "${id}" default)" == on ]] || continue
+    [[ "${SBOX_APP_TUI[${id}]}" == yes ]] || continue
+    [[ "${SBOX_APP_DEFAULT[${id}]}" == on ]] || continue
     printf '%s\n' "${id}"
   done
 }
