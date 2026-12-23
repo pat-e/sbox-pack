@@ -1948,6 +1948,7 @@ sbox_compose_profiles_get() {
 }
 
 sbox_compose_profiles_add() {
+  _sbox_compose_config_cache_clear
   local app=$1
   [[ "${app}" =~ ^[a-z][a-z0-9-]*$ ]] || die "bad compose profile ${app}"
   local file current
@@ -1980,6 +1981,7 @@ sbox_compose_profiles_add() {
 }
 
 sbox_compose_profiles_remove() {
+  _sbox_compose_config_cache_clear
   local app=$1
   [[ "${app}" =~ ^[a-z][a-z0-9-]*$ ]] || die "bad compose profile ${app}"
   local file current
@@ -2764,6 +2766,7 @@ sbox_docker_network_sync() {
   fi
   log "The Docker networks switch IPv6 ${onoff}: every container restarts once."
   sbox_dry_run && return 0
+  _sbox_compose_config_cache_clear
   gw_old=$(sbox_docker_gateway) || gw_old=""
   sbox_capture_lines stopped sbox_compose ps --all --status exited --services
   sbox_compose up -d
@@ -2790,15 +2793,26 @@ sbox_docker_network_sync() {
 # (Compose creates it without starting it). Then unused networks go.
 sbox_docker_networks_apply() {
   local app want have state line
-  local -a lines=()
+  local -a lines=() apps=()
+  local -A running=() networks=()
   sbox_capture_lines lines _sbox_compose_service_networks
+  for line in "${lines[@]}"; do
+    apps+=("${line%% *}")
+  done
+  if ((${#apps[@]})); then
+    while IFS='|' read -r app state have; do
+      app=${app#/}
+      running[${app}]=${state}
+      networks[${app}]=$(tr ' ' '\n' <<<"${have}" | sed '/^$/d' | sort | paste -sd' ')
+    done < <(docker inspect --type container -f '{{.Name}}|{{.State.Running}}|{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "${apps[@]}" 2>/dev/null || true)
+  fi
   for line in "${lines[@]}"; do
     app=${line%% *}
     want=${line#* }
-    have=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "${app}" 2>/dev/null) || continue
-    have=$(tr ' ' '\n' <<<"${have}" | sed '/^$/d' | sort | paste -sd' ')
+    state=${running[${app}]:-}
+    [[ -n "${state}" ]] || continue
+    have=${networks[${app}]}
     [[ "${have}" != "${want}" ]] || continue
-    state=$(docker inspect -f '{{.State.Running}}' "${app}" 2>/dev/null) || state=false
     log "${app}: Docker networks ${have:-none} -> ${want}; re-creating its container (its settings and data stay)."
     sbox_dry_run && continue
     if [[ "${state}" == true ]]; then
@@ -2810,10 +2824,27 @@ sbox_docker_networks_apply() {
   sbox_docker_networks_prune
 }
 
+# Prime in the update script itself. Readers often run in process
+# substitutions, which inherit the snapshot but cannot set it for siblings.
+_SBOX_COMPOSE_CONFIG_JSON=""
+_sbox_compose_config_cache_clear() { _SBOX_COMPOSE_CONFIG_JSON=""; }
+
+_sbox_compose_config_prime() {
+  _SBOX_COMPOSE_CONFIG_JSON=$(sbox_compose_query config --format json 2>/dev/null || true)
+}
+
+_sbox_compose_config_json() {
+  if [[ -n "${_SBOX_COMPOSE_CONFIG_JSON}" ]]; then
+    printf '%s\n' "${_SBOX_COMPOSE_CONFIG_JSON}"
+  else
+    sbox_compose_query config --format json 2>/dev/null || true
+  fi
+}
+
 # "<service> <network> [<network>...]" per enabled service, the Docker names
 # of its networks (sbox_<name>) sorted, from the rendered compose file.
 _sbox_compose_service_networks() {
-  { sbox_compose_query config --format json 2>/dev/null || true; } | python3 -I -c '
+  _sbox_compose_config_json | python3 -I -c '
 import json, sys
 raw = sys.stdin.read()
 cfg = json.loads(raw) if raw.strip() else {}
@@ -3621,7 +3652,7 @@ sbox_update_run() {
 
 # The enabled apps and the image each should run: "app image" per line.
 _sbox_compose_images() {
-  { sbox_compose_query config --format json 2>/dev/null || true; } |
+  _sbox_compose_config_json |
     python3 -I -c 'import json, sys
 raw = sys.stdin.read()
 cfg = json.loads(raw) if raw.strip() else {}
@@ -3681,19 +3712,60 @@ sbox_docker_image_states() {
   rm -rf -- "${tmp}"
 }
 
+# Inspect a snapshot of "app image [state]" rows. Docker still prints the
+# objects it found when a missing container or image makes the batch fail.
+_sbox_docker_inspect_apps() {
+  local -n _images=$1 _running=$2 _ids=$3
+  shift 3
+  local row app image state id tags digests ref
+  local -a targets=() refs=() names=()
+  local -A seen=()
+  for row in "$@"; do
+    read -r app image state <<<"${row}"
+    # Only "same" needs a local comparison in the check report.
+    [[ -z "${state}" || "${state}" == same ]] || continue
+    targets+=("${app}")
+    if [[ -z "${seen[${image}]:-}" ]]; then
+      refs+=("${image}")
+      seen[${image}]=1
+    fi
+  done
+  ((${#targets[@]})) || return 0
+  while IFS='|' read -r app id state; do
+    app=${app#/}
+    _images["${app}"]=${id}
+    _running["${app}"]=${state}
+  done < <(docker inspect --type container -f '{{.Name}}|{{.Image}}|{{.State.Running}}' "${targets[@]}" 2>/dev/null || true)
+  while IFS='|' read -r id tags digests; do
+    read -ra names <<<"${tags} ${digests}"
+    for ref in "${names[@]}"; do
+      _ids["${ref}"]=${id}
+    done
+  done < <(docker image inspect -f '{{.Id}}|{{join .RepoTags " "}}|{{join .RepoDigests " "}}' "${refs[@]}" 2>/dev/null || true)
+  # Overrides can use a spelling Docker normalizes (e.g. an omitted :latest).
+  for image in "${refs[@]}"; do
+    if [[ -z "${_ids["${image}"]:-}" ]]; then
+      _ids["${image}"]=$(docker image inspect -f '{{.Id}}' "${image}" 2>/dev/null) || _ids["${image}"]=""
+    fi
+  done
+}
+
 # sbox update --check: which Docker apps have a new image, nothing changed.
 sbox_docker_check_report() {
-  local app image state note cur id n=0 news=()
+  local app image state note cur id row news=() rows=()
+  local -A cur_img=() cur_run=() image_ids=()
   printf 'Docker images (compared with the image servers; nothing is downloaded):\n'
-  while read -r app image state; do
-    n=$((n + 1))
+  mapfile -t rows < <(sbox_docker_image_states "$@")
+  _sbox_docker_inspect_apps cur_img cur_run image_ids "${rows[@]}"
+  for row in "${rows[@]}"; do
+    read -r app image state <<<"${row}"
     case "${state}" in
       same)
         note="up to date"
         # Pulled before, but the container still runs the older image (an
         # update that stopped half-way): the next update switches it.
-        cur=$(docker inspect -f '{{.Image}}' "${app}" 2>/dev/null) || cur=""
-        id=$(docker image inspect -f '{{.Id}}' "${image}" 2>/dev/null) || id=""
+        cur=${cur_img[${app}]:-}
+        id=${image_ids["${image}"]:-}
         if [[ -n "${cur}" && -n "${id}" && "${cur}" != "${id}" ]]; then
           note="new image downloaded, not running yet"
           news+=("${app}")
@@ -3707,8 +3779,8 @@ sbox_docker_check_report() {
       *) note="no answer from the image server (try again later)" ;;
     esac
     printf '  %-14s %-46s %s\n' "${app}" "${image}" "${note}"
-  done < <(sbox_docker_image_states "$@")
-  if ((n == 0)); then
+  done
+  if ((${#rows[@]} == 0)); then
     printf '  no Docker app is enabled\n'
   elif ((${#news[@]})); then
     printf 'Update them all: sudo sbox update    only one: sudo sbox update %s\n' "${news[0]}"
@@ -3760,7 +3832,8 @@ sbox_docker_app_backup() {
 
 # Steps 2-4 above, after the pull. Prints nothing on stdout.
 sbox_docker_update_apps() {
-  local app image cur new was_running
+  local app image cur new was_running row rows=()
+  local -A cur_img=() cur_run=() image_ids=()
   local -a same_apps=() new_apps=() held_apps=()
   while read -r app image; do
     [[ -n "${app}" ]] || continue
@@ -3768,12 +3841,18 @@ sbox_docker_update_apps() {
     if (($#)) && [[ " $* " != *" ${app} "* ]]; then
       continue
     fi
-    cur=$(docker inspect -f '{{.Image}}' "${app}" 2>/dev/null) || cur=""
-    new=$(docker image inspect -f '{{.Id}}' "${image}" 2>/dev/null) || new=""
+    rows+=("${app} ${image}")
+  done < <(_sbox_compose_images)
+  _sbox_docker_inspect_apps cur_img cur_run image_ids "${rows[@]}"
+  for row in "${rows[@]}"; do
+    read -r app image <<<"${row}"
+    cur=${cur_img[${app}]:-}
+    new=${image_ids["${image}"]:-}
+    was_running=${cur_run[${app}]:-}
     if [[ -z "${cur}" || -z "${new}" || "${cur}" == "${new}" ]]; then
       # sbox update <app> leaves an app the user stopped stopped (up -d
       # would start it); the whole update starts every enabled app.
-      if (($#)) && [[ "$(docker inspect -f '{{.State.Running}}' "${app}" 2>/dev/null)" == false ]]; then
+      if (($#)) && [[ "${was_running}" == false ]]; then
         log "${app} is stopped and has no new image: left stopped."
         continue
       fi
@@ -3786,7 +3865,6 @@ sbox_docker_update_apps() {
       new_apps+=("${app}")
       continue
     fi
-    was_running=$(docker inspect -f '{{.State.Running}}' "${app}" 2>/dev/null) || was_running=false
     sbox_compose stop "${app}"
     if [[ "${SBOX_UPDATE_NO_BACKUP:-0}" != 1 ]] && ! sbox_docker_app_backup "${app}"; then
       warn "Saving ~/docker/${app} failed, so ${app} stays on its old image. Free some space, then: sudo sbox update"
@@ -3802,7 +3880,7 @@ sbox_docker_update_apps() {
       sbox_compose up -d "${app}"
     fi
     new_apps+=("${app}")
-  done < <(_sbox_compose_images)
+  done
   if ! sbox_dry_run; then
     # Fold orphan cleanup into the settings refresh on a full update.
     # A targeted update must leave the rest of the project alone.
