@@ -139,6 +139,8 @@ See [src/docker/README.md](../src/docker/README.md) for Compose profiles, the `d
 | `sudo sbox update rclone [--check]` | Update rclone to the newest GitHub release |
 | `sudo sbox rollback` | Revert `/opt/sbox-pack` to `/opt/sbox-pack.prev` |
 | `sudo sbox logins [app...]` | Re-apply master logins to supported apps |
+| `sudo sbox backup [app...] [--output PATH]` | Back up Docker app configs (+ `~/website`) to `~/backup/backup-sbox.7z` |
+| `sudo sbox restore <archive.7z> [app...] [--yes]` | Restore Docker app configs on this or another server (prompts before overwriting non-empty folders) |
 | `sudo sbox adduser <name>` | Create an **FTP-only** user (no shell, SSH, or sudo) |
 | `sudo sbox deluser <name> [--keep-home]` | Remove an FTP-only user |
 | `sudo sbox passwd <name>` | Change an FTP user's password, or the master password everywhere |
@@ -188,6 +190,27 @@ sudo sbox hostname set new.example.com --no-letsencrypt --dry-run
 - **Old certificate cleanup:** if the previous hostname had a Let's Encrypt certificate that no config file references anymore, interactive mode asks whether to remove it (`--remove-old-cert` / `--keep-old-cert` non-interactively) so certbot does not fail renewing a domain that moved to another server.
 
 Manual follow-ups printed at the end: Syncthing's existing device name (`Actions → Settings → General → Device Name`), remote WireGuard peer configs if the endpoint was a hostname, the ruTorrent add-only door URL in browser add-ons, and bookmarks / FTP clients.
+
+### Backing up and migrating Docker apps
+
+`sudo sbox backup` and `sudo sbox restore` package Docker app configuration directories (`~/docker/<app>`, plus `~/website` when the `website` app is installed) into a single `0600` 7-Zip archive for disaster recovery or server-to-server migration:
+
+```bash
+sudo sbox backup                                        # all installed Docker apps -> ~/backup/backup-sbox.7z
+sudo sbox backup sonarr prowlarr --output /tmp/arr.7z   # specific apps to a custom path
+sudo sbox backup --dry-run                              # preview without stopping containers or writing files
+
+sudo sbox restore ~/backup/backup-sbox.7z               # restore apps present in the archive
+sudo sbox restore ~/backup/backup-sbox.7z sonarr        # restore only specific apps from the archive
+sudo sbox restore ~/backup/backup-sbox.7z --yes         # overwrite non-empty folders without asking
+sudo sbox restore ~/backup/backup-sbox.7z --dry-run     # preview what would be restored, asked, or skipped
+```
+
+- **Consistent snapshots without disturbing stopped apps:** `sbox backup` records which of the selected containers are currently running, stops only those while `7z` runs, and restarts that exact set afterwards (including on failure or `Ctrl+C`). Already-stopped containers stay stopped.
+- **What is excluded:** downloads and media (`~/Downloads`, `~/torrents`, `~/tv`, `~/docker/rtorrent/downloads/*`, etc.), `~/.config/rclone` (destination servers often keep their own `rclone.conf` for bulk data transfers), caches/logs (`docker/jellyfin/cache`, `docker/jellyfin/transcodes`, `logs`, `*.log` — note `logs` and `*.log` also apply inside `~/website`), and host-specific files (`~/docker/docker-compose.yml`, `~/docker/docker-compose.override.yml`, `~/docker/.env`, `docker/sftpgo/oidc.env`, `docker/sftpgo/ca-bundle.pem`, and `docker/rtorrent/passwd`).
+- **Safe, selective restore:** `sbox restore` validates every archive path before extracting anything (refusing absolute paths, `..` traversal, or entries below symlinks) and never touches or stops apps that are not in the archive. Apps in the archive that are not installed on the destination are skipped with an install hint.
+- **Empty vs. non-empty destination folders:** if an app's destination folder is missing or empty, `sbox restore` extracts it directly; if it already contains files, it asks `[y/N]` per app before replacing the folder (skipping it untouched on `n`, or overwriting without prompting with `--yes`). In unattended mode (`SBOX_NONINTERACTIVE=1`), non-empty folders are skipped unless `--yes` is passed.
+- **Destination host fix-ups:** after restoring, `sbox restore` keeps the destination's Compose/env files, automatically regenerates SFTPGo's OIDC config + CA bundle, rTorrent's `passwd/` files, and qBittorrent's nginx Docker gateway bypass, and leaves previously stopped containers stopped until you start them. If the source master username differed, it prints a warning to check `/home/<user>/...` paths in app settings; when restoring only a subset of apps, note that restored API keys or download-client passwords may no longer match untouched apps.
 
 ### Managing fail2ban
 

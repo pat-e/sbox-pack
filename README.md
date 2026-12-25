@@ -36,6 +36,8 @@ sudo sbox                       # interactive app checklist (install / remove)
 sudo sbox install <app...>      # install one or more apps
 sudo sbox remove <app>          # remove an app (keeps config unless --purge)
 sudo sbox update [--check]      # update sbox-pack, apt packages, and containers
+sudo sbox backup [app...]       # back up Docker app configs (+ ~/website) to ~/backup/backup-sbox.7z
+sudo sbox restore <archive.7z>  # restore Docker app configs on this or another server
 sbox list                       # show installed and available apps
 sudo sbox adduser <name>        # create an FTP-only user
 sudo sbox wg peer add <name>    # add a WireGuard peer

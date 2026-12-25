@@ -31,6 +31,8 @@ Usage: sbox <command> [options]
   sbox update [--check]        update sbox-pack, packages and containers (see: sbox update --help)
   sbox rollback                switch back to /opt/sbox-pack.prev
   sbox logins [app...]         re-apply single sign-on / master logins for the apps
+  sbox backup [app...]         save the Docker apps' settings (and ~/website) in one archive
+  sbox restore <archive>       put them back, on this or another server
   sbox adduser <name>          create an FTP-only user (no shell, no SSH, no sudo)
   sbox deluser <name>          delete an FTP-only user
   sbox passwd <name>           change a password: the master's (everywhere) or an FTP-only user's
@@ -230,6 +232,119 @@ device name, WireGuard peers on your devices, bookmarks).
 Exit codes: 0 ok, 1 a step failed (e.g. Let's Encrypt: the server is renamed
 all the same, with a self-signed certificate), 2 usage.
 EOF
+}
+
+usage_backup() {
+  cat <<'EOF'
+Usage: sudo sbox backup [app...] [--output PATH] [--dry-run]
+
+Save the settings of the Docker apps (~/docker/<app>) in one 7-Zip archive,
+to keep or to move to another server (sudo sbox restore). Without apps: every
+installed Docker app. With the website app, ~/website is saved as well.
+
+The running containers of these apps are stopped while their files are saved
+and started again right after, also when something fails. A container that is
+already stopped stays stopped; other apps are not touched.
+
+Not in the archive:
+  - downloads and media (~/torrents, ~/Downloads, ~/tv, ...)
+  - what belongs to this server only: ~/docker/docker-compose.yml, .env and
+    docker-compose.override.yml, SFTPGo's sign-in settings, rTorrent's copies
+    of the web login
+  - logs, and Jellyfin's cache and transcodes
+  - rclone's settings (~/.config/rclone): copy them yourself if you need them
+
+-o, --output PATH  where to write it (default: ~/backup/backup-sbox.7z). An
+                   archive already there is replaced once the new one is done.
+--dry-run          show what would be saved and stopped; change nothing
+
+The archive holds the apps' keys and passwords (mode 0600): keep it private.
+EOF
+}
+
+usage_restore() {
+  cat <<'EOF'
+Usage: sudo sbox restore <archive.7z> [app...] [--yes] [--dry-run]
+
+Put the Docker apps of an archive made by sudo sbox backup back into
+~/docker/<app> (and ~/website). Without apps: every app in the archive that is
+installed on this server. Install the others first (sudo sbox install <app>);
+apps that are not in the archive are never touched.
+
+An app whose folder is missing or empty is restored without a question. When
+there is something in it, sbox restore asks first; yes replaces the whole
+folder (files that are not in the archive are gone). Unattended
+(SBOX_NONINTERACTIVE=1) such an app is skipped unless --yes is given.
+
+Running containers of the restored apps are stopped and started again; a
+stopped container stays stopped. This server's own files stay (Compose file,
+.env), and SFTPGo's sign-in, rTorrent's login files and qBittorrent's login
+bypass are set for this server again.
+
+The whole archive is checked before anything is changed: a path that leads
+outside these folders refuses it.
+
+-y, --yes   replace folders that are not empty without asking
+--dry-run   show what would be restored, asked and stopped; change nothing
+
+Exit codes: 0 ok, 1 error or a setting of this server could not be refreshed
+(the summary names the command for it), 2 usage.
+EOF
+}
+
+cmd_backup() {
+  local output=""
+  local -a apps=()
+  while (($#)); do
+    case "$1" in
+      -h | --help)
+        usage_backup
+        return 0
+        ;;
+      -o | --output)
+        [[ $# -ge 2 && -n "$2" ]] || usage_error "$1 needs a path"
+        output=$2
+        shift
+        ;;
+      --output=*)
+        output=${1#--output=}
+        [[ -n "${output}" ]] || usage_error "--output needs a path"
+        ;;
+      --dry-run) export SBOX_DRY_RUN=1 ;;
+      -*) usage_error "unknown option for sbox backup: $1" ;;
+      "") usage_error "empty app name" ;;
+      *) apps+=("$1") ;;
+    esac
+    shift
+  done
+  sbox_backup "${output}" "${apps[@]}"
+}
+
+cmd_restore() {
+  local archive="" yes=0
+  local -a apps=()
+  while (($#)); do
+    case "$1" in
+      -h | --help)
+        usage_restore
+        return 0
+        ;;
+      -y | --yes) yes=1 ;;
+      --dry-run) export SBOX_DRY_RUN=1 ;;
+      -*) usage_error "unknown option for sbox restore: $1" ;;
+      "") usage_error "empty argument. See sbox restore --help" ;;
+      *)
+        if [[ -z "${archive}" ]]; then
+          archive=$1
+        else
+          apps+=("$1")
+        fi
+        ;;
+    esac
+    shift
+  done
+  [[ -n "${archive}" ]] || usage_error "sbox restore needs an archive. See sbox restore --help"
+  sbox_restore "${archive}" "${yes}" "${apps[@]}"
 }
 
 cmd_hostname() {
@@ -1117,6 +1232,14 @@ main() {
     hostname)
       shift
       cmd_hostname "$@"
+      ;;
+    backup)
+      shift
+      cmd_backup "$@"
+      ;;
+    restore)
+      shift
+      cmd_restore "$@"
       ;;
     passwd)
       shift
