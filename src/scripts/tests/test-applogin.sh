@@ -654,9 +654,11 @@ grep -q 'no update of its own' /tmp/unginx.out || { cat /tmp/unginx.out; fail "s
 docker stop prowlarr >/dev/null
 sbox update prowlarr >/tmp/uprowlarr.out 2>&1 || { tail -n 20 /tmp/uprowlarr.out; fail "sbox update prowlarr (stopped)"; }
 [ "$(docker inspect -f '{{.State.Running}}' prowlarr)" = false ] || { cat /tmp/uprowlarr.out; fail "sbox update prowlarr started a stopped prowlarr"; }
+upd
+[ "$(docker inspect -f '{{.State.Running}}' prowlarr)" = false ] && [ "$(docker inspect -f '{{.State.Running}}' sonarr)" = true ] || { cat /tmp/upd.out; fail "a full Docker update started a stopped prowlarr"; }
 docker start prowlarr >/dev/null
 wait_apps
-ok "image check: nothing pulled when every image is current (update in ${nopull_s} s); sbox update --check lists only sonarr's new image and downloads nothing; sbox update sonarr pulls and switches only sonarr; a stopped app stays stopped; sbox update nginx refused"
+ok "image check: nothing pulled when every image is current (update in ${nopull_s} s); sbox update --check lists only sonarr's new image and downloads nothing; sbox update sonarr pulls and switches only sonarr; a stopped app stays stopped, also in a full update; sbox update nginx refused"
 
 # An image server refusing downloads (lscr.io: "error from registry:
 # retry-after"): update-docker.sh tries again (SBOX_PULL_WAITS shortens the

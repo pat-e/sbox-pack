@@ -6,12 +6,13 @@
 # check, nothing downloaded) and pulls only those. Per app: only an app with
 # a new image is stopped, saved as ~/backup/docker/<app>-before-update.7z
 # and started on the new image (sbox_docker_update_apps); containers whose
-# settings changed are recreated, the rest keep running. Removes containers
+# settings changed are recreated, the rest keep running. An app you stopped
+# is never started: its container is recreated on the new image (saved
+# first) or the changed settings, and stays stopped. Removes containers
 # no longer in the file and deletes dangling images. A pull the image
 # server refuses is tried twice more (20 s, 60 s); then the apps whose image
 # arrived are updated and the run ends with an error.
 # With app names, only those apps are checked, pulled and updated.
-# Stopped apps in that selection stay stopped even when their image changes.
 # --check only shows which apps have a new image and changes nothing.
 # sbox update runs it (sbox update <app>, sbox update --check too); by hand:
 # sudo update-docker.sh. Compose runs as the master user.

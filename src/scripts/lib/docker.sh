@@ -200,6 +200,29 @@ sbox_compose() {
   (cd "${dir}" && runuser -u "${user}" -- docker compose "$@")
 }
 
+# The project's services whose container exists but does not run, one per
+# line: stopped by the user (exited), or re-created while stopped and not
+# started since (created; Compose's `ps --status exited` misses those).
+# `sbox update` never starts them. By Compose's labels, so a service from
+# docker-compose.override.yml without a container_name counts as well.
+_sbox_docker_stopped_services() {
+  local out
+  out=$(docker ps -a --filter label=com.docker.compose.project=sbox \
+    --filter label=com.docker.compose.oneoff=False \
+    --format '{{.Label "com.docker.compose.service"}} {{.State}}') ||
+    die "could not ask Docker which containers are stopped."
+  awk 'NF { all[$1] = 1 }
+    $2 == "running" || $2 == "restarting" || $2 == "paused" { up[$1] = 1 }
+    END { for (s in all) if (!(s in up)) print s }' <<<"${out}" | sort
+}
+
+# 0 when app $1 has a container that does not run (no container: 1).
+_sbox_docker_app_stopped() {
+  local -a stopped=()
+  sbox_capture_lines stopped _sbox_docker_stopped_services
+  [[ " ${stopped[*]} " == *" $1 "* ]]
+}
+
 # The shared part of a Docker app's install script. $1 = app id (= service
 # = profile); the rest are data directories to create for the master user
 # before the first start (Docker would create a missing bind-mount source
@@ -485,9 +508,10 @@ _sbox_wait_url() {
 # (the folder is mounted at the same path; qBittorrent does not expand "~").
 # Only replaces the image's defaults or a "~" path, never the user's choice.
 # The container rewrites its file when it stops, so it is stopped first, and
-# only when a change is due. sbox_app_login does it in its own stop window.
+# only when a change is due (and started again only if it ran). sbox_app_login
+# does it in its own stop window.
 sbox_qbt_save_path() {
-  local conf
+  local conf was_stopped=0
   conf="$(sbox_docker_dir)/qbittorrent/qBittorrent/qBittorrent.conf"
   [[ -f "${conf}" ]] || return 0
   if ! _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent" --check; then
@@ -498,9 +522,10 @@ sbox_qbt_save_path() {
     log "Would set qBittorrent's default save path to $(sbox_master_home)/torrents/qbittorrent."
     return 0
   fi
-  sbox_compose stop qbittorrent
+  ! _sbox_docker_app_stopped qbittorrent || was_stopped=1
+  ((was_stopped)) || sbox_compose stop qbittorrent
   _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent"
-  sbox_compose start qbittorrent
+  ((was_stopped)) || sbox_compose start qbittorrent
   log "qBittorrent's default save path is $(sbox_master_home)/torrents/qbittorrent."
 }
 
@@ -509,11 +534,12 @@ sbox_qbt_save_path() {
 # once per marker file): also insecureAdminAccess (no "GUI has no password"
 # warning: nginx's login sits in front) and new folders under ~/sync as a
 # full path (Syncthing's "~" is /config in the container). Syncthing rewrites
-# config.xml itself, so it is stopped first, and only when a change is due.
+# config.xml itself, so it is stopped first, and only when a change is due; a
+# Syncthing that was stopped already stays stopped.
 # Sets SBOX_SYNCTHING_CHANGED to 1 when it changed config.xml, else 0 (the
 # callers word their message by it).
 sbox_syncthing_setup() {
-  local first=${1:-} conf home
+  local first=${1:-} conf home was_stopped=0
   local -a opts=()
   conf="$(sbox_docker_dir)/syncthing/config.xml"
   home=$(sbox_master_home)
@@ -526,9 +552,10 @@ sbox_syncthing_setup() {
   SBOX_SYNCTHING_CHANGED=0
   # Nothing to change: no restart and no message (the caller says what holds).
   _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}" --check || return 0
-  sbox_compose stop syncthing
+  ! _sbox_docker_app_stopped syncthing || was_stopped=1
+  ((was_stopped)) || sbox_compose stop syncthing
   _sbox_applogin syncthing-setup "${conf}" "${home}" "${opts[@]}"
-  sbox_compose start syncthing
+  ((was_stopped)) || sbox_compose start syncthing
   SBOX_SYNCTHING_CHANGED=1
 }
 
@@ -756,13 +783,17 @@ sbox_docker_networks() {
 }
 
 # The Compose networks follow SBOX_DOCKER_IPV6. Compose re-creates a network
-# whose settings changed, but only together with every container on it, so
-# this brings all enabled apps up once (each restarts); apps that were
-# stopped are stopped again. qBittorrent's login bypass follows the IPv4
-# gateway if it moved. No network yet: the first `up` creates it right.
+# whose settings changed, but only when the command covers every service on
+# it. So `up --no-start` for the whole project switches the networks (it stops
+# the running containers and starts none), then the apps that ran are started;
+# apps that were stopped never start. Compose also takes a stopped container
+# off the old network without connecting it to the new one, so those are
+# re-created, or a later `docker compose start` would run them without any
+# network. qBittorrent's login bypass follows the IPv4 gateway if it moved.
+# No network yet: the first `up` creates it right.
 sbox_docker_network_sync() {
-  local want=false onoff=off have gw_old gw_new net differ=0
-  local -a stopped=() nets=()
+  local want=false onoff=off have gw_old gw_new net differ=0 svc rc=0
+  local -a stopped=() stopped_enabled=() nets=() services=() to_start=()
   if sbox_docker_ipv6; then
     want=true onoff=on
   fi
@@ -776,13 +807,24 @@ sbox_docker_network_sync() {
     log "No Docker app is enabled; the next one re-creates the networks with IPv6 ${onoff}."
     return 0
   fi
-  log "The Docker networks switch IPv6 ${onoff}: every container restarts once."
+  log "The Docker networks switch IPv6 ${onoff}: every running container restarts once; stopped ones stay stopped."
   sbox_dry_run && return 0
   _sbox_compose_config_cache_clear
   gw_old=$(sbox_docker_gateway) || gw_old=""
-  sbox_capture_lines stopped sbox_compose ps --all --status exited --services
-  sbox_compose up -d
-  ((${#stopped[@]} == 0)) || sbox_compose stop "${stopped[@]}"
+  sbox_capture_lines stopped _sbox_docker_stopped_services
+  sbox_capture_lines services sbox_compose_query config --services
+  for svc in "${services[@]}"; do
+    if [[ " ${stopped[*]} " == *" ${svc} "* ]]; then
+      stopped_enabled+=("${svc}")
+    else
+      to_start+=("${svc}")
+    fi
+  done
+  # A failure half-way must not leave the apps that ran down.
+  sbox_compose up --no-start || rc=$?
+  ((${#to_start[@]} == 0)) || sbox_compose up -d --no-deps "${to_start[@]}" || rc=$?
+  ((rc == 0)) || die "docker compose could not switch the Docker networks (see above)."
+  ((${#stopped_enabled[@]} == 0)) || sbox_compose up --no-start --no-deps --force-recreate "${stopped_enabled[@]}"
   sbox_docker_networks_prune
   sbox_capture_lines nets sbox_docker_networks
   for net in "${nets[@]}"; do
@@ -794,7 +836,7 @@ sbox_docker_network_sync() {
     log "The network's IPv4 gateway moved (${gw_old:-?} -> ${gw_new:-?}); qBittorrent's bypass for nginx follows."
     sbox_app_sso qbittorrent
   fi
-  sbox_note "Docker networks: IPv6 ${onoff}; every container was restarted once."
+  sbox_note "Docker networks: IPv6 ${onoff}; every container was restarted once${stopped_enabled[*]:+ (left stopped: ${stopped_enabled[*]})}."
 }
 
 # Every app container on exactly the networks the compose file names for it
@@ -892,9 +934,10 @@ sbox_docker_networks_prune() {
 }
 
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
-# (migration 0005 runs it). No-op for apps without single sign-on.
+# (migration 0005 runs it). No-op for apps without single sign-on. Where only
+# files change (qBittorrent, Syncthing, SFTPGo) a stopped app stays stopped.
 sbox_app_sso() {
-  local app=$1 dir label gw
+  local app=$1 dir label gw was_stopped=0
   case " ${SBOX_SSO_APPS} " in *" ${app} "*) ;; *) return 0 ;; esac
   label=$(sbox_app_field "${app}" label)
   if sbox_dry_run; then
@@ -920,11 +963,17 @@ sbox_app_sso() {
       ;;
     qbittorrent)
       local conf="${dir}/qbittorrent/qBittorrent/qBittorrent.conf"
+      ! _sbox_docker_app_stopped qbittorrent || was_stopped=1
+      if ((was_stopped)) && [[ ! -f "${conf}" ]]; then
+        # Only a running qBittorrent writes the file; do not wait for it.
+        sbox_note "qBittorrent is stopped and has no settings yet. Start it, then run: sudo sbox logins qbittorrent"
+        return 0
+      fi
       _sbox_wait_file "${conf}" 120 || _sbox_container_wait_fail qbittorrent "qBittorrent did not create ${conf}."
       gw=$(sbox_docker_gateway) || die "could not read the Docker gateway of sbox_default."
-      sbox_compose stop qbittorrent
+      ((was_stopped)) || sbox_compose stop qbittorrent
       _sbox_applogin qbittorrent-bypass "${conf}" "${gw}/32"
-      sbox_compose start qbittorrent
+      ((was_stopped)) || sbox_compose start qbittorrent
       ;;
   esac
   sbox_note "${label}: no second login; the web login is enough (single sign-on)."
@@ -1023,9 +1072,10 @@ sbox_sftpgo_oidc_refresh() {
 # master user's record in sftpgo.db (new, or updated with the shares kept),
 # the container recreated on the new settings, and a check that SFTPGo came
 # up with the OpenID button. SFTPGo exits at start when Authelia's discovery
-# document cannot be fetched, hence the check and the logs in the error.
+# document cannot be fetched, hence the check and the logs in the error. A
+# stopped SFTPGo gets all of it too, but is not started (so not checked).
 sbox_sftpgo_oidc_setup() {
-  local user dir url rc=0 page
+  local user dir url rc=0 page was_stopped=0
   if sbox_dry_run; then
     log "Would set up SFTPGo's OpenID Connect sign-in through Authelia and the master user's record."
     return 0
@@ -1037,12 +1087,18 @@ sbox_sftpgo_oidc_setup() {
   user=$(master_user)
   dir="$(sbox_docker_dir)/sftpgo"
   url="http://127.0.0.1:8089/sftpgo"
-  sbox_compose stop sftpgo
+  ! _sbox_docker_app_stopped sftpgo || was_stopped=1
+  ((was_stopped)) || sbox_compose stop sftpgo
   _sbox_applogin sftpgo-loaddata "${dir}/.load.json" "${user}"
   sbox_compose run --rm --no-deps -T sftpgo sftpgo initprovider \
     --loaddata-from /var/lib/sftpgo/.load.json --loaddata-mode 0 --loaddata-clean >/dev/null 2>&1 || rc=$?
   rm -f -- "${dir}/.load.json"
   ((rc == 0)) || die "SFTPGo initprovider could not create the record of ${user}."
+  if ((was_stopped)); then
+    sbox_compose up --no-start --no-deps --force-recreate sftpgo
+    sbox_note "SFTPGo is stopped and stays stopped; its sign-in through Authelia is set up for its next start."
+    return 0
+  fi
   sbox_compose up -d --force-recreate sftpgo
   if ! _sbox_wait_url "${url}/static/favicon.png" 120; then
     _sbox_container_wait_fail sftpgo "SFTPGo did not start with the OpenID settings (it needs https://$(sbox_authelia_host)/authelia reachable from the container; see: docker logs sftpgo)."
@@ -1376,10 +1432,15 @@ sbox_docker_app_remove() {
 #   3. Only an app with a new image is stopped, its ~/docker/<app> saved as
 #      ~/backup/docker/<app>-before-update.7z (7-Zip; one archive per app,
 #      replaced only when the new one is complete; 0600, the master's: it
-#      holds the app's keys). Targeted updates recreate a stopped app on
-#      the new image without starting it.
-#   4. docker compose up -d for the other apps only recreates a container
-#      whose settings changed; untouched apps keep running.
+#      holds the app's keys) and started on the new image.
+#   4. docker compose up -d for the other running (or not yet created) apps
+#      only recreates a container whose settings changed; untouched apps keep
+#      running. A full update also removes containers no longer in the file.
+# An app the user stopped is never started, on a full update or a targeted
+# one: `up --no-start` recreates its container on the new image (after the
+# backup) or on changed settings, and leaves it stopped. `up -d` always gets
+# app names, and --no-deps, so it cannot start a stopped app that another
+# one names in depends_on (docker-compose.override.yml).
 # A failed backup leaves that app on its old image (with a warning); the
 # other apps update. SBOX_UPDATE_NO_BACKUP=1 (sbox update --no-backup)
 # skips the backups. Restore: docker/README.md.
@@ -1449,8 +1510,8 @@ sbox_docker_image_states() {
 # Inspect a snapshot of "app image [state]" rows. Docker still prints the
 # objects it found when a missing container or image makes the batch fail.
 _sbox_docker_inspect_apps() {
-  local -n _images=$1 _running=$2 _ids=$3
-  shift 3
+  local -n _images=$1 _ids=$2
+  shift 2
   local row app image state id tags digests ref
   local -a targets=() refs=() names=()
   local -A seen=()
@@ -1465,11 +1526,10 @@ _sbox_docker_inspect_apps() {
     fi
   done
   ((${#targets[@]})) || return 0
-  while IFS='|' read -r app id state; do
+  while IFS='|' read -r app id; do
     app=${app#/}
     _images["${app}"]=${id}
-    _running["${app}"]=${state}
-  done < <(docker inspect --type container -f '{{.Name}}|{{.Image}}|{{.State.Running}}' "${targets[@]}" 2>/dev/null || true)
+  done < <(docker inspect --type container -f '{{.Name}}|{{.Image}}' "${targets[@]}" 2>/dev/null || true)
   while IFS='|' read -r id tags digests; do
     read -ra names <<<"${tags} ${digests}"
     for ref in "${names[@]}"; do
@@ -1487,10 +1547,10 @@ _sbox_docker_inspect_apps() {
 # sbox update --check: which Docker apps have a new image, nothing changed.
 sbox_docker_check_report() {
   local app image state note cur id row news=() rows=()
-  local -A cur_img=() cur_run=() image_ids=()
+  local -A cur_img=() image_ids=()
   printf 'Docker images (compared with the image servers; nothing is downloaded):\n'
   mapfile -t rows < <(sbox_docker_image_states "$@")
-  _sbox_docker_inspect_apps cur_img cur_run image_ids "${rows[@]}"
+  _sbox_docker_inspect_apps cur_img image_ids "${rows[@]}"
   for row in "${rows[@]}"; do
     read -r app image state <<<"${row}"
     case "${state}" in
@@ -1566,9 +1626,9 @@ sbox_docker_app_backup() {
 
 # Steps 2-4 above, after the pull. Prints nothing on stdout.
 sbox_docker_update_apps() {
-  local app image cur new was_running row rows=()
-  local -A cur_img=() cur_run=() image_ids=()
-  local -a same_apps=() new_apps=() held_apps=()
+  local app image cur new was_running row rows=() orphans=()
+  local -A cur_img=() image_ids=()
+  local -a stopped=() same_apps=() same_stopped=() new_apps=() held_apps=() left_stopped=()
   while read -r app image; do
     [[ -n "${app}" ]] || continue
     # sbox update <app>: only the apps named ($@).
@@ -1577,25 +1637,34 @@ sbox_docker_update_apps() {
     fi
     rows+=("${app} ${image}")
   done < <(_sbox_compose_images)
-  _sbox_docker_inspect_apps cur_img cur_run image_ids "${rows[@]}"
+  _sbox_docker_inspect_apps cur_img image_ids "${rows[@]}"
+  sbox_capture_lines stopped _sbox_docker_stopped_services
   for row in "${rows[@]}"; do
     read -r app image <<<"${row}"
     cur=${cur_img[${app}]:-}
     new=${image_ids["${image}"]:-}
-    was_running=${cur_run[${app}]:-}
+    # An app without a container (never created, removed) counts as running:
+    # it is created and started.
+    was_running=true
+    if [[ " ${stopped[*]} " == *" ${app} "* ]]; then
+      was_running=false
+      left_stopped+=("${app}")
+    fi
     if [[ -z "${cur}" || -z "${new}" || "${cur}" == "${new}" ]]; then
-      # sbox update <app> leaves an app the user stopped stopped (up -d
-      # would start it); the whole update starts every enabled app.
-      if (($#)) && [[ "${was_running}" == false ]]; then
-        log "${app} is stopped and has no new image: left stopped."
-        continue
+      if [[ "${was_running}" == true ]]; then
+        same_apps+=("${app}")
+      else
+        same_stopped+=("${app}")
       fi
-      same_apps+=("${app}")
       continue
     fi
     log "${app}: new image (${image})."
     if sbox_dry_run; then
-      log "Would stop ${app}, save ~/docker/${app} and recreate it on the new image."
+      if [[ "${was_running}" == true ]]; then
+        log "Would stop ${app}, save ~/docker/${app} and recreate it on the new image."
+      else
+        log "Would save ~/docker/${app} and recreate it on the new image without starting it (it is stopped)."
+      fi
       new_apps+=("${app}")
       continue
     fi
@@ -1608,24 +1677,28 @@ sbox_docker_update_apps() {
       held_apps+=("${app}")
       continue
     fi
-    if (($#)) && [[ "${was_running}" == false ]]; then
-      sbox_compose up --no-start --no-deps "${app}"
+    if [[ "${was_running}" == true ]]; then
+      sbox_compose up -d --no-deps "${app}"
     else
-      sbox_compose up -d "${app}"
+      sbox_compose up --no-start --no-deps "${app}"
     fi
     new_apps+=("${app}")
   done
   if ! sbox_dry_run; then
-    # Fold orphan cleanup into the settings refresh on a full update.
+    # Fold orphan cleanup into the first settings refresh of a full update.
     # A targeted update must leave the rest of the project alone.
-    if (($#)); then
-      ((${#same_apps[@]} == 0)) || sbox_compose up -d "${same_apps[@]}"
-    elif ((${#same_apps[@]})); then
-      sbox_compose up -d --remove-orphans "${same_apps[@]}"
-    else
-      # Don't switch an app whose backup failed to its new image.
-      sbox_compose up -d --remove-orphans --no-recreate
+    (($#)) || orphans=(--remove-orphans)
+    if ((${#same_apps[@]})); then
+      sbox_compose up -d "${orphans[@]}" --no-deps "${same_apps[@]}"
+      orphans=()
     fi
+    if ((${#same_stopped[@]})); then
+      sbox_compose up --no-start "${orphans[@]}" --no-deps "${same_stopped[@]}"
+      orphans=()
+    fi
+    # Neither: only the orphans. --no-recreate keeps an app whose backup
+    # failed on its old image, --no-start keeps stopped apps stopped.
+    ((${#orphans[@]} == 0)) || sbox_compose up --no-start "${orphans[@]}" --no-recreate
   fi
   # SABnzbd's nginx location follows its version (5.2.0 needs another one,
   # sbox_sabnzbd_nginx_src): switched right after a new image, both ways.
@@ -1650,6 +1723,7 @@ sbox_docker_update_apps() {
   else
     log "No Docker app has a new image."
   fi
+  ((${#left_stopped[@]} == 0)) || log "Stopped before the update, left stopped: ${left_stopped[*]} (start them from the dashboard, or in ~/docker: docker compose start ${left_stopped[*]})."
   ((${#held_apps[@]} == 0)) || sbox_note "Not updated (backup failed): ${held_apps[*]}."
 }
 

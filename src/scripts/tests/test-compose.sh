@@ -290,8 +290,12 @@ batch_stubs=$(cat <<'TEST'
   docker() {
     if [[ $1 == inspect ]]; then
       echo "${1} ${2} ${3} ${*:6}" >>"$STUB_LOG"
-      printf '%s\n' '/beta|old|false' '/alpha|current|true'
+      printf '%s\n' '/beta|old' '/alpha|current'
       return 1
+    fi
+    if [[ $1 == ps ]]; then
+      printf '%s\n' 'beta exited' 'alpha running'
+      return 0
     fi
     echo "images ${*:5}" >>"$STUB_LOG"
     if [[ $4 == '{{.Id}}' ]]; then
@@ -309,7 +313,7 @@ helper "${batch_stubs}
 images busybox:1.37 jlesage/jdownloader-2:latest
 stop beta
 up --no-start --no-deps beta
-up -d alpha gamma' ]] || fail "update calls: $(cat "${work}/log")"
+up -d --no-deps alpha gamma' ]] || fail "update calls: $(cat "${work}/log")"
 ok "targeted updates batch selected containers and unique images, including missing containers"
 
 : >"${work}/log"
@@ -322,33 +326,227 @@ images custom' ]] || fail "check calls: $(cat "${work}/log")"
 grep -q 'beta .*new image downloaded, not running yet' "${work}/out" || fail "check missed downloaded image"
 ok "check matches digests and retries only unmatched image names"
 
-# Record only Compose calls. A changed image exercises the per-app pass,
-# while the project-wide pass must collect orphans exactly once.
-update_calls() {
+# update_case <project> [app...]: sbox_docker_update_apps [app...] with only
+# the Compose calls recorded (in ${calls}). <project> describes the enabled
+# apps as "name:image:state ...": image same | new (the container runs an
+# older one), state running | exited | created | none (no container).
+# UPDATE_ENV sets variables, HOLD=<app> makes that app's backup fail.
+UPDATE_ENV="SBOX_UPDATE_NO_BACKUP=1"
+HOLD=""
+update_case() {
+  local project=$1
+  shift
   : >"${work}/log"
   helper "
-    _sbox_compose_images() { echo 'alpha image'; }
+    project='${project}'
+    $(cat <<'TEST'
+    _sbox_compose_images() { local a; for a in ${project}; do echo "${a%%:*} img-${a%%:*}"; done; }
     docker() {
-      case \"\$*\" in
-        'image inspect '*) echo '$1|image|' ;;
-        *) echo '/alpha|current|$2' ;;
+      local a name image state
+      for a in ${project}; do
+        IFS=: read -r name image state <<<"${a}"
+        case "$*" in
+          'image inspect '*) echo "current|img-${name}|" ;;
+          'ps '*) [[ ${state} == none ]] || echo "${name} ${state}" ;;
+          'inspect '*)
+            [[ ${state} != none ]] || continue
+            if [[ ${image} == new ]]; then echo "/${name}|old"; else echo "/${name}|current"; fi
+            ;;
+          *) echo "unexpected: docker $*" >>"$STUB_LOG" ;;
+        esac
+      done
+    }
+    sbox_compose() { echo "$*" >>"$STUB_LOG"; }
+TEST
+)
+    sbox_docker_app_backup() { echo \"backup \$1\" >>\"\$STUB_LOG\"; [[ \$1 != '${HOLD}' ]]; }
+    export ${UPDATE_ENV}
+    sbox_docker_update_apps $*
+  " || fail "update (${project}): $(cat "${work}/out")"
+  calls=$(<"${work}/log")
+  # Whatever the case: no `up` that starts containers names a stopped app,
+  # and none is project-wide (that would start every stopped app).
+  local call a
+  while read -r call; do
+    [[ "${call}" == up\ * && "${call}" != *--no-start* ]] || continue
+    [[ "${call}" == *" --no-deps "* ]] || fail "update (${project}): up could start a dependency: ${call}"
+    [[ "${call##* }" != -* ]] || fail "update (${project}): project-wide up -d: ${call}"
+    for a in ${project}; do
+      [[ "${a}" != *:exited && "${a}" != *:created ]] || [[ " ${call} " != *" ${a%%:*} "* ]] ||
+        fail "update (${project}): starts the stopped ${a%%:*}: ${call}"
+    done
+  done <<<"${calls}"
+}
+expect() { [[ "${calls}" == "$2" ]] || fail "$1: ${calls}"; }
+
+# Full update, no new image.
+update_case 'alpha:same:running beta:same:running'
+expect "full, all running" 'up -d --remove-orphans --no-deps alpha beta'
+update_case 'alpha:same:exited beta:same:created'
+expect "full, all stopped" 'up --no-start --remove-orphans --no-deps alpha beta'
+grep -q 'left stopped: alpha beta' "${work}/out" || fail "full, all stopped: not said: $(cat "${work}/out")"
+update_case 'alpha:same:exited beta:same:running gamma:same:none delta:same:created'
+expect "full, mixed" 'up -d --remove-orphans --no-deps beta gamma
+up --no-start --no-deps alpha delta'
+ok "full update without new images: running and missing apps up -d, stopped ones (exited, created) only refreshed with --no-start, orphans removed once"
+
+# Full update, new images.
+update_case 'alpha:new:running'
+expect "full, all images new" 'stop alpha
+up -d --no-deps alpha
+up --no-start --remove-orphans --no-recreate'
+update_case 'alpha:new:exited beta:new:created'
+expect "full, all stopped, images new" 'stop alpha
+up --no-start --no-deps alpha
+stop beta
+up --no-start --no-deps beta
+up --no-start --remove-orphans --no-recreate'
+update_case 'alpha:new:exited beta:new:running gamma:same:exited delta:same:running'
+expect "full, mixed, images new" 'stop alpha
+up --no-start --no-deps alpha
+stop beta
+up -d --no-deps beta
+up -d --remove-orphans --no-deps delta
+up --no-start --no-deps gamma'
+update_case 'alpha:new:running beta:same:exited'
+expect "full, new image next to a stopped app" 'stop alpha
+up -d --no-deps alpha
+up --no-start --remove-orphans --no-deps beta'
+update_case 'alpha:new:running beta:new:exited'
+expect "full, every image new, one app stopped" 'stop alpha
+up -d --no-deps alpha
+stop beta
+up --no-start --no-deps beta
+up --no-start --remove-orphans --no-recreate'
+ok "full update with new images: stopped apps recreated without a start, orphan cleanup starts nothing"
+
+# A failed backup: the app stays on its old image, running or stopped.
+UPDATE_ENV="SBOX_UPDATE_NO_BACKUP=0" HOLD=alpha
+update_case 'alpha:new:running beta:new:exited'
+expect "held running app" 'stop alpha
+backup alpha
+start alpha
+stop beta
+backup beta
+up --no-start --no-deps beta
+up --no-start --remove-orphans --no-recreate'
+update_case 'alpha:new:exited beta:same:exited'
+expect "held stopped app" 'stop alpha
+backup alpha
+up --no-start --remove-orphans --no-deps beta'
+UPDATE_ENV="SBOX_UPDATE_NO_BACKUP=1" HOLD=""
+ok "failed backup: the app keeps its old image and its state, also through the orphan cleanup"
+
+# Targeted updates: only the named apps, no orphan cleanup.
+update_case 'alpha:same:running beta:same:exited' alpha
+expect "targeted, running" 'up -d --no-deps alpha'
+update_case 'alpha:same:exited beta:same:running' alpha
+expect "targeted, stopped" 'up --no-start --no-deps alpha'
+update_case 'alpha:new:exited beta:same:running' alpha
+expect "targeted, stopped, new image" 'stop alpha
+up --no-start --no-deps alpha'
+update_case 'alpha:new:running beta:new:exited' alpha
+expect "targeted, new image" 'stop alpha
+up -d --no-deps alpha'
+UPDATE_ENV="SBOX_DRY_RUN=1"
+update_case 'alpha:new:exited beta:new:running gamma:same:exited'
+expect "dry run" ''
+grep -q 'recreate it on the new image without starting it' "${work}/out" || fail "dry run: $(cat "${work}/out")"
+UPDATE_ENV="SBOX_UPDATE_NO_BACKUP=1"
+ok "targeted updates keep stopped apps stopped and leave the rest alone; --dry-run calls no Compose command"
+
+# The IPv6 switch re-creates the networks. alpha runs, beta was stopped,
+# qbittorrent was stopped and re-created since (created), gamma has no
+# container. The first Compose call switches the network and its gateway.
+sync_case() {
+  : >"${work}/log"
+  rm -f "${work}/switched"
+  mkdir -p "${work}/markers" "${dk}/qbittorrent/qBittorrent"
+  : >"${work}/markers/qbittorrent"
+  : >"${dk}/qbittorrent/qBittorrent/qBittorrent.conf"
+  helper "
+    qbt_state=$1
+    switched='${work}/switched'
+    $(cat <<'TEST'
+    sbox_docker_ipv6() { return 0; }
+    sbox_docker_networks() { echo sbox_default; }
+    sbox_docker_networks_prune() { :; }
+    sbox_app_field() { echo "$1"; }
+    sbox_compose_query() { printf '%s\n' alpha beta gamma qbittorrent; }
+    sbox_compose() { echo "$*" >>"$STUB_LOG"; : >"${switched}"; }
+    _sbox_applogin() { echo "applogin $1 $3" >>"$STUB_LOG"; }
+    docker() {
+      case "$*" in
+        'ps '*) printf '%s\n' 'alpha running' 'beta exited' "qbittorrent ${qbt_state}" 'orphan exited' ;;
+        *EnableIPv6*) if [[ -e "${switched}" ]]; then echo true; else echo false; fi ;;
+        *IPAM*) if [[ -e "${switched}" ]]; then echo '172.30.0.1 '; else echo '172.20.0.1 '; fi ;;
+        *) echo "unexpected: docker $*" >>"$STUB_LOG" ;;
       esac
     }
-    sbox_compose() { echo \"\$*\" >>\"\$STUB_LOG\"; }
-    SBOX_UPDATE_NO_BACKUP=1 sbox_docker_update_apps ${3:-}
-  " || fail "update: $(cat "${work}/out")"
+    sbox_docker_network_sync
+TEST
+)" || fail "network sync ($1): $(cat "${work}/out")"
   calls=$(<"${work}/log")
 }
-update_calls current true
-[[ "${calls}" == 'up -d --remove-orphans alpha' ]] || fail "full update: ${calls}"
-update_calls new true
-[[ "${calls}" == $'stop alpha\nup -d alpha\nup -d --remove-orphans --no-recreate' ]] || fail "all images changed: ${calls}"
-update_calls current true alpha
-[[ "${calls}" == 'up -d alpha' ]] || fail "targeted update: ${calls}"
-update_calls current false alpha
-[[ -z "${calls}" ]] || fail "stopped app: ${calls}"
-update_calls new false alpha
-[[ "${calls}" == $'stop alpha\nup --no-start --no-deps alpha' ]] || fail "stopped app with a new image: ${calls}"
-ok "only full updates remove orphans, targeted updates keep stopped apps stopped"
+for state in exited created; do
+  sync_case "${state}"
+  expect "network sync, qbittorrent ${state}" 'up --no-start
+up -d --no-deps alpha gamma
+up --no-start --no-deps --force-recreate beta qbittorrent
+applogin qbittorrent-bypass 172.30.0.1/32'
+done
+sync_case running
+expect "network sync, qbittorrent running" 'up --no-start
+up -d --no-deps alpha gamma qbittorrent
+up --no-start --no-deps --force-recreate beta
+stop qbittorrent
+applogin qbittorrent-bypass 172.30.0.1/32
+start qbittorrent'
+ok "network switch: stopped apps (exited, created) are re-created but never started; a stopped qBittorrent gets the new gateway without a start"
+
+# The helpers behind the login migrations (0004, 0005, 0035, 0036), which
+# sbox update runs as well: each restores the state it found.
+state_case() {
+  : >"${work}/log"
+  mkdir -p "${dk}/syncthing" "${dk}/sftpgo"
+  printf '<gui></gui>\n' >"${dk}/syncthing/config.xml"
+  helper "
+    state=$1
+    $(cat <<'TEST'
+    sbox_app_field() { echo "$1"; }
+    sbox_master_home() { echo /home/seed; }
+    sbox_docker_gateway() { echo 172.20.0.1; }
+    sbox_sftpgo_oidc_refresh() { :; }
+    sbox_authelia_host() { echo sbox.example.com; }
+    _sbox_wait_url() { :; }
+    curl() { echo oidc; }
+    sbox_compose() { echo "${*:1:4}" >>"$STUB_LOG"; }
+    _sbox_applogin() { echo "applogin $1" >>"$STUB_LOG"; }
+    docker() { printf '%s\n' "qbittorrent ${state}" "syncthing ${state}" "sftpgo ${state}"; }
+    sbox_qbt_save_path
+    sbox_app_sso qbittorrent
+    sbox_app_sso syncthing
+    sbox_app_sso sftpgo
+TEST
+)" || fail "app helpers ($1): $(cat "${work}/out")"
+  calls=$(grep -v '^applogin' "${work}/log")
+  [[ $(grep -c '^applogin' "${work}/log") == 6 ]] || fail "app helpers ($1): settings not applied: $(cat "${work}/log")"
+}
+for state in exited created; do
+  state_case "${state}"
+  expect "app helpers, ${state}" 'run --rm --no-deps -T
+up --no-start --no-deps --force-recreate'
+done
+state_case running
+expect "app helpers, running" 'stop qbittorrent
+start qbittorrent
+stop qbittorrent
+start qbittorrent
+stop syncthing
+start syncthing
+stop sftpgo
+run --rm --no-deps -T
+up -d --force-recreate sftpgo'
+ok "login helpers apply their settings to a stopped app without starting it"
 
 printf 'compose tests passed\n'

@@ -116,8 +116,8 @@ sbox update brings this server up to date, in this order:
      have a new image, and only those images are downloaded; only an app
      with a new image is stopped, saved as
      ~/backup/docker/<app>-before-update.7z (one per app; --no-backup skips
-     it) and started on the new image; the others keep running; old images
-     pruned
+     it) and started on the new image; the others keep running; an app you
+     stopped gets its new image too, but stays stopped; old images pruned
   6. the usual refresh (firewall, fail2ban, dashboard)
 
 Which release: the newest final version (vX.Y.Z). A server that runs a test
