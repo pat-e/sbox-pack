@@ -79,6 +79,7 @@ Image preference: **linuxserver.io** where available, otherwise the Saltbox or o
 - **SABnzbd:** configured via its API at install to use `~/Downloads/{incomplete,complete,import}` (matching host paths so Sonarr can access them), adds `sabnzbd` to `host_whitelist`, persists default categories, and creates `sonarr` and `prowlarr` categories. nginx strips `X-Forwarded-For` because SABnzbd 5 rejects public client IPs in that header.
 - **qBittorrent:** uses the `libtorrentv1` tag (libtorrent 1.2 performs better for heavy seeding). On a fresh install, disables torrent queueing, removes connection/slot caps, sets file pool to 5000, raises send buffers, enables preallocation, and disables UPnP. Reinstalls keep existing configs; purge and reinstall to reset defaults (torrent data in `~/torrents/qbittorrent` stays).
 - **Syncthing:** sets default folder path to `~/sync` and enables `insecureAdminAccess` (nginx handles auth), tracked by `~/docker/syncthing/adjusted.txt`. Delete `adjusted.txt` and run `sudo sbox update syncthing` to re-apply defaults without wiping your device ID.
+- **webircchat:** leaves `AUTH_PASSWORD` unset (Authelia guards `/irc/`, signaled via `EXTERNAL_AUTH=Authelia`) and enables Passive DCC on `50000–50020/tcp`. Optional SQLite/HDD tuning (`WEBIRCCHAT_DB_WARMUP`, `WEBIRCCHAT_DB_CACHE_MB`) uses RAM-aware image defaults and can be overridden in `~/docker/docker-compose.override.yml`.
 
 ## Restoring an app after a bad update
 

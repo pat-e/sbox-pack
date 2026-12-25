@@ -38,6 +38,13 @@ services:
       # ports 50000-50020 and detects public IPv4 via api.ipify.org.
       - DCC_PASSIVE_ENABLED=true
       # - DCC_PUBLIC_IP=${DCC_PUBLIC_IP}
+      # Optional SQLite / HDD tuning (override in docker-compose.override.yml):
+      # WEBIRCCHAT_DB_WARMUP (default 1, set 0 to disable) keeps webircchat.db
+      # warm in the OS page cache (auto-skips if > 50% available RAM or > 4 GB).
+      # WEBIRCCHAT_DB_CACHE_MB (default auto 128, range 16-256) caps SQLite's
+      # writer page cache (auto-scales to 1/8 RAM on hosts under 1 GB).
+      # - WEBIRCCHAT_DB_WARMUP=1
+      # - WEBIRCCHAT_DB_CACHE_MB=128
     volumes:
       - ./webircchat:/config
       - ${SBOX_HOME}/irc:/irc
