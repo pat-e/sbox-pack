@@ -68,6 +68,11 @@ ALERTS_CONF_DEFAULT = "/etc/sbox-pack/alerts.conf"
 # overrides them.
 DISK_DEFAULTS = {"DISK_WARN_FREE": "10%", "DISK_CRITICAL_FREE": "5%"}
 DISK_LEVEL_KEYS = (("critical", "DISK_CRITICAL_FREE"), ("warning", "DISK_WARN_FREE"))
+# Never an alert: the dashboard's container buttons (sbox-container@<action>-<app>)
+# are one-shot jobs a person started, and the dashboard shows them the failure.
+# The unit's CollectMode= already unloads a failed run; this also covers runs
+# left over from before it had that.
+TRANSIENT_UNIT_PREFIXES = ("sbox-container@",)
 # Decimal units as on disk labels; binary ones as df -h and the dashboard show.
 # A bare G or T means GiB or TiB, as in df -h.
 SIZE_UNITS = {
@@ -331,7 +336,8 @@ def failed_units() -> list[str] | None:
     out = run(["systemctl", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"])
     if out is None or out.returncode != 0:
         return None
-    return [line.split()[0] for line in out.stdout.splitlines() if line.strip()]
+    units = [line.split()[0] for line in out.stdout.splitlines() if line.strip()]
+    return [unit for unit in units if not unit.startswith(TRANSIENT_UNIT_PREFIXES)]
 
 
 def parse_cert(text: str, today: datetime.datetime) -> dict[str, Any] | None:
@@ -512,6 +518,8 @@ def conditions(snapshot: Mapping[str, Any]) -> list[dict[str, str]]:
                                      "(certbot renews with a third of its lifetime left; "
                                      "see /var/log/letsencrypt/letsencrypt.log)"})
     for unit in snapshot.get("failed_units") or []:
+        if unit.startswith(TRANSIENT_UNIT_PREFIXES):
+            continue
         found.append({"id": f"health:unit-failed:{unit}", "severity": "warning",
                       "message": f"systemd unit {unit} has failed"})
     return found

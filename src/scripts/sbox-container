@@ -14,8 +14,15 @@
 # which saves the app first. Afterwards the container status file of the
 # dashboard is refreshed (scripts/sbox-docker-status, run directly).
 #
-# Refused while an sbox update runs (the same lock), for an app that is not
-# installed, not a Docker app, or the docker app itself.
+# Two locks in /run/sbox-pack, both held until this process ends:
+#   update.lock           shared: any number of container actions hold it side
+#                         by side, but not together with sbox update, which
+#                         takes it exclusively (sbox_update_lock, common.sh).
+#   container-<app>.lock  exclusive: one action at a time per app.
+# So several apps can stop at once, however long one of them takes.
+#
+# Refused while an sbox update runs or another action on the same app does,
+# for an app that is not installed, not a Docker app, or the docker app itself.
 #
 # Usage: sudo sbox-container start|stop|restart <app>
 #        sbox-container --instance <action>-<app>   (from the unit)
@@ -51,10 +58,14 @@ sbox_app_known "${app}" || die "unknown app: ${app}"
 [[ "${app}" != docker && "$(sbox_app_field "${app}" type)" == docker ]] || die "${app} is not a Docker app."
 sbox_marker_installed "${app}" || die "${app} is not installed."
 
-# Not while sbox update swaps images (it holds this lock until it is done).
-install -d -m 0755 /run/sbox-pack
-exec 9>/run/sbox-pack/update.lock
-flock -n 9 || die "an sbox update is running; try again when it is done."
+# Shared (-s): refused only while sbox update holds the lock exclusively to
+# swap images. -n: answer the button at once instead of waiting.
+run_dir="${SBOX_RUN_STATE:-/run/sbox-pack}"
+install -d -m 0755 "${run_dir}"
+exec 9>>"${run_dir}/update.lock"
+flock -s -n 9 || die "an sbox update is running; try again when it is done."
+exec 8>>"${run_dir}/container-${app}.lock"
+flock -n 8 || die "another action is already running for ${app}."
 
 sbox_compose "${action}" "${app}"
 # Refresh the dashboard's container status file now, by running its writer

@@ -12,6 +12,10 @@
 [Unit]
 Description=sbox-pack: %i (container button of the dashboard)
 After=docker.service
+# A failed run is unloaded at once instead of staying in "systemctl --failed"
+# until a reboot. "systemctl start" still exits non-zero, so the dashboard
+# shows the error, and the journal keeps the output (journalctl -u).
+CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot

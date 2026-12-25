@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +33,7 @@ def load(name: str) -> ModuleType:
 
 alert = load("sbox-alert")
 health = load("sbox-health")
+docker_status = load("sbox-docker-status")
 
 MDSTAT_OK = """\
 Personalities : [raid6] [raid5] [raid4] [raid0]
@@ -110,6 +112,39 @@ unused devices: <none>
         self.assertEqual(health.parse_mdstat(""), [])
 
 
+class DockerStatusTest(unittest.TestCase):
+    def test_slow_run_does_not_overwrite_a_newer_state(self) -> None:
+        # The first run reads the old state and is slow to finish; the second
+        # must not even read before the first has written.
+        first_reading, let_first_finish = threading.Event(), threading.Event()
+        second_reading = threading.Event()
+        states = iter(["old", "new"])
+
+        def snapshot() -> dict[str, str]:
+            state = next(states)
+            if state == "old":
+                first_reading.set()
+                let_first_finish.wait(10)
+            else:
+                second_reading.set()
+            return {"state": state}
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(docker_status, "snapshot", snapshot):
+            target = Path(tmp) / "run" / "docker-status.json"
+            first = threading.Thread(target=docker_status.refresh, args=(target,))
+            second = threading.Thread(target=docker_status.refresh, args=(target,))
+            first.start()
+            self.assertTrue(first_reading.wait(10))
+            second.start()
+            try:
+                self.assertFalse(second_reading.wait(0.3), "the second run did not wait for the lock")
+            finally:
+                let_first_finish.set()
+                first.join(10)
+                second.join(10)
+            self.assertEqual(json.loads(target.read_text()), {"state": "new"})
+
+
 class HealthConditionsTest(unittest.TestCase):
     def test_disk_smart_and_units(self) -> None:
         # Without alerts.conf: warning below 10 % free, critical below 5 %
@@ -127,6 +162,18 @@ class HealthConditionsTest(unittest.TestCase):
                           "health:unit-failed:mdmonitor.service"])
         self.assertEqual(found[2]["severity"], "critical")
         self.assertIn("/srv has 4.0 GiB free (4.0 %), below DISK_CRITICAL_FREE=5%", found[2]["message"])
+
+    def test_container_buttons_are_no_failed_units(self) -> None:
+        button = "sbox-container@stop-sonarr.service"
+        found = health.conditions({"raid": [], "smart": [], "disks": [],
+                                   "failed_units": [button, "mdmonitor.service"]})
+        self.assertEqual([c["id"] for c in found], ["health:unit-failed:mdmonitor.service"])
+        listing = (f"{button} loaded failed failed sbox-pack: stop-sonarr\n"
+                   "mdmonitor.service loaded failed failed MD array monitor\n")
+        res = subprocess.CompletedProcess([], 0, stdout=listing, stderr="")
+        with mock.patch.object(health, "run", return_value=res), \
+                mock.patch.object(health.Path, "is_dir", return_value=True):
+            self.assertEqual(health.failed_units(), ["mdmonitor.service"])
 
     def test_parse_free(self) -> None:
         self.assertEqual(health.parse_free("10%"), ("pct", 10.0))

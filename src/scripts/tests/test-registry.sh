@@ -927,4 +927,60 @@ ok "container wait factor and diagnostics"
 ) || exit 1
 ok "in-place trim and unprimed dashboard container rendering"
 
+# sbox-container's locks: real script, stubs for root, runuser and the status
+# writer's docker. The runuser stub reports that it started and then waits for
+# ${work}/lock/go, so an action stays "running" as long as the test needs.
+(
+  d="${work}/lock"
+  mkdir -p "${d}/bin" "${d}/markers" "${d}/docker"
+  touch "${d}/markers/sonarr" "${d}/markers/prowlarr"
+  printf '%s\n' '#!/bin/sh' 'echo 0' >"${d}/bin/id"
+  printf '%s\n' '#!/bin/sh' 'exit 0' >"${d}/bin/docker"
+  cat >"${d}/bin/runuser" <<'EOF'
+#!/bin/sh
+for app; do :; done
+: >"${LOCK_DIR}/started-${app}"
+n=0
+until [ -e "${LOCK_DIR}/go" ] || [ "${n}" -ge 200 ]; do sleep 0.05; n=$((n + 1)); done
+EOF
+  chmod 0755 "${d}"/bin/*
+  export LOCK_DIR="${d}" SBOX_RUN_STATE="${d}/run" SBOX_MARKERS="${d}/markers" SBOX_DOCKER_DIR="${d}/docker" \
+    SBOX_DOCKER_STATUS="${d}/run/docker-status.json" PATH="${d}/bin:${PATH}"
+  container() { bash "${ROOT}/scripts/sbox-container" --instance "$1" >"${d}/$1.out" 2>&1; }
+  wait_started() {
+    local n
+    for ((n = 0; n < 200; n++)); do
+      [[ ! -e "${d}/started-$1" ]] || return 0
+      sleep 0.05
+    done
+    fail "the action on $1 did not start: $(cat "${d}"/*.out)"
+  }
+
+  container stop-sonarr &
+  sonarr=$!
+  wait_started sonarr
+  container stop-prowlarr &
+  prowlarr=$!
+  wait_started prowlarr
+  if container restart-sonarr; then fail "two actions on sonarr at once"; fi
+  grep -q 'another action is already running for sonarr' "${d}/restart-sonarr.out" || fail "same app: $(cat "${d}/restart-sonarr.out")"
+  if (sbox_update_lock) 2>"${d}/update.out"; then fail "sbox update started during container actions"; fi
+  grep -q 'another sbox update or container action is running' "${d}/update.out" || fail "update lock: $(cat "${d}/update.out")"
+  touch "${d}/go"
+  wait "${sonarr}" || fail "stop-sonarr: $(cat "${d}/stop-sonarr.out")"
+  wait "${prowlarr}" || fail "stop-prowlarr: $(cat "${d}/stop-prowlarr.out")"
+
+  # Everything is released: the update gets the lock, and now refuses buttons.
+  (
+    sbox_update_lock
+    rm -f "${d}/started-sonarr"
+    if container start-sonarr; then fail "sbox-container ran during an sbox update"; fi
+    [[ ! -e "${d}/started-sonarr" ]] || fail "docker compose ran during an sbox update"
+  ) || exit 1
+  grep -q 'an sbox update is running' "${d}/start-sonarr.out" || fail "during update: $(cat "${d}/start-sonarr.out")"
+  container start-sonarr || fail "start-sonarr after the update: $(cat "${d}/start-sonarr.out")"
+) || exit 1
+grep -qx 'CollectMode=inactive-or-failed' "${ROOT}/systemd/sbox-container@.service" || fail "sbox-container@.service keeps failed runs loaded"
+ok "container actions: different apps side by side, one per app, never together with sbox update"
+
 printf 'registry tests passed\n'
