@@ -823,7 +823,7 @@ set -e
 scratch="${work}/resume-tree"
 mkdir -p "${scratch}/scripts/lib" "${work}/fakebin"
 cp -- "${ROOT}/scripts/sbox" "${ROOT}/scripts/apps.conf" "${scratch}/scripts/"
-cp "${ROOT}"/scripts/lib/{docker,web,security,dashboard,hostname}.sh "${scratch}/scripts/lib/"
+cp "${ROOT}"/scripts/lib/{docker,web,security,dashboard,hostname,backup}.sh "${scratch}/scripts/lib/"
 sed "s#file=\${1:-/etc/os-release}#file=\${1:-${work}/os-release}#" "${ROOT}/scripts/lib/common.sh" >"${scratch}/scripts/lib/common.sh"
 grep -q "${work}/os-release" "${scratch}/scripts/lib/common.sh" || fail "could not point the scratch library at a fake os-release"
 printf 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n' >"${work}/os-release"

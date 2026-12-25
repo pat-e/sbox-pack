@@ -5,8 +5,8 @@
 #   1. bash -n and shellcheck -x on every shell script in the public tree
 #   2. src/scripts/tests/test-registry.sh: library and registry (no root, no network);
 #      lint-compose.sh on docker/compose.d and test-compose.sh (sbox-compose,
-#      Docker app helpers); test-ssh-apply.sh, test-firewall.sh and
-#      test-hostname.sh (stubs)
+#      Docker app helpers); test-ssh-apply.sh, test-firewall.sh,
+#      test-hostname.sh and test-backup.sh (stubs; the last one with a real 7z)
 #   3. src/scripts/tests/test-release.sh: release.sh in a scratch clone (needs git)
 #   4. src/scripts/tests/test-container.sh: install.sh dry runs in a throwaway
 #      debian:13 container. Skipped when Docker is not usable or with
@@ -236,6 +236,17 @@ bash "${ROOT}/src/scripts/tests/test-firewall.sh" || die "firewall tests failed"
 
 printf 'hostname tests\n'
 bash "${ROOT}/src/scripts/tests/test-hostname.sh" || die "hostname tests failed"
+
+printf 'backup tests\n'
+set +e
+bash "${ROOT}/src/scripts/tests/test-backup.sh"
+status=$?
+set -e
+case "${status}" in
+  0) ;;
+  77) printf '  skipped (no 7z here)\n' ;;
+  *) die "backup tests failed" ;;
+esac
 
 printf 'release tests\n'
 bash "${ROOT}/src/scripts/tests/test-release.sh" || die "release tests failed"

@@ -87,6 +87,7 @@ CORE_FILES=(
   scripts/lib/security.sh
   scripts/lib/dashboard.sh
   scripts/lib/hostname.sh
+  scripts/lib/backup.sh
   scripts/install-stage2.sh
   scripts/sbox
   scripts/apps.conf

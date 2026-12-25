@@ -17,6 +17,7 @@
 #   security.sh   sshd drop-in, nftables firewall, fail2ban
 #   dashboard.sh  sbox-dash config/sudoers, step_by_step_guide, rollback_steps
 #   hostname.sh   sbox hostname status and rename
+#   backup.sh     sbox backup and sbox restore (Docker app folders, ~/website)
 
 [[ -n "${SBOX_COMMON_LOADED:-}" ]] && return 0
 SBOX_COMMON_LOADED=1
@@ -2577,4 +2578,6 @@ source "${_sbox_lib_dir}/security.sh"
 source "${_sbox_lib_dir}/dashboard.sh"
 # shellcheck source=scripts/lib/hostname.sh
 source "${_sbox_lib_dir}/hostname.sh"
+# shellcheck source=scripts/lib/backup.sh
+source "${_sbox_lib_dir}/backup.sh"
 unset _sbox_lib_dir
