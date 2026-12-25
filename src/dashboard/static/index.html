@@ -486,10 +486,11 @@ $("purgebtn").addEventListener("click", async () => {
 // Container buttons: only for containers on the server's whitelist (the
 // installed Docker apps). The server runs sbox-container through sudo, which
 // does "docker compose start|stop|restart <app>"; the page never talks to
-// Docker. Stop and restart ask first: the app is gone for that moment.
+// Docker. No confirm dialog: starting or stopping a container is easy to undo.
 async function containerAct(name, action, btn) {
-  if ((action === "stop" || action === "restart") && !confirm(`${action} the container ${name}?`)) return;
-  const row = btn.closest("td"); for (const b of row.querySelectorAll("button")) b.disabled = true;
+  // The label at once, not with the next overview(), which then draws the
+  // server's state: still busy, the new buttons, or the old ones after an error.
+  fill(btn.closest("td"), busyLabel(action));
   toast(`${action} ${name}: working…`);
   try { await post("api/container", { container: name, action }); toast(`${action} ${name}: done`); }
   catch (e) { toast(`${action} ${name}: ${e.message}`); }

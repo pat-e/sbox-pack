@@ -532,6 +532,11 @@ sbox_dash_refresh() {
   if ! cmp -s "$(sbox_root)/systemd/sbox-container@.service" "${unit}"; then
     sbox_install_file "$(sbox_root)/systemd/sbox-container@.service" "${unit}" 0644
     sbox_systemctl daemon-reload
+    # Failed button runs from before the unit had CollectMode= stay loaded
+    # until they are reset. The pattern only matches loaded units; none is fine.
+    if sbox_systemd_running; then
+      systemctl reset-failed 'sbox-container@*.service' >/dev/null 2>&1 || true
+    fi
   fi
   tmp=$(mktemp -d)
   sbox_dash_render_config "${tmp}/config.toml"

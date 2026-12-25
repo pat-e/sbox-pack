@@ -15,6 +15,7 @@ so), 1 error.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -81,10 +82,23 @@ def write_json(path: Path, data: Any) -> None:
         raise
 
 
+def refresh(target: Path) -> None:
+    """Take a snapshot and write it, one run at a time.
+
+    The timer and several sbox-container runs can get here together. The lock
+    covers `docker ps` as well as the write, so a slow run cannot replace a
+    newer state with the older one it read.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target.parent / ".docker-status.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        write_json(target, snapshot())
+
+
 def main() -> int:
     target = Path(os.environ.get("SBOX_DOCKER_STATUS", "/run/sbox-pack/docker-status.json"))
     try:
-        write_json(target, snapshot())
+        refresh(target)
     except (OSError, ValueError) as exc:
         print(f"sbox-docker-status: {exc}", file=sys.stderr)
         return 1

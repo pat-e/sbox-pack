@@ -2294,11 +2294,14 @@ sbox_run_migrations() {
 # (its own sbox may predate this function). Ends by handing over to the NEW
 # tree's sbox (update --continue) for migrations, packages and containers.
 # One update at a time; the lock is held until this process (and what it
-# execs or starts) ends. sbox-container takes the same lock.
+# execs or starts) ends. Exclusive, while sbox-container takes the same lock
+# shared: container actions run side by side, but never during an update, and
+# an update does not start while one of them is still running.
 sbox_update_lock() {
-  install -d -m 0755 /run/sbox-pack
-  exec 9>/run/sbox-pack/update.lock
-  flock -n 9 || die "another sbox update is running."
+  local run_dir="${SBOX_RUN_STATE:-/run/sbox-pack}"
+  install -d -m 0755 "${run_dir}"
+  exec 9>>"${run_dir}/update.lock"
+  flock -n 9 || die "another sbox update or container action is running."
 }
 
 sbox_update_run() {

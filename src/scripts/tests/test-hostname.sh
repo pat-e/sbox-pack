@@ -383,6 +383,8 @@ has "${d}/log" "systemctl restart authelia.service"
 has "${d}/etc/vsftpd.conf" "rsa_cert_file=/etc/nginx/ssl/new.example.com/fullchain.pem"
 has "${d}/log" "systemctl restart vsftpd.service"
 has "${d}/dash/config.toml" 'allowed_hosts = ["new.example.com"]'
+# A new container-button unit also clears failed runs from before it.
+has "${d}/log" "systemctl reset-failed sbox-container@*.service"
 has "${home}/docker/sftpgo/oidc.env" "SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://new.example.com/authelia"
 has "${home}/docker/sftpgo/ca-bundle.pem" "BEGIN CERTIFICATE"
 has "${d}/log" "docker compose up -d --no-deps --force-recreate sonarr"
