@@ -4,7 +4,7 @@ All Docker apps run in one Compose project (`~/docker`), segmented across seven 
 
 | Compose network (Docker name) | Services | Purpose |
 |---|---|---|
-| `default` (`sbox_default`) | Sonarr, Prowlarr, SABnzbd, rTorrent, qBittorrent, qui | Media automation and download stack (`sonarr` ↔ `prowlarr`/download clients, `qui` → `qbittorrent`) |
+| `default` (`sbox_default`) | Sonarr, Prowlarr, SABnzbd, NZBGet, rTorrent, qBittorrent, qui | Media automation and download stack (`sonarr` ↔ `prowlarr`/download clients, `qui` → `qbittorrent`) |
 | `flaresolverr` (`sbox_flaresolverr`) | FlareSolverr, Prowlarr | Lets Prowlarr reach `http://flaresolverr:8191` without exposing other apps to FlareSolverr |
 | `browser` (`sbox_browser`) | JDownloader, FileZilla, SFTPGo | Containers that handle external web/file content; internet access only, isolated from the rest of the stack |
 | `syncthing` (`sbox_syncthing`) | Syncthing | Isolated alone because its GUI can share any directory in the master user's home |
@@ -16,11 +16,11 @@ Every network has outbound internet access. Host nginx still reaches each contai
 
 ## Why segment networks
 
-Authelia (`snippets/auth.conf`) protects external traffic, while Sonarr, Prowlarr, SABnzbd, and Syncthing rely on single sign-on with no second internal login ([guide.md](../guide.md)). Without network segmentation, a compromised headless browser in FlareSolverr or a bug in JDownloader could hit Syncthing's unauthenticated GUI over the Docker bridge and expose `~/.ssh` or other home files.
+Authelia (`snippets/auth.conf`) protects external traffic, while Sonarr, Prowlarr, SABnzbd, NZBGet, and Syncthing rely on single sign-on with no second internal login ([guide.md](../guide.md)). Without network segmentation, a compromised headless browser in FlareSolverr or a bug in JDownloader could hit Syncthing's unauthenticated GUI over the Docker bridge and expose `~/.ssh` or other home files.
 
 Accepted trade-offs:
 - **FlareSolverr ↔ Prowlarr:** share `flaresolverr` because Prowlarr must call FlareSolverr; this is the smallest group that keeps that integration working.
-- **`default` group:** Sonarr, Prowlarr, SABnzbd, rTorrent, qBittorrent, and qui need to talk to one another.
+- **`default` group:** Sonarr, Prowlarr, SABnzbd, NZBGet, rTorrent, qBittorrent, and qui need to talk to one another.
 - **`browser` group:** JDownloader, FileZilla, and SFTPGo already have read/write access to the home directory; SFTPGo's WebClient signs in via Authelia OIDC behind `snippets/auth.conf` ([sftpgo.md](sftpgo.md)).
 
 ## Updates and overrides

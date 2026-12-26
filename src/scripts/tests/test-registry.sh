@@ -114,15 +114,20 @@ fi
 ok "reserved names"
 
 sbox_apps_load
-[[ "${#SBOX_APP_ORDER[@]}" -eq 25 ]] || fail "expected 25 apps, got ${#SBOX_APP_ORDER[@]}"
+[[ "${#SBOX_APP_ORDER[@]}" -eq 26 ]] || fail "expected 26 apps, got ${#SBOX_APP_ORDER[@]}"
 expected_ids=(
   base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard
-  openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing
+  openspeedtest cli-tools rclone sonarr prowlarr sabnzbd nzbget qbittorrent qui syncthing
   flaresolverr sftpgo filezilla jdownloader webircchat jellyfin website
 )
 [[ "${SBOX_APP_ORDER[*]}" == "${expected_ids[*]}" ]] || fail "app order: ${SBOX_APP_ORDER[*]}"
 [[ "$(sbox_app_field jellyfin default)" == off ]] || fail "jellyfin should default off"
 [[ "$(sbox_app_field jellyfin tui)" == yes ]] || fail "jellyfin should be in the checklist"
+[[ "$(sbox_app_field nzbget default)" == off ]] || fail "nzbget should default off"
+[[ "$(sbox_app_field nzbget tui)" == yes ]] || fail "nzbget should be in the checklist"
+[[ "$(sbox_apps_resolve nzbget)" == $'base\nnginx\ndocker\nnzbget' ]] || fail "nzbget resolve: $(sbox_apps_resolve nzbget)"
+sbox_app_has_login nzbget || fail "nzbget is missing in SBOX_LOGIN_APPS"
+if sbox_app_needs_password nzbget; then fail "nzbget should not need the master password"; fi
 [[ "$(sbox_app_field website default)" == off ]] || fail "website should default off"
 [[ "$(sbox_app_field website tui)" == yes ]] || fail "website should be in the checklist"
 [[ "$(sbox_app_field webircchat default)" == on ]] || fail "webircchat should default on"
@@ -545,6 +550,7 @@ out=$(guide)
 [[ "${out}" == *"Step 3. Sonarr: skip releases with program files"* && "${out}" != *"Step 4."* ]] || fail "guide: optional Sonarr step"
 [[ "${out}" == *"Category:         sonarr (sbox-pack created"* && "${out}" == *"~/docker/sabnzbd/sabnzbd.ini"* ]] || fail "guide: SABnzbd values"
 [[ "${out}" == *'Must Not Contain: /\.(exe|iso|img|scr|lnk|com|bat|cmd|zipx)$/i'* ]] || fail "guide: release profile pattern"
+[[ "${out}" != *"Port:             6789"* && "${out}" == *"sonarr (SABnzbd / NZBGet), Prowlarr's get prowlarr"* ]] || fail "guide: NZBGet without the app, or the category line"
 [[ "${out}" != *qBittorrent* && "${out}" != *Prowlarr:* && "${out}" != *"Nothing to connect"* ]] || fail "guide lists apps that are not installed"
 for a in prowlarr flaresolverr qbittorrent rtorrent qui; do touch "${SBOX_MARKERS}/${a}"; done
 out=$(guide)
@@ -562,6 +568,17 @@ underlines=$(grep -c '^Step ' <<<"${out}")
 # Every heading is underlined to its own length.
 awk '/^Step [0-9]+\. / { h = length($0); getline; if (length($0) != h || $0 !~ /^-+$/) bad = 1 } END { exit bad }' <<<"${out}" || fail "guide headings not underlined"
 ! grep -Eq '[0-9a-f]{32}' <<<"${out}" || fail "the guide contains something like a key"
+# NZBGet alone is a download client as well, for Sonarr and for Prowlarr.
+rm -f "${SBOX_MARKERS}"/{sabnzbd,qbittorrent,rtorrent,qui,flaresolverr}
+touch "${SBOX_MARKERS}/nzbget"
+out=$(guide)
+[[ "${out}" == *". Sonarr: download clients"* && "${out}" == *". Prowlarr: download clients (optional)"* ]] || fail "guide: no download client steps with nzbget only"
+for want in "Host:             nzbget" "Port:             6789" "Username:         (empty: delete what is filled in there" \
+  "Category:         sonarr (sbox-pack created this category in NZBGet" "Default Category: prowlarr (sbox-pack created this category in NZBGet"; do
+  [[ "${out}" == *"${want}"* ]] || fail "guide with nzbget misses: ${want}"
+done
+[[ "${out}" != *"sabnzbd.ini"* ]] || fail "guide lists SABnzbd without the app"
+[[ "$(sbox_dash_links)" == $'/nzbget/|NZBGet|nzbget\n/prowlarr/|Prowlarr|prowlarr\n/sonarr/|Sonarr|sonarr' ]] || fail "dashboard links with nzbget: $(sbox_dash_links)"
 # With nginx installed: Authelia 2FA step reflects one_factor vs two_factor.
 touch "${SBOX_MARKERS}/nginx"
 out=$(guide)

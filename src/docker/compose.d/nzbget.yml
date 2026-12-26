@@ -1,0 +1,23 @@
+# NZBGet (linuxserver.io), a Usenet downloader next to or instead of SABnzbd.
+# No NZBGET_USER / NZBGET_PASS: the image passes them to NZBGet over
+# nzbget.conf, where sbox-pack leaves the login empty (scripts/lib/applogin.py
+# nzbget-setup; nginx's web login is in front). The master's home is mounted
+# at the same path, so Sonarr finds the finished downloads where NZBGet
+# reports them.
+services:
+  nzbget:
+    image: lscr.io/linuxserver/nzbget:latest
+    container_name: nzbget
+    hostname: ${SBOX_HOSTNAME}
+    profiles: ["nzbget"]
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UMASK=${UMASK}
+      - TZ=${TZ}
+    volumes:
+      - ./nzbget:/config
+      - ${SBOX_HOME}:${SBOX_HOME}
+    ports:
+      - "127.0.0.1:6789:6789"

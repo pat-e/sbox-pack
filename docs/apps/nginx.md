@@ -31,13 +31,13 @@ Only the locations below skip `snippets/auth.conf`:
 | `/jellyfin` | Uses Jellyfin's own auth so TV/mobile clients work. `/jellyfin/startup*` stays behind Authelia to protect the first-run wizard |
 | `/sonarr/api/`, `/sonarr/feed/v3/calendar/` | Authenticated by Sonarr's API key (returns `401` without it) |
 | `/prowlarr/api/` | Authenticated by Prowlarr's API key (returns `401` without it) |
-| `= /qui`, `= /panel` | Bare-path redirects to `/qui/` and `/panel/`, which require Authelia |
+| `= /nzbget`, `= /qui`, `= /panel` | Bare-path redirects to `/nzbget/`, `/qui/`, and `/panel/`, which require Authelia |
 | `^~ /speedtest/`, `= /speedtest/downloading`, `= /speedtest/upload`, `= /speedtest` | Public speed test (`limit_req` on page/assets, `limit_conn` on download/upload, bare path redirects) |
 | `/` (unclaimed paths) | Returns `404` by default; proxies to the optional isolated `website` container (`127.0.0.1:8088`, `snippets/website.conf`) when installed ([website.md](../website.md)). Strips `Authorization` before proxying |
 
 > **Important:** never use `return` (or `rewrite ... last`) inside a location guarded by `snippets/auth.conf`. nginx evaluates `return` in the rewrite phase before `auth_request` runs, which bypasses authentication. `src/scripts/check.sh` lints every file in `nginx/apps/` and `nginx/templates/` for this.
 
-Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further isolated from untrusted containers via separate Docker networks ([network.md](network.md)). fail2ban watches both Authelia login failures (`authelia`) and app-level `401` responses (`nginx-sbox-applogin`).
+Apps without their own login (Sonarr, Prowlarr, SABnzbd, NZBGet, Syncthing) are further isolated from untrusted containers via separate Docker networks ([network.md](network.md)). fail2ban watches both Authelia login failures (`authelia`) and app-level `401` responses (`nginx-sbox-applogin`).
 
 ## App locations
 
@@ -47,6 +47,7 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, Syncthing) are further 
 | `/sonarr` | `sonarr` | `http://127.0.0.1:8989` (base `/sonarr`) | Authelia (`External` SSO; API uses API key) |
 | `/prowlarr` | `prowlarr` | `http://127.0.0.1:9696` (base `/prowlarr`) | Authelia (`External` SSO; API uses API key) |
 | `/sabnzbd` | `sabnzbd` | `http://127.0.0.1:65080` (`url_base /sabnzbd`, `Host` rewritten to `127.0.0.1:65080`; SABnzbd 5.2.0+ uses `nginx/templates/sabnzbd-5.2.conf` to also rewrite `https://127.0.0.1:65080/` and drop `Forwarded`) | Authelia |
+| `/nzbget/` | `nzbget` *(optional)* | `http://127.0.0.1:6789/` (prefix stripped, `100 MB` `.nzb` upload cap) | Authelia (`= /nzbget` redirects to `/nzbget/`) |
 | `/qbittorrent/` | `qbittorrent` | `http://127.0.0.1:10767/` (prefix stripped, `256 MB` `.torrent` upload cap) | Authelia (container bypasses login for Docker gateway; internal clients use master login) |
 | `/qui/` | `qui` | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`, `256 MB` `.torrent` upload cap matching qui's multipart limit) | Authelia + qui login |
 | `/syncthing/` | `syncthing` | `http://127.0.0.1:8384/` (prefix stripped) | Authelia |

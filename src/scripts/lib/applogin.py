@@ -32,6 +32,9 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       insecureAdminAccess and new folders
                                       under HOME/sync; --check: exit 0 when a
                                       change is due, 3 when not
+  syncthing-folders CONFIG_XML PREFIX list Syncthing folders pointing to
+                                      PREFIX or inside it (label<TAB>path);
+                                      exit 3 when none match
   qbittorrent-bypass CONF CIDR        login bypass for CIDR only (the gateway)
   arr-external BASE CONFIG_XML VER    Sonarr/Prowlarr trust the proxy's login
                                       (the API still needs its key)
@@ -42,10 +45,17 @@ Subcommands (the containers that read these files are stopped meanwhile):
   sabnzbd-arr BASE INI [HOME]         SABnzbd ready for Sonarr and Prowlarr
                                       through its API (key from sabnzbd.ini):
                                       with HOME its folders under
-                                      HOME/Downloads, "sabnzbd" on its
+                                      HOME/usenet/sabnzbd, "sabnzbd" on its
                                       host_whitelist, the categories sonarr
                                       and prowlarr saved; exit 3 when all was
                                       so already
+  nzbget-setup CONF HOME [--check]    NZBGet without a login of its own
+                                      (single sign-on), its folders under
+                                      HOME/usenet/nzbget where still the
+                                      image's defaults, the categories sonarr
+                                      and prowlarr; exit 3 when all was so
+                                      already; --check: change nothing, exit 0
+                                      when a change is due
   arr-clients-password BASE CONFIG_XML VER USER
                                       Sonarr/Prowlarr: the new password in
                                       their download clients that log in to
@@ -57,7 +67,8 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
-sabnzbd-arr, arr-clients-password, jellyfin-wizard, --check).
+sabnzbd-arr, nzbget-setup, syncthing-folders, arr-clients-password,
+jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
@@ -83,18 +94,29 @@ from typing import Any
 # 100 000 iterations, 16-byte salt, 64-byte key, stored as
 # @ByteArray(<salt base64>:<key base64>).
 QBT_ITERATIONS = 100_000
-# SABnzbd's categories for Sonarr's and Prowlarr's downloads
+# SABnzbd's and NZBGet's categories for Sonarr's and Prowlarr's downloads
 # (~/step_by_step_guide.txt names them).
-SABNZBD_CATEGORIES = ("sonarr", "prowlarr")
+USENET_CATEGORIES = ("sonarr", "prowlarr")
 # This server's download clients as other containers reach them (Compose
 # service names), whose login is the master user's.
 MASTER_CLIENT_HOSTS = ("qbittorrent", "rtorrent")
 # SABnzbd's folders: setting, the image's default (relative to /config,
-# which only SABnzbd mounts), and the folder under ~/Downloads it gets
+# which only SABnzbd mounts), and the folder under ~/usenet/sabnzbd it gets
 # instead, a path that is the same in every container with the master's home.
+# Before migration 0047 sbox-pack set the same names under ~/Downloads.
 SABNZBD_FOLDERS = (("download_dir", "Downloads/incomplete", "incomplete"),
                    ("complete_dir", "Downloads/complete", "complete"),
                    ("dirscan_dir", "", "import"))
+
+
+# NZBGet's folders: option, the folder under ~/usenet/nzbget it gets, and the
+# values that are not a choice of the user: linuxserver.io's defaults
+# (/downloads is not mounted here) and NZBGet's own (MainDir is /config, which
+# only NZBGet mounts). An empty InterDir is a choice: NZBGet then downloads
+# straight into DestDir.
+NZBGET_FOLDERS = (("DestDir", "complete", {"/downloads/completed", "${MainDir}/dst", "/config/dst", ""}),
+                  ("InterDir", "incomplete", {"/downloads/intermediate", "${MainDir}/inter", "/config/inter"}),
+                  ("NzbDir", "import", {"${MainDir}/nzb", "/config/nzb", ""}))
 
 
 def secret_from_stdin() -> str:
@@ -307,6 +329,26 @@ def syncthing_setup(text: str, home: str, first: bool = False) -> tuple[str, boo
     return ET.tostring(root, encoding="unicode") + "\n", True
 
 
+def syncthing_folders_under(text: str, prefix: str) -> list[tuple[str, str]]:
+    """Return (label_or_id, norm_path) for every Syncthing <folder> pointing to
+    PREFIX or anywhere inside it. Invalid XML returns an empty list."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return []
+    target = os.path.normpath(prefix)
+    found: list[tuple[str, str]] = []
+    for folder in root.findall("folder"):
+        raw = (folder.get("path") or "").strip()
+        if not raw.startswith("/"):
+            continue
+        norm = os.path.normpath(raw)
+        if norm == target or norm.startswith(target + "/"):
+            label = " ".join((folder.get("label") or folder.get("id") or "").split())
+            found.append((label, norm))
+    return found
+
+
 def qbittorrent_bypass(text: str, cidr: str) -> str:
     """[WebUI] bypass of qBittorrent's login for CIDR only (the Docker
     gateway nginx's requests arrive from); every other key stays."""
@@ -506,16 +548,86 @@ def arr_clients_password(base: str, config_xml: Path, ver: str, user: str, passw
     return 0 if changed else 3
 
 
+def nzbget_setup(text: str, home: str) -> tuple[str, bool]:
+    """nzbget.conf (Option=value lines) for sbox-pack; returns (text, changed).
+
+    - ControlUsername and ControlPassword empty: NZBGet then asks for no login
+      (Authelia guards /nzbget/; Sonarr and Prowlarr reach it on the Compose
+      network). A missing line would mean NZBGet's built-in default login;
+    - NZBGET_FOLDERS under HOME/usenet/nzbget, only where still a default (a
+      missing line is NZBGet's default as well). MainDir stays /config, so the
+      queue, scripts and logs stay in ~/docker/nzbget;
+    - the categories sonarr and prowlarr when missing, numbered after the
+      highest one there and placed behind it.
+    Comments and every other line stay. Option names are case-insensitive,
+    and the last line of an option counts, as NZBGet reads the file."""
+    lines = text.splitlines()
+
+    def option(line: str) -> tuple[str, str] | None:
+        found = re.match(r"\s*([^#=\s][^=]*?)\s*=(.*)$", line)
+        return (found.group(1).lower(), found.group(2).strip()) if found else None
+
+    current = dict(o for o in map(option, lines) if o)
+    wanted = {"ControlUsername": "", "ControlPassword": ""}
+    for name, sub, defaults in NZBGET_FOLDERS:
+        value = current.get(name.lower())
+        if value is None or value.rstrip("/") in defaults:
+            wanted[name] = f"{home.rstrip('/')}/usenet/nzbget/{sub}"
+    todo = {name.lower(): f"{name}={value}" for name, value in wanted.items() if current.get(name.lower()) != value}
+
+    out: list[str] = []
+    placed: set[str] = set()
+    names: set[str] = set()
+    highest = 0  # the highest category number
+    behind = 0  # where the new categories go: behind the last category line
+    for line in lines:
+        opt = option(line)
+        if opt and opt[0] in todo:
+            if opt[0] not in placed:
+                out.append(todo[opt[0]])
+                placed.add(opt[0])
+            continue
+        out.append(line)
+        category = re.fullmatch(r"category(\d+)\.(\w+)", opt[0]) if opt else None
+        if opt and category:
+            behind = len(out)
+            highest = max(highest, int(category.group(1)))
+            if category.group(2) == "name":
+                names.add(opt[1].lower())
+    out.extend(line for key, line in todo.items() if key not in placed)
+
+    new: list[str] = []
+    for cat in USENET_CATEGORIES:
+        if cat not in names:
+            highest += 1
+            new += [f"Category{highest}.Name={cat}", f"Category{highest}.DestDir=", f"Category{highest}.Unpack=yes",
+                    f"Category{highest}.Extensions=", f"Category{highest}.Aliases="]
+    if not todo and not new:
+        return text, False
+    behind = behind or len(out)
+    return "\n".join([*out[:behind], *new, *out[behind:]]) + "\n", True
+
+
+def sabnzbd_folders(misc: dict[str, Any], home: str) -> dict[str, str]:
+    """The folder settings to change (setting: new path): each one still at
+    the image's default or at sbox-pack's earlier HOME/Downloads/<sub>. Any
+    other path is the user's choice and stays."""
+    home = home.rstrip("/")
+    return {key: f"{home}/usenet/sabnzbd/{sub}" for key, default, sub in SABNZBD_FOLDERS
+            if str(misc.get(key) or "").rstrip("/") in (default, f"{home}/Downloads/{sub}")}
+
+
 def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
     """Configure SABnzbd for Sonarr and Prowlarr (host sabnzbd:8080,
     categories sonarr and prowlarr); returns 3 if already configured. Three steps:
-    - with HOME: its folders under HOME/Downloads (incomplete, complete, and
-      import as the watched folder) instead of the image's defaults under
+    - with HOME: its folders under HOME/usenet/sabnzbd (incomplete, complete,
+      and import as the watched folder) instead of the image's defaults under
       /config, which Sonarr cannot see ("download client SABnzbd places
       downloads in /config/Downloads/complete but this directory does not
       appear to exist inside the container"). Only a folder still at the
-      image's default changes; the temporary one not while downloads are
-      queued (SABnzbd allows that only with an empty queue);
+      image's default or at sbox-pack's earlier HOME/Downloads changes
+      (sabnzbd_folders); the temporary one not while downloads are queued
+      (SABnzbd allows that only with an empty queue);
     - SABnzbd refuses a request whose Host is a name not on its
       host_whitelist (against DNS rebinding; an address is always fine), so
       "sabnzbd" goes on the list next to the names already there;
@@ -577,12 +689,10 @@ def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
     if home:
         misc = call("get_config", section="misc").get("config", {}).get("misc", {})
         queued = int(call("queue", limit="1").get("queue", {}).get("noofslots_total") or 0)
-        for key, default, sub in SABNZBD_FOLDERS:
-            if str(misc.get(key, "")).rstrip("/") != default:
-                continue
-            want = f"{home.rstrip('/')}/Downloads/{sub}"
+        for key, want in sabnzbd_folders(misc, home).items():
             if key == "download_dir" and queued:
-                print(f"applogin: SABnzbd: {key} stays {default!r} while downloads are queued", file=sys.stderr)
+                print(f"applogin: SABnzbd: {key} stays {misc.get(key)!r} while downloads are queued; once the queue"
+                      f" is empty, set it to {want} (Config > Folders)", file=sys.stderr)
                 continue
             ready = False
             call("set_config", section="misc", keyword=key, value=want)
@@ -600,14 +710,14 @@ def sabnzbd_arr(base: str, ini: Path, home: str = "") -> int:
         call("get_cats")
         saved = saved_categories()
     written = written_categories()
-    for cat in SABNZBD_CATEGORIES:
+    for cat in USENET_CATEGORIES:
         if cat not in saved or cat not in written:
             ready = False
             # Max over all categories, this one included: always a change.
             order = max((int(c.get("order") or 0) for c in categories()), default=0) + 1
             call("set_config", section="categories", keyword=cat, name=cat, order=str(order))
     written = written_categories()
-    missing = [c for c in SABNZBD_CATEGORIES if c not in saved_categories() or c not in written]
+    missing = [c for c in USENET_CATEGORIES if c not in saved_categories() or c not in written]
     if missing:
         raise SystemExit(f"applogin: SABnzbd did not keep (or did not save to {ini.name}) the categories {missing}")
     return 3 if ready else 0
@@ -675,6 +785,13 @@ def main(argv: list[str]) -> int:
             return 0 if changed else 3
         if changed:
             write_atomic(conf, new_text)
+    elif cmd == "syncthing-folders" and len(args) == 2 and args[1].startswith("/"):
+        conf = Path(args[0])
+        matches = syncthing_folders_under(conf.read_text(encoding="utf-8"), args[1]) if conf.exists() else []
+        if not matches:
+            return 3
+        for label, path in matches:
+            print(f"{label}\t{path}")
     elif cmd == "qbittorrent-bypass" and len(args) == 2 and _valid_ipv4_host_cidr(args[1]):
         conf = Path(args[0])
         write_atomic(conf, qbittorrent_bypass(conf.read_text(encoding="utf-8"), args[1]))
@@ -684,6 +801,13 @@ def main(argv: list[str]) -> int:
         return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
     elif cmd == "sabnzbd-arr" and len(args) in (2, 3) and (len(args) == 2 or args[2].startswith("/")):
         return sabnzbd_arr(args[0], Path(args[1]), *args[2:])
+    elif cmd == "nzbget-setup" and len(args) in (2, 3) and args[1].startswith("/") and args[2:] in ([], ["--check"]):
+        conf = Path(args[0])
+        new_text, changed = nzbget_setup(conf.read_text(encoding="utf-8"), args[1])
+        if not changed:
+            return 3
+        if args[2:] != ["--check"]:
+            write_atomic(conf, new_text)
     elif cmd == "arr-clients-password" and len(args) == 4:
         return arr_clients_password(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "jellyfin-wizard" and len(args) == 2:

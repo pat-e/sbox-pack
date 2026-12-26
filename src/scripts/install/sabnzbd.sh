@@ -5,11 +5,11 @@
 #
 # What it sets up:
 #   - ~/docker/sabnzbd, seeded with sabnzbd.ini (url_base /sabnzbd) before the
-#     first start; ~/Downloads/{incomplete,complete,import}
+#     first start; ~/usenet/sabnzbd/{incomplete,complete,import}
 #   - the container, on 127.0.0.1:65080, with the master's home at the same path
 #   - nginx: /sabnzbd (basic auth)
 #   - ready for Sonarr and Prowlarr (sbox_sabnzbd_arr): its folders under
-#     ~/Downloads (the image keeps them under /config, which Sonarr cannot
+#     ~/usenet/sabnzbd (the image keeps them under /config, which Sonarr cannot
 #     see; the master's home is mounted at the same path), "sabnzbd" on its
 #     host_whitelist, so they reach it as sabnzbd:8080, and the categories
 #     sonarr and prowlarr
@@ -35,17 +35,13 @@ case "${1:-}" in
 esac
 
 sbox_require_root "the sabnzbd app"
-home=$(sbox_master_home)
 dir=$(sbox_docker_dir)
 log "sabnzbd app: SABnzbd in ~/docker."
 # The app reads these at its first start; sbox_docker_app_install starts it.
 sbox_master_dir "${dir}/sabnzbd"
-sbox_master_dir "${home}/Downloads"
-sbox_master_dir "${home}/Downloads/incomplete"
-sbox_master_dir "${home}/Downloads/complete"
-sbox_master_dir "${home}/Downloads/import"
+sbox_usenet_dirs sabnzbd
 sbox_master_seed "${SBOX_ROOT}/docker/seed/sabnzbd/sabnzbd.ini" "${dir}/sabnzbd/sabnzbd.ini"
 sbox_docker_app_install sabnzbd
 sbox_sabnzbd_arr
 sbox_note "sabnzbd app done: https://$(sbox_web_host)/sabnzbd/"
-sbox_note "The wizard asks for your Usenet server; the folders are set: ~/Downloads/incomplete (temporary), ~/Downloads/complete, and ~/Downloads/import, which SABnzbd watches for .nzb files (for example a Syncthing folder)."
+sbox_note "The wizard asks for your Usenet server; the folders are set: ~/usenet/sabnzbd/incomplete (temporary), ~/usenet/sabnzbd/complete, and ~/usenet/sabnzbd/import, which SABnzbd watches for .nzb files (for example a Syncthing folder)."

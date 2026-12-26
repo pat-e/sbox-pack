@@ -450,23 +450,48 @@ for i in $(seq 60); do [ "$(code "http://127.0.0.1:65080/sabnzbd/api?mode=versio
 sab_cats | grep -q '"prowlarr"' && sab_cats | grep -q '"sonarr"' || { sab_cats; fail "the categories sonarr and prowlarr did not survive SABnzbd's restart"; }
 bash /opt/sbox-pack/scripts/migrations/0021-sabnzbd-categories-saved.sh </dev/null >/tmp/mig21.out 2>&1 || { tail -n 20 /tmp/mig21.out; fail "migration 0021 (again)"; }
 grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig21.out || { cat /tmp/mig21.out; fail "migration 0021 re-run"; }
-# Folders under ~/Downloads, which Sonarr sees at the same path (the
+# Folders under ~/usenet/sabnzbd, which Sonarr sees at the same path (the
 # image's defaults are under /config, SABnzbd's alone). A server from
-# before gets them from migration 0018; a folder the user changed stays;
-# downloads left in the old folder get a note.
+# before gets them from migration 0018 or, from sbox-pack's earlier
+# ~/Downloads, 0047; a folder the user changed stays; downloads left in the
+# old folder get a note.
 sab_misc() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=get_config&section=misc&output=json&apikey=${skey}" | python3 -c 'import json, sys; m = json.load(sys.stdin)["config"]["misc"]; print(m["download_dir"], m["complete_dir"], m["dirscan_dir"] or "-")'; }
 sab_set() { curl -s "http://127.0.0.1:65080/sabnzbd/api?mode=set_config&section=misc&keyword=$1&value=$2&output=json&apikey=${skey}" >/dev/null; }
-[ "$(sab_misc)" = "/home/seed/Downloads/incomplete /home/seed/Downloads/complete /home/seed/Downloads/import" ] || fail "SABnzbd folders after the install: $(sab_misc)"
-[ "$(stat -c '%U' /home/seed/Downloads/import)" = seed ] && docker exec sonarr test -d /home/seed/Downloads/complete || fail "the watched folder is not seed's, or Sonarr cannot see SABnzbd's complete folder"
+sab_new="/home/seed/usenet/sabnzbd/incomplete /home/seed/usenet/sabnzbd/complete /home/seed/usenet/sabnzbd/import"
+[ "$(sab_misc)" = "${sab_new}" ] || fail "SABnzbd folders after the install: $(sab_misc)"
+[ ! -e /home/seed/Downloads ] || fail "a fresh install made ~/Downloads"
+[ "$(stat -c '%U' /home/seed/usenet/sabnzbd/import)" = seed ] && docker exec sonarr test -d /home/seed/usenet/sabnzbd/complete || fail "the watched folder is not seed's, or Sonarr cannot see SABnzbd's complete folder"
 sab_set download_dir Downloads/incomplete; sab_set complete_dir /home/seed/mine; sab_set dirscan_dir ""
 [ "$(sab_misc)" = "Downloads/incomplete /home/seed/mine -" ] || fail "could not set SABnzbd's old folders for the test: $(sab_misc)"
 install -d -o seed -g seed /home/seed/docker/sabnzbd/Downloads/complete/Old.Show.S01E01
 bash /opt/sbox-pack/scripts/migrations/0018-sabnzbd-folders.sh </dev/null >/tmp/mig18.out 2>&1 || { tail -n 20 /tmp/mig18.out; fail "migration 0018"; }
-[ "$(sab_misc)" = "/home/seed/Downloads/incomplete /home/seed/mine /home/seed/Downloads/import" ] || fail "migration 0018: SABnzbd folders $(sab_misc)"
+[ "$(sab_misc)" = "/home/seed/usenet/sabnzbd/incomplete /home/seed/mine /home/seed/usenet/sabnzbd/import" ] || fail "migration 0018: SABnzbd folders $(sab_misc)"
 grep -q 'SABnzbd downloads that finished before are still in /home/seed/docker/sabnzbd/Downloads/complete' /home/seed/install_log.txt || { cat /tmp/mig18.out; fail "migration 0018: no note about the old downloads"; }
-sab_set complete_dir /home/seed/Downloads/complete
+sab_set complete_dir /home/seed/usenet/sabnzbd/complete
 rm -rf /home/seed/docker/sabnzbd/Downloads/complete/Old.Show.S01E01 /home/seed/mine
 bash /opt/sbox-pack/scripts/migrations/0018-sabnzbd-folders.sh </dev/null >/tmp/mig18.out 2>&1 && grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig18.out || { cat /tmp/mig18.out; fail "migration 0018 re-run"; }
+# Migration 0047 from ~/Downloads: the settings move, ~/Downloads stays as
+# it is, with notes and the way back; a re-run changes nothing.
+mig47() { SBOX_ROLLBACK_EXTRA=/tmp/rb47 bash /opt/sbox-pack/scripts/migrations/0047-sabnzbd-usenet-folders.sh </dev/null >/tmp/mig47.out 2>&1; }
+notes=/home/seed/install_log.txt
+for d in incomplete complete/Old.Show.S01E02 import; do runuser -u seed -- mkdir -p "/home/seed/Downloads/${d}"; done
+runuser -u seed -- touch /home/seed/Downloads/complete/Old.Show.S01E02/e.mkv /home/seed/Downloads/import/x.nzb.keep
+for d in download_dir:incomplete complete_dir:complete dirscan_dir:import; do sab_set "${d%%:*}" "/home/seed/Downloads/${d#*:}"; done
+[ "$(sab_misc)" = "/home/seed/Downloads/incomplete /home/seed/Downloads/complete /home/seed/Downloads/import" ] || fail "could not set SABnzbd's earlier folders for the test: $(sab_misc)"
+# Files with their times; SABnzbd itself may touch the folders it is given.
+dl_state() { find /home/seed/Downloads \( -type f -printf '%p %U %m %s %T@\n' \) -o -printf '%p %U %m\n' | sort; }
+dl_state >/tmp/dl.before
+mig47 || { tail -n 20 /tmp/mig47.out; fail "migration 0047"; }
+[ "$(sab_misc)" = "${sab_new}" ] || fail "migration 0047: SABnzbd folders $(sab_misc)"
+dl_state | diff /tmp/dl.before - || fail "migration 0047 touched ~/Downloads"
+grep -q 'finished before are still in ~/Downloads/complete' "${notes}" && grep -q 'If you sync or drop files into ~/Downloads/import' "${notes}" || { cat /tmp/mig47.out; fail "migration 0047: notes"; }
+grep -q '^Undo 0047' /tmp/rb47 && grep -q '/home/seed/Downloads/incomplete' /tmp/rb47 || fail "migration 0047: no rollback steps"
+sab_set complete_dir /home/seed/mine
+mig47 && grep -q 'SABnzbd was ready for Sonarr and Prowlarr already' /tmp/mig47.out || { cat /tmp/mig47.out; fail "migration 0047 re-run"; }
+[ "$(sab_misc | cut -d' ' -f2)" = /home/seed/mine ] || fail "migration 0047 changed the user's folder: $(sab_misc)"
+sab_set complete_dir /home/seed/usenet/sabnzbd/complete
+rm -rf /home/seed/Downloads /home/seed/mine /tmp/rb47
+mig47 && ! grep -q 'Downloads/' /tmp/mig47.out && [ ! -e /home/seed/Downloads ] || { cat /tmp/mig47.out; fail "migration 0047 without ~/Downloads"; }
 python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient QBittorrent host=qbittorrent port=10767 username=seed password=@stdin tvCategory=tv-sonarr </root/pw >/tmp/qbtest.out 2>&1 ||
   { cat /tmp/qbtest.out; fail "Sonarr's test of qBittorrent with the guide's values"; }
 pkey=$(sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' /home/seed/docker/prowlarr/config.xml)
@@ -513,7 +538,39 @@ python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("connect
 rm -f "${jar}"
 grep -qF "Authentication:   API key" "${g}" && ! grep -qF -e "${qkey}" "${g}" || fail "guide: qui step without the API key, or with the key itself"
 [ "$(grep -c 'step_by_step_guide.txt (kept up to date' /home/seed/install_log.txt)" = 1 ] || fail "the guide note should be written once"
-ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories; migration 0021 saves a category SABnzbd held in memory only, and both survive a restart) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; qui reaches qBittorrent with its API key (printed by the guide's command); SABnzbd's folders under ~/Downloads (migration 0018 moves only defaults, notes old downloads); guide 0600, no keys, noted once"
+ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories; migration 0021 saves a category SABnzbd held in memory only, and both survive a restart) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; qui reaches qBittorrent with its API key (printed by the guide's command); SABnzbd's folders under ~/usenet/sabnzbd (migrations 0018 and 0047 move only defaults, note old downloads, leave ~/Downloads alone); guide 0600, no keys, noted once"
+
+# NZBGet next to SABnzbd: installed ready (no login of its own, folders
+# under ~/usenet/nzbget, categories); Sonarr's and Prowlarr's own Test pass
+# with the guide's values; nginx asks for the web login; sbox logins changes
+# nothing and does not restart it.
+sbox install nzbget >/tmp/nzb.out 2>&1 || { tail -n 30 /tmp/nzb.out; fail "sbox install nzbget"; }
+nzb() { curl -s "http://127.0.0.1:6789/jsonrpc/$1"; }
+for i in $(seq 60); do nzb version | grep -q result && break; sleep 1; done
+nzb config | python3 -c '
+import json, sys
+c = {o["Name"]: o["Value"] for o in json.load(sys.stdin)["result"]}
+want = {"DestDir": "complete", "InterDir": "incomplete", "NzbDir": "import"}
+bad = {k: c[k] for k, v in want.items() if c[k] != "/home/seed/usenet/nzbget/" + v}
+cats = {v for k, v in c.items() if k.startswith("Category") and k.endswith(".Name")}
+sys.exit(f"{bad} {cats}" if bad or not {"sonarr", "prowlarr", "Movies"} <= cats or c["ControlPassword"] or c["ControlUsername"] else 0)' >/tmp/nzbconf.out 2>&1 ||
+  { cat /tmp/nzbconf.out; tail -n 20 /tmp/nzb.out; fail "NZBGet's settings after the install"; }
+nzb status | grep -q '"DownloadPaused" : false' || { nzb status; fail "NZBGet is paused (an error in its settings?)"; }
+[ "$(stat -c '%U' /home/seed/usenet/nzbget/import /home/seed/docker/nzbget/nzbget.conf | sort -u)" = seed ] && docker exec sonarr test -d /home/seed/usenet/nzbget/complete || fail "NZBGet's folders or settings are not seed's, or Sonarr cannot see them"
+python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient Nzbget host=nzbget port=6789 username= password= tvCategory=sonarr >/tmp/nzbtest.out 2>&1 ||
+  { cat /tmp/nzbtest.out; fail "Sonarr's test of NZBGet with the guide's values"; }
+python3 /tmp/arrtest.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" downloadclient Nzbget host=nzbget port=6789 username= password= category=prowlarr >/tmp/nzbtest.out 2>&1 ||
+  { cat /tmp/nzbtest.out; fail "Prowlarr's test of NZBGet with the guide's values"; }
+grep -qF "Host:             nzbget" "${g}" || fail "guide: no NZBGet values"
+got=$(sg_curl -b /tmp/sgcj -o /tmp/nzbpage -w '%{http_code}' "https://${sg_ahost}/nzbget/")
+[ "${got}" = 200 ] && grep -qi '<title>NZBGet' /tmp/nzbpage || { head -c 300 /tmp/nzbpage; fail "NZBGet through nginx: ${got}"; }
+got=$(sg_curl -o /dev/null -w '%{http_code}' "https://${sg_ahost}/nzbget/")
+[ "${got}" = 302 ] || fail "NZBGet through nginx without the web login: ${got}"
+nzb_started=$(docker inspect -f '{{.State.StartedAt}}' nzbget)
+sbox logins nzbget </dev/null >/tmp/nzb.out 2>&1 && [ "$(docker inspect -f '{{.State.StartedAt}}' nzbget)" = "${nzb_started}" ] || { cat /tmp/nzb.out; fail "sbox logins nzbget failed or restarted a set-up NZBGet"; }
+sbox remove nzbget </dev/null >/tmp/nzb.out 2>&1 || { tail -n 20 /tmp/nzb.out; fail "sbox remove nzbget"; }
+[ -f /home/seed/docker/nzbget/nzbget.conf ] && [ -d /home/seed/usenet/nzbget/complete ] && [ ! -e /etc/nginx/apps/nzbget.conf ] && [ ! -e /etc/nginx/apps/nzbget-redirect.conf ] && ! docker inspect nzbget >/dev/null 2>&1 || fail "sbox remove nzbget: something left or lost"
+ok "NZBGet next to SABnzbd: no login of its own, folders under ~/usenet/nzbget, categories; Sonarr and Prowlarr test it with the guide's values; behind the web login at /nzbget/; sbox logins leaves it running; remove keeps config and downloads"
 
 SBOX_MASTER_PASSWORD_FILE=/root/badpw sbox logins >/tmp/bad.out 2>&1 && fail "sbox logins took a wrong master password"
 grep -q 'that is not the master password' /tmp/bad.out || { cat /tmp/bad.out; fail "no wrong-password message"; }

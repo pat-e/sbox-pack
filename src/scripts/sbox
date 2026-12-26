@@ -147,7 +147,7 @@ Usage: sudo sbox logins [app...] [--dry-run]
 
 Set the logins of the installed apps as a fresh install does: one login for
 everything, the web login, which the browser keeps for the whole site.
-  Sonarr, Prowlarr, Syncthing, qBittorrent (in the browser):
+  Sonarr, Prowlarr, Syncthing, NZBGet, qBittorrent (in the browser):
     no login of their own (single sign-on)
   SFTPGo: "Sign in with OpenID" through Authelia (its OpenID Connect
     settings, the CA bundle it trusts and its user record are rewritten;
@@ -247,7 +247,7 @@ and started again right after, also when something fails. A container that is
 already stopped stays stopped; other apps are not touched.
 
 Not in the archive:
-  - downloads and media (~/torrents, ~/Downloads, ~/tv, ...)
+  - downloads and media (~/torrents, ~/usenet, ~/tv, ...)
   - what belongs to this server only: ~/docker/docker-compose.yml, .env and
     docker-compose.override.yml, SFTPGo's sign-in settings, rTorrent's copies
     of the web login

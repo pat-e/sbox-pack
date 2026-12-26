@@ -410,11 +410,11 @@ sbox_sabnzbd_nginx_sync() {
 # scripts/lib/applogin.py (run as master user).
 # ---------------------------------------------------------------------------
 
-SBOX_LOGIN_APPS="jellyfin prowlarr qbittorrent qui sftpgo sonarr syncthing"
+SBOX_LOGIN_APPS="jellyfin nzbget prowlarr qbittorrent qui sftpgo sonarr syncthing"
 # The apps whose setup needs the master password (a login of their own).
 SBOX_LOGIN_PW_APPS="jellyfin qbittorrent qui"
 # The apps that trust the web login (SFTPGo through OpenID Connect).
-SBOX_SSO_APPS="prowlarr qbittorrent sftpgo sonarr syncthing"
+SBOX_SSO_APPS="nzbget prowlarr qbittorrent sftpgo sonarr syncthing"
 
 sbox_app_needs_password() {
   case " ${SBOX_LOGIN_PW_APPS} " in
@@ -594,6 +594,56 @@ EOF
   else
     log "Syncthing's initial settings were already in place; nothing changed. Wrote ${marker} again."
   fi
+}
+
+# The master's folders of a Usenet downloader ($1: sabnzbd or nzbget), under
+# ~/usenet, which Sonarr sees at the same path. import is its watched folder.
+# The app would create them as well, but these get the master's mode.
+sbox_usenet_dirs() {
+  local app=$1 home sub
+  home=$(sbox_master_home)
+  sbox_master_dir "${home}/usenet"
+  sbox_master_dir "${home}/usenet/${app}"
+  for sub in incomplete complete import; do
+    sbox_master_dir "${home}/usenet/${app}/${sub}"
+  done
+}
+
+# NZBGet as sbox-pack sets it up (applogin.py nzbget-setup): no login of its
+# own (single sign-on; Sonarr and Prowlarr use it with an empty user name and
+# password), its folders under ~/usenet/nzbget where they are still the
+# image's defaults (/downloads, which is not mounted), and the categories
+# sonarr and prowlarr. NZBGet reads nzbget.conf only at its start, so it is
+# stopped first, and only when a change is due; a stopped one stays stopped.
+sbox_nzbget_setup() {
+  local conf home rc=0 was_stopped=0
+  home=$(sbox_master_home)
+  conf="$(sbox_docker_dir)/nzbget/nzbget.conf"
+  if sbox_dry_run; then
+    log "Would set NZBGet up: no second login, folders under ${home}/usenet/nzbget, categories sonarr and prowlarr."
+    return 0
+  fi
+  sbox_usenet_dirs nzbget
+  ! _sbox_docker_app_stopped nzbget || was_stopped=1
+  if ((was_stopped)) && [[ ! -f "${conf}" ]]; then
+    # Only a starting NZBGet container writes the file; do not wait for it.
+    sbox_note "NZBGet is stopped and has no settings yet. Start it, then run: sudo sbox logins nzbget"
+    return 0
+  fi
+  _sbox_wait_file "${conf}" 120 "ControlPort=" || _sbox_container_wait_fail nzbget "NZBGet did not create ${conf}."
+  _sbox_applogin nzbget-setup "${conf}" "${home}" --check || rc=$?
+  case "${rc}" in
+    0) ;;
+    3)
+      log "NZBGet is set up already (no second login, categories sonarr and prowlarr); not restarted."
+      return 0
+      ;;
+    *) die "could not read NZBGet's settings in ${conf}." ;;
+  esac
+  ((was_stopped)) || sbox_compose stop nzbget
+  _sbox_applogin nzbget-setup "${conf}" "${home}"
+  ((was_stopped)) || sbox_compose start nzbget
+  sbox_note "NZBGet: no second login; the web login is enough (single sign-on). It has the categories sonarr and prowlarr."
 }
 
 # The IPv4 Docker gateway of the Compose network: nginx's requests to a
@@ -963,7 +1013,8 @@ sbox_docker_networks_prune() {
 
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
 # (migration 0005 runs it). No-op for apps without single sign-on. Where only
-# files change (qBittorrent, Syncthing, SFTPGo) a stopped app stays stopped.
+# files change (qBittorrent, Syncthing, SFTPGo, NZBGet) a stopped app stays
+# stopped.
 sbox_app_sso() {
   local app=$1 dir label gw was_stopped=0
   case " ${SBOX_SSO_APPS} " in *" ${app} "*) ;; *) return 0 ;; esac
@@ -976,6 +1027,11 @@ sbox_app_sso() {
   case "${app}" in
     sftpgo)
       sbox_sftpgo_oidc_setup
+      return 0
+      ;;
+    nzbget)
+      # Writes its own note: a stopped, never started NZBGet is not set up.
+      sbox_nzbget_setup
       return 0
       ;;
     sonarr | prowlarr)
@@ -1170,30 +1226,26 @@ sbox_sonarr_rootfolder() {
 
 # SABnzbd ready as Sonarr's and Prowlarr's download client (host sabnzbd,
 # port 8080, categories sonarr and prowlarr), through SABnzbd's API
-# (applogin.py sabnzbd-arr): its folders ~/Downloads/{incomplete,complete}
-# and the watched folder ~/Downloads/import, where only they are still the
-# image's defaults (under /config, which Sonarr cannot see), "sabnzbd" on its host_whitelist (it answers
+# (applogin.py sabnzbd-arr): its folders ~/usenet/sabnzbd/{incomplete,complete}
+# and the watched folder ~/usenet/sabnzbd/import, only where they are still the
+# image's defaults (under /config, which Sonarr cannot see) or sbox-pack's
+# earlier ones (~/Downloads/...), "sabnzbd" on its host_whitelist (it answers
 # other containers only under a known name; an address is always fine, and
 # nginx sends 127.0.0.1:65080), its default categories saved (a fresh SABnzbd
 # keeps them in memory only, and Sonarr's Test then says "Category does not
 # exist"), and the categories sonarr and prowlarr created when missing (with
 # an order number, or SABnzbd never writes them to sabnzbd.ini). Run by the
-# sabnzbd app and migrations 0015, 0017, 0018 and 0021.
+# sabnzbd app and migrations 0015, 0017, 0018, 0021 and 0047.
 sbox_sabnzbd_arr() {
-  local dir home sub rc=0 wait=180 soft=0
+  local dir home rc=0 wait=180 soft=0
   [[ "${1:-}" == --if-running ]] && soft=1 wait=30
   if sbox_dry_run; then
-    log "Would make SABnzbd ready for Sonarr and Prowlarr (folders under ~/Downloads, host name sabnzbd, categories sonarr and prowlarr)."
+    log "Would make SABnzbd ready for Sonarr and Prowlarr (folders under ~/usenet/sabnzbd, host name sabnzbd, categories sonarr and prowlarr)."
     return 0
   fi
   dir=$(sbox_docker_dir)
   home=$(sbox_master_home)
-  # The master's folders (SABnzbd would create them as well, but these
-  # get the master's mode like the rest of ~/Downloads).
-  sbox_master_dir "${home}/Downloads"
-  for sub in incomplete complete import; do
-    sbox_master_dir "${home}/Downloads/${sub}"
-  done
+  sbox_usenet_dirs sabnzbd
   if _sbox_wait_url "http://127.0.0.1:65080/sabnzbd/api?mode=version" "${wait}" &&
     _sbox_wait_file "${dir}/sabnzbd/sabnzbd.ini" 30 "api_key = "; then
     _sbox_applogin sabnzbd-arr "http://127.0.0.1:65080/sabnzbd" "${dir}/sabnzbd/sabnzbd.ini" "${home}" || rc=$?
@@ -1201,11 +1253,11 @@ sbox_sabnzbd_arr() {
     rc=1
   fi
   case "${rc}" in
-    0) sbox_note "SABnzbd is ready for Sonarr and Prowlarr: folders ~/Downloads/incomplete and ~/Downloads/complete (Sonarr sees them at the same path), watched folder ~/Downloads/import (where it had its defaults), the name sabnzbd and the categories sonarr and prowlarr." ;;
+    0) sbox_note "SABnzbd is ready for Sonarr and Prowlarr: folders ~/usenet/sabnzbd/incomplete and ~/usenet/sabnzbd/complete (Sonarr sees them at the same path), watched folder ~/usenet/sabnzbd/import (a folder you chose yourself stays), the name sabnzbd and the categories sonarr and prowlarr." ;;
     3) log "SABnzbd was ready for Sonarr and Prowlarr already (folders, name sabnzbd, categories sonarr and prowlarr)." ;;
     *)
       ((soft)) || _sbox_container_wait_fail sabnzbd "could not make SABnzbd ready for Sonarr and Prowlarr (is SABnzbd running?)."
-      sbox_note "SABnzbd: not made ready for Sonarr and Prowlarr (SABnzbd not running); sudo sbox update does it while SABnzbd runs. By hand: Config > Folders, ${home}/Downloads/incomplete, ${home}/Downloads/complete and ${home}/Downloads/import; Config > Special > host_whitelist, add sabnzbd; Config > Categories, add sonarr and prowlarr."
+      sbox_note "SABnzbd: not made ready for Sonarr and Prowlarr (SABnzbd not running). Start it, then run: sudo sbox install sabnzbd --reinstall. By hand: Config > Folders, ${home}/usenet/sabnzbd/incomplete, ${home}/usenet/sabnzbd/complete and ${home}/usenet/sabnzbd/import; Config > Special > host_whitelist, add sabnzbd; Config > Categories, add sonarr and prowlarr."
       ;;
   esac
 }

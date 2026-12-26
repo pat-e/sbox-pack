@@ -100,7 +100,7 @@ grep -q 'Would ask for the master user name' /tmp/err || fail "interactive dry r
 [ "$(order)" = "base nginx nftables fail2ban docker rtorrent vsftpd wireguard dashboard openspeedtest cli-tools rclone sonarr prowlarr sabnzbd qbittorrent qui syncthing flaresolverr sftpgo filezilla jdownloader webircchat" ] || fail "default install order: $(order)"
 grep -q 'master: (not configured)' /tmp/out || fail "sbox list did not run at the end"
 grep -q 'Would ask: Reboot now' /tmp/err || fail "the dry run does not plan the reboot question"
-ok "interactive dry run (webircchat on, jellyfin and website off by default)"
+ok "interactive dry run (webircchat on, nzbget, jellyfin and website off by default)"
 
 printf '%s\n' 'SBOX_MASTER="seed"' 'SBOX_APPS="nginx sonarr"' >/tmp/answers
 run bash /src/install.sh --local --dry-run --answers /tmp/answers </dev/null
@@ -596,8 +596,47 @@ kill "$echo_pid"
 [ "$slash" = "307 https://$host/sabnzbd/" ] || fail "sabnzbd-5.2.conf did not rewrite the https redirect: $slash"
 [ "$loc" = "https://$host/sabnzbd/" ] || fail "sabnzbd-5.2.conf did not rewrite the http redirect: $loc"
 [ "$fwd" = "fwd= xff=" ] || fail "sabnzbd-5.2.conf passed a Forwarded or X-Forwarded-For header on: $fwd"
+# nzbget.conf: NZBGet serves only at /, so nginx strips /nzbget/; the
+# page's relative paths need the trailing slash, which the redirect adds.
+python3 -c '
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def reply(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self.rfile.read(n)
+        body = (self.command + " " + self.path + " auth=" + self.headers.get("Authorization", "") + " len=" + str(n)).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    do_GET = do_POST = reply
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", 6789), H).serve_forever()' &
+echo_pid=$!
+sleep 1
+head -c 3000000 /dev/zero >/tmp/nzbbig
+slash=$(acurl -o /dev/null -w '%{http_code} %{redirect_url}' "https://$host/nzbget")
+anon=$(acurl -o /dev/null -w '%{http_code} %{redirect_url}' "https://$host/nzbget/jsonrpc/version")
+root=$(acurl -b /root/authelia.cookies -H 'Authorization: Basic dGVzdDp0ZXN0' "https://$host/nzbget/")
+sub=$(acurl -b /root/authelia.cookies "https://$host/nzbget/jsonrpc/history?hidden=1")
+up=$(acurl -b /root/authelia.cookies --data-binary @/tmp/nzbbig "https://$host/nzbget/jsonrpc")
+# The app's own limit still holds (only the header says how big it is), and
+# a big upload without a login is sent to it.
+over=$(acurl --http1.1 -b /root/authelia.cookies -o /dev/null -w '%{http_code}' -H 'Content-Length: 104857601' --data x "https://$host/nzbget/jsonrpc")
+anonup=$(acurl -o /dev/null -w '%{http_code}' --data-binary @/tmp/nzbbig "https://$host/nzbget/jsonrpc")
+kill "$echo_pid"; rm -f /tmp/nzbbig
+[ "$slash" = "301 https://$host/nzbget/" ] || fail "nzbget-redirect.conf: /nzbget answers $slash"
+case "$anon" in "302 https://$host/authelia/"*) ;; *) fail "nzbget.conf: no login asked: $anon" ;; esac
+[ "$root" = "GET / auth= len=0" ] || fail "nzbget.conf: /nzbget/ reaches NZBGet as: $root"
+[ "$sub" = "GET /jsonrpc/history?hidden=1 auth= len=0" ] || fail "nzbget.conf: a sub-path reaches NZBGet as: $sub"
+[ "$up" = "POST /jsonrpc auth= len=3000000" ] || { tail -n 5 /var/log/nginx/error.log; fail "nzbget.conf: a 3 MB .nzb upload answered: $up"; }
+[ "$over" = 413 ] || fail "nzbget.conf: more than 100 MB answers $over, want 413"
+[ "$anonup" = 302 ] || fail "nzbget.conf: a 3 MB upload without a login answers $anonup, want 302"
 rm -f /etc/nginx/apps/*.conf; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, Authelia auth as each file states, no Authorization header upstream (rutorrent: cross-site POST refused; sabnzbd: internal links rewritten to /, 5.2 template also https ones, Forwarded dropped; sftpgo: WebClient behind Authelia, shares public (POST uploads streamed, PUT/PATCH/DELETE refused), share listings rate-limited, downloads not)"
+ok "app locations: nginx -t with all of them, Authelia auth as each file states, no Authorization header upstream (rutorrent: cross-site POST refused; sabnzbd: internal links rewritten to /, 5.2 template also https ones, Forwarded dropped; nzbget: /nzbget to /nzbget/, prefix stripped; sftpgo: WebClient behind Authelia, shares public (POST uploads streamed, PUT/PATCH/DELETE refused), share listings rate-limited, downloads not)"
+# Migration 0048 on a server with the snippet from before it.
+al=/etc/nginx/snippets/authelia-location.conf
+sed -i '/client_max_body_size/d' $al
+bash /opt/sbox-pack/scripts/migrations/0048-authelia-upload-size.sh </dev/null >/tmp/mig48.out 2>&1 || { cat /tmp/mig48.out; fail "migration 0048"; }
+cmp -s /opt/sbox-pack/nginx/snippets/authelia-location.conf $al && nginx -t 2>/dev/null || fail "migration 0048 did not install the current authelia-location.conf"
+ok "nzbget: a 3 MB upload passes the Authelia check, its own 100 MB limit holds; migration 0048 brings that to an older server"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 # Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=

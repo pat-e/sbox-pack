@@ -245,6 +245,39 @@ grep -q '^7z a -t7z -snl -mx=1 ' "${work}/log" || fail "backup did not pass -snl
 [[ "$(stat -c %a "${work}/home/backup/docker/alpha-before-update.7z")" == 600 ]] || fail "backup archive is not 0600"
 ok "docker app backup passes -snl (preserves symlinks, ignores dangling targets)"
 
+# sbox_nzbget_setup: never started and stopped = a note, nothing else; a
+# change due = stop, write, start (a stopped one stays stopped); all set = no
+# restart. The real applogin.py edits the file.
+cp "${ROOT}/scripts/lib/applogin.py" "${tree}/scripts/lib/"
+nzb_case() {
+  : >"${work}/log"
+  # shellcheck disable=SC2016 # expanded by the helper's bash
+  helper 'sbox_master_home() { printf "%s\n" "'"${work}/home"'"; }
+    sbox_note() { log "$*"; }
+    sbox_compose() { echo "$*" >>"$STUB_LOG"; }
+    docker() { [[ $1 != ps ]] || echo "nzbget '"$1"'"; }
+    sbox_nzbget_setup' || fail "sbox_nzbget_setup ($1): $(cat "${work}/out")"
+  calls=$(grep -v '^runuser ' "${work}/log" || true)
+}
+mkdir -p "${dk}/nzbget"
+nzb_case exited
+[[ -z "${calls}" && "$(<"${work}/out")" == *"sudo sbox logins nzbget"* ]] || fail "nzbget stopped without settings: ${calls} $(cat "${work}/out")"
+[[ -d "${work}/home/usenet/nzbget/import" && ! -e "${work}/home/Downloads" ]] || fail "nzbget: folders"
+printf '%s\n' 'DestDir=/downloads/completed' 'ControlPort=6789' 'ControlPassword=x' >"${dk}/nzbget/nzbget.conf"
+nzb_case running
+[[ "${calls}" == $'stop nzbget\nstart nzbget' ]] || fail "nzbget setup while running: ${calls}"
+for want in "DestDir=${work}/home/usenet/nzbget/complete" ControlPassword=; do
+  grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
+done
+nzb_case running
+[[ -z "${calls}" && "$(<"${work}/out")" == *"set up already"* ]] || fail "nzbget setup again restarted it: ${calls}"
+printf '%s\n' 'ControlPort=6789' 'ControlPassword=x' >"${dk}/nzbget/nzbget.conf"
+nzb_case exited
+[[ -z "${calls}" ]] || fail "nzbget setup while stopped: ${calls}"
+grep -qx 'ControlPassword=' "${dk}/nzbget/nzbget.conf" || fail "nzbget setup while stopped did not write nzbget.conf"
+rm -rf "${dk}/nzbget" "${work}/home/usenet"
+ok "nzbget setup: stop, edit, start only when a change is due; a stopped one stays stopped"
+
 # The log survives process substitution, just like a real CLI invocation.
 : >"${work}/log"
 helper "$(cat <<'TEST'

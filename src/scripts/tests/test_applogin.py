@@ -5,13 +5,18 @@ The login itself is tested with the real images in test-applogin.sh."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import re
+import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("applogin", ROOT / "scripts" / "lib" / "applogin.py")
@@ -95,6 +100,168 @@ class QbittorrentSeedingTest(unittest.TestCase):
         self.assertNotIn("BTProtocol", out)
 
 
+class SabnzbdTest(unittest.TestCase):
+    NEW = {"download_dir": "/home/seed/usenet/sabnzbd/incomplete",
+           "complete_dir": "/home/seed/usenet/sabnzbd/complete",
+           "dirscan_dir": "/home/seed/usenet/sabnzbd/import"}
+    IMAGE = {"download_dir": "Downloads/incomplete", "complete_dir": "Downloads/complete", "dirscan_dir": ""}
+    EARLIER = {"download_dir": "/home/seed/Downloads/incomplete",
+               "complete_dir": "/home/seed/Downloads/complete/",
+               "dirscan_dir": "/home/seed/Downloads/import"}
+
+    def test_folders_from_both_defaults(self) -> None:
+        for misc in (self.IMAGE, self.EARLIER):
+            self.assertEqual(applogin.sabnzbd_folders(misc, "/home/seed/"), self.NEW)
+        self.assertEqual(applogin.sabnzbd_folders({**self.IMAGE, "dirscan_dir": None}, "/home/seed"), self.NEW)
+        self.assertEqual(applogin.sabnzbd_folders(self.NEW, "/home/seed"), {})
+
+    def test_users_folders_are_kept(self) -> None:
+        # Also another setting's old default, and another user's ~/Downloads.
+        mine = {"download_dir": "/mnt/fast", "complete_dir": "/home/seed/Downloads/import",
+                "dirscan_dir": "/home/other/Downloads/import"}
+        self.assertEqual(applogin.sabnzbd_folders(mine, "/home/seed"), {})
+        partly = {**self.EARLIER, "complete_dir": "/home/seed/Downloads"}
+        self.assertEqual(applogin.sabnzbd_folders(partly, "/home/seed"),
+                         {k: v for k, v in self.NEW.items() if k != "complete_dir"})
+
+    def run_arr(self, misc: dict[str, str], queued: int) -> tuple[int, str]:
+        """sabnzbd_arr against a stand-in SABnzbd API that has everything but
+        the folders; changes misc, returns the exit code and stderr."""
+        cats = [{"name": "sonarr", "order": 1}, {"name": "prowlarr", "order": 2}]
+
+        def http(_method: str, url: str, *_: Any, **__: Any) -> tuple[int, Any]:
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+            if q["mode"] == "queue":
+                return 200, {"queue": {"noofslots_total": queued}}
+            if q.get("section") == "categories":
+                return 200, {"config": {"categories": cats}}
+            if q["mode"] == "set_config":
+                self.assertIn(q["keyword"], misc)
+                misc[q["keyword"]] = q["value"]
+            return 200, {"config": {"misc": {**misc, "host_whitelist": ["host", "sabnzbd"]}}}
+
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "sabnzbd.ini"
+            ini.write_text(f"api_key = {'x' * 32}\n[categories]\n[[sonarr]]\n[[prowlarr]]\n", encoding="utf-8")
+            with mock.patch.object(applogin, "http", http), contextlib.redirect_stderr(err):
+                return applogin.sabnzbd_arr("http://sab", ini, "/home/seed"), err.getvalue()
+
+    def test_arr_moves_folders_once(self) -> None:
+        for start in (self.IMAGE, self.EARLIER):
+            misc = dict(start)
+            self.assertEqual(self.run_arr(misc, 0), (0, ""))
+            self.assertEqual(misc, self.NEW)
+            self.assertEqual(self.run_arr(misc, 0), (3, ""))
+
+    def test_arr_keeps_the_temporary_folder_while_queued(self) -> None:
+        misc = dict(self.EARLIER)
+        code, err = self.run_arr(misc, 2)
+        self.assertEqual(code, 0)
+        self.assertEqual(misc, {**self.NEW, "download_dir": self.EARLIER["download_dir"]})
+        self.assertIn("download_dir stays '/home/seed/Downloads/incomplete' while downloads are queued", err)
+
+
+class NzbgetTest(unittest.TestCase):
+    # The lines that matter of linuxserver.io's default nzbget.conf.
+    CONF = """# Root directory for all tasks.
+MainDir=/config
+
+# Destination directory for downloaded files.
+DestDir=/downloads/completed
+InterDir=/downloads/intermediate
+NzbDir=${MainDir}/nzb
+QueueDir=${MainDir}/queue
+ControlPort=6789
+# ControlUsername=commented
+ControlUsername=nzbget
+ControlPassword=some-default
+AuthorizedIP=127.0.0.1
+
+# Category name.
+Category1.Name=Movies
+Category1.DestDir=
+Category2.Name=Series
+Category3.Name=Music
+Category4.Name=Software
+
+# Next section
+AppendCategoryDir=yes
+"""
+
+    def options(self, text: str) -> dict[str, str]:
+        return dict(line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#"))
+
+    def test_defaults(self) -> None:
+        out, changed = applogin.nzbget_setup(self.CONF, "/home/seed/")
+        self.assertTrue(changed)
+        opts = self.options(out)
+        self.assertEqual((opts["ControlUsername"], opts["ControlPassword"]), ("", ""))
+        self.assertEqual(opts["DestDir"], "/home/seed/usenet/nzbget/complete")
+        self.assertEqual(opts["InterDir"], "/home/seed/usenet/nzbget/incomplete")
+        self.assertEqual(opts["NzbDir"], "/home/seed/usenet/nzbget/import")
+        self.assertEqual(opts["MainDir"], "/config")
+        self.assertIn("Category4.Name=Software\n"
+                      "Category5.Name=sonarr\nCategory5.DestDir=\nCategory5.Unpack=yes\n"
+                      "Category5.Extensions=\nCategory5.Aliases=\n"
+                      "Category6.Name=prowlarr\nCategory6.DestDir=\nCategory6.Unpack=yes\n"
+                      "Category6.Extensions=\nCategory6.Aliases=\n\n# Next section\n", out)
+        # Nothing else changed: every other line is there, in order.
+        ours = ("DestDir=", "InterDir=", "NzbDir=", "ControlUsername=", "ControlPassword=", "Category5.", "Category6.")
+        self.assertEqual([x for x in out.splitlines() if not x.startswith(ours)],
+                         [x for x in self.CONF.splitlines() if not x.startswith(ours)])
+        self.assertEqual(applogin.nzbget_setup(out, "/home/seed"), (out, False))  # idempotent
+
+    def test_nzbgets_own_defaults(self) -> None:
+        for dest, inter, nzb in (("${MainDir}/dst", "${MainDir}/inter", "/config/nzb/"),
+                                 ("/config/dst/", "/config/inter", ""),
+                                 ("", "/downloads/intermediate/", "${MainDir}/nzb")):
+            conf = f"DestDir={dest}\nInterDir={inter}\nNzbDir={nzb}\n"
+            opts = self.options(applogin.nzbget_setup(conf, "/home/seed")[0])
+            self.assertEqual([opts[k] for k in ("DestDir", "InterDir", "NzbDir")],
+                             [f"/home/seed/usenet/nzbget/{sub}" for sub in ("complete", "incomplete", "import")])
+
+    def test_users_choices_are_kept(self) -> None:
+        conf = (self.CONF.replace("DestDir=/downloads/completed", "DestDir=/home/seed/films")
+                .replace("InterDir=/downloads/intermediate", "InterDir=")
+                .replace("NzbDir=${MainDir}/nzb", "NzbDir=/home/seed/nzb"))
+        opts = self.options(applogin.nzbget_setup(conf, "/home/seed")[0])
+        self.assertEqual([opts[k] for k in ("DestDir", "InterDir", "NzbDir")],
+                         ["/home/seed/films", "", "/home/seed/nzb"])
+        self.assertEqual(opts["ControlPassword"], "")
+
+    def test_categories_are_not_duplicated(self) -> None:
+        conf = "Category1.Name=Sonarr\nCategory7.Name=Other\nCategory7.DestDir=/x\n"
+        out = applogin.nzbget_setup(conf, "/home/seed")[0]
+        self.assertTrue(out.startswith(conf + "Category8.Name=prowlarr\n"))
+        self.assertNotIn("Name=sonarr", out)
+        both = applogin.nzbget_setup("Category1.Name=PROWLARR\nCategory2.Name=sonarr\n", "/home/seed")[0]
+        self.assertEqual(both.count(".Name="), 2)
+
+    def test_missing_lines_are_added(self) -> None:
+        # Without them NZBGet uses its built-in login and folders.
+        out, changed = applogin.nzbget_setup("ControlPort=6789\n", "/home/seed")
+        self.assertTrue(changed)
+        opts = self.options(out)
+        self.assertEqual((opts["ControlUsername"], opts["ControlPassword"]), ("", ""))
+        self.assertEqual(opts["InterDir"], "/home/seed/usenet/nzbget/incomplete")
+        self.assertEqual((opts["Category1.Name"], opts["Category2.Name"]), ("sonarr", "prowlarr"))
+
+    def test_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "nzbget.conf"
+            conf.write_text(self.CONF, encoding="utf-8")
+            conf.chmod(0o640)
+            args = ["nzbget-setup", str(conf), "/home/seed"]
+            self.assertEqual(applogin.main([*args, "--check"]), 0)
+            self.assertEqual(conf.read_text(encoding="utf-8"), self.CONF)
+            self.assertEqual(applogin.main(args), 0)
+            self.assertEqual(conf.read_text(encoding="utf-8"), applogin.nzbget_setup(self.CONF, "/home/seed")[0])
+            self.assertEqual(conf.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(applogin.main([*args, "--check"]), 3)
+            self.assertEqual(applogin.main(args), 3)
+
+
 class OtherAppsTest(unittest.TestCase):
     def test_syncthing_setup(self) -> None:
         xml = '<configuration version="51"><gui enabled="true"><address>0.0.0.0:8384</address>' \
@@ -118,6 +285,29 @@ class OtherAppsTest(unittest.TestCase):
         self.assertIn("<insecureAdminAccess>true</insecureAdminAccess>", bare)
         with self.assertRaises(SystemExit):
             applogin.syncthing_setup("<configuration/>", "/home/seed")
+
+    def test_syncthing_folders_under(self) -> None:
+        xml = (
+            '<configuration>'
+            '<folder id="nzb-1" label="NZB Import" path="/home/seed/Downloads/import/"/>'
+            '<folder id="dl-root" label="" path="/home/seed/Downloads"/>'
+            '<folder id="other-1" label="Other" path="/home/seed/Downloads2/import"/>'
+            '<folder id="sync-1" label="Sync" path="/home/seed/sync"/>'
+            '<folder id="rel-1" label="Rel" path="~/Downloads/import"/>'
+            '</configuration>'
+        )
+        self.assertEqual(
+            applogin.syncthing_folders_under(xml, "/home/seed/Downloads"),
+            [("NZB Import", "/home/seed/Downloads/import"), ("dl-root", "/home/seed/Downloads")],
+        )
+        self.assertEqual(applogin.syncthing_folders_under(xml, "/home/seed/usenet"), [])
+        self.assertEqual(applogin.syncthing_folders_under("<broken", "/home/seed/Downloads"), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "config.xml"
+            conf.write_text(xml, encoding="utf-8")
+            self.assertEqual(applogin.main(["syncthing-folders", str(conf), "/home/seed/Downloads"]), 0)
+            self.assertEqual(applogin.main(["syncthing-folders", str(conf), "/home/seed/usenet"]), 3)
+            self.assertEqual(applogin.main(["syncthing-folders", str(Path(tmp) / "missing.xml"), "/home/seed/Downloads"]), 3)
 
     def test_sftpgo_loaddata_and_login(self) -> None:
         """loaddata JSON + CSRF login check against a stand-in SFTPGo WebClient."""

@@ -22,10 +22,10 @@ SBOX_GUIDE_NAME="step_by_step_guide.txt"
 sbox_guide_render() {
   local user=$1 home=$2 host=$3 n=0 a
   local -A has=()
-  for a in prowlarr flaresolverr sonarr qbittorrent rtorrent sabnzbd qui; do
+  for a in prowlarr flaresolverr sonarr qbittorrent rtorrent sabnzbd nzbget qui; do
     if sbox_marker_installed "${a}"; then has[${a}]=1; fi
   done
-  local clients=${has[qbittorrent]:-}${has[rtorrent]:-}${has[sabnzbd]:-}
+  local clients=${has[qbittorrent]:-}${has[rtorrent]:-}${has[sabnzbd]:-}${has[nzbget]:-}
   _step() {
     local h
     n=$((n + 1))
@@ -33,7 +33,8 @@ sbox_guide_render() {
     printf '\n%s\n%s\n' "${h}" "${h//?/-}"
   }
   # The download clients as Sonarr and Prowlarr ask for them. $1 the
-  # category field's label, $2 the torrent category, $3 SABnzbd's.
+  # category field's label, $2 the torrent category, $3 SABnzbd's
+  # and NZBGet's.
   _clients() {
     local label
     label=$(printf '%-18s' "$1:")
@@ -79,6 +80,19 @@ SABnzbd (first finish SABnzbd's own wizard: your Usenet server)
                     type ${3} in the empty first field, Add)
 EOF
     fi
+    if [[ -n "${has[nzbget]:-}" ]]; then
+      cat <<EOF
+
+NZBGet (first add your Usenet server in NZBGet: Settings > News-Servers)
+  Host:             nzbget
+  Port:             6789
+  Use SSL:          off
+  Username:         (empty: delete what is filled in there; NZBGet has no
+  Password:          login of its own, the web login protects it)
+  ${label}${3} (sbox-pack created this category in NZBGet;
+                    if it is missing there: sudo sbox logins nzbget)
+EOF
+    fi
   }
   cat <<EOF
 sbox-pack: connecting your apps, step by step
@@ -98,8 +112,8 @@ Good to know
 - API keys are secrets, so this file only gives the command that prints
   one. Run it in an SSH session as ${user}.
 - Categories (labels in ruTorrent): Sonarr's downloads get tv-sonarr
-  (torrents) or sonarr (SABnzbd), Prowlarr's get prowlarr. That keeps them
-  apart from what you download by hand.
+  (torrents) or sonarr (SABnzbd / NZBGet), Prowlarr's get prowlarr. That
+  keeps them apart from what you download by hand.
 EOF
   if sbox_marker_installed nginx; then
     local auth_policy
@@ -409,6 +423,7 @@ sftpgo|/sftpgo/|SFTPGo|sftpgo
 filezilla|/ftp/|FileZilla|filezilla
 jdownloader|/jdown/|JDownloader|jdownloader
 jellyfin|/jellyfin/|Jellyfin|jellyfin
+nzbget|/nzbget/|NZBGet|nzbget
 openspeedtest|/speedtest/|OpenSpeedTest|
 prowlarr|/prowlarr/|Prowlarr|prowlarr
 qbittorrent|/qbittorrent/|qBittorrent|qbittorrent
