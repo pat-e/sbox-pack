@@ -12,8 +12,8 @@
 # SBOX_WEB_HOST), the containers (SBOX_HOSTNAME = short name in ~/docker/.env,
 # read by every compose fragment's `hostname:`), nginx's server_name and its
 # certificate folder, Authelia (cookie domain, TOTP issuer, the master's
-# email), vsftpd's certificate, the dashboard's allowed_hosts, SFTPGo's
-# OpenID Connect settings, the WireGuard endpoint and ~/rtorrent-door.txt.
+# email), vsftpd's certificate, the dashboard's allowed_hosts, SFTPGo's and
+# qui's OpenID Connect settings, the WireGuard endpoint and ~/rtorrent-door.txt.
 # `sbox hostname` shows them side by side; `sudo sbox hostname set <host>`
 # renames all of them in one run (a server moved to another name). Lives in
 # this library so servers get it with sbox update, without a new core file.
@@ -391,7 +391,7 @@ sbox_hostname_status() {
         _bad "containers are told host name ${env_host:-(none)}, expected ${expect_short} (short name of SBOX_HOSTNAME)."
       fi
       if [[ -n "${auth_host_env}" && "${auth_host_env}" != "$(sbox_authelia_host "${web}")" ]]; then
-        _bad "SBOX_AUTHELIA_HOST ${auth_host_env} differs from $(sbox_authelia_host "${web}") (SFTPGo reaches Authelia under the web host)."
+        _bad "SBOX_AUTHELIA_HOST ${auth_host_env} differs from $(sbox_authelia_host "${web}") (SFTPGo and qui reach Authelia under the web host)."
       fi
     else
       _row "SBOX_HOSTNAME:" "(cannot read ${env_file}; run with sudo)"
@@ -485,23 +485,29 @@ sbox_hostname_status() {
       _bad "vsftpd uses ${cert}, not the certificate of ${web}."
     fi
   fi
-  if sbox_marker_installed sftpgo && sbox_conf_get SBOX_MASTER >/dev/null 2>&1; then
+  local oidc_app oidc_label oidc_key oidc cfg
+  while read -r oidc_app oidc_label oidc_key; do
+    sbox_marker_installed "${oidc_app}" || continue
+    sbox_conf_get SBOX_MASTER >/dev/null 2>&1 || continue
     _apps
-    local oidc cfg=""
-    oidc="$(sbox_docker_dir 2>/dev/null)/sftpgo/oidc.env"
+    cfg=""
+    oidc="$(sbox_docker_dir 2>/dev/null)/${oidc_app}/oidc.env"
     if [[ -r "${oidc}" ]]; then
       # Only the URL: the file also holds the client secret.
-      cfg=$(sed -n 's/^SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=//p' "${oidc}" | head -n 1)
-      _row "SFTPGo OpenID config URL:" "${cfg:-(not set)}"
+      cfg=$(sed -n "s/^${oidc_key}=//p" "${oidc}" | head -n 1)
+      _row "${oidc_label} OpenID config URL:" "${cfg:-(not set)}"
       if [[ "${cfg}" != "https://$(sbox_authelia_host "${web}")/authelia" ]]; then
-        _bad "SFTPGo signs in through ${cfg:-nothing}, expected https://$(sbox_authelia_host "${web}")/authelia."
+        _bad "${oidc_label} signs in through ${cfg:-nothing}, expected https://$(sbox_authelia_host "${web}")/authelia."
       fi
     elif [[ -e "${oidc}" ]]; then
-      _row "SFTPGo OpenID config URL:" "(run with sudo to read ${oidc})"
+      _row "${oidc_label} OpenID config URL:" "(run with sudo to read ${oidc})"
     else
-      _row "SFTPGo OpenID config URL:" "(no ${oidc})"
+      _row "${oidc_label} OpenID config URL:" "(no ${oidc})"
     fi
-  fi
+  done <<'APPS'
+sftpgo SFTPGo SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL
+qui qui QUI__OIDC_ISSUER
+APPS
   if sbox_marker_installed wireguard; then
     _apps
     local ep kind="host name"
@@ -672,11 +678,16 @@ sbox_hostname_set() {
     sbox_nginx_drop_placeholders
   fi
 
-  # --- 7. SFTPGo and the containers ----------------------------------------------
+  # --- 7. SFTPGo, qui and the containers -----------------------------------------
   if ((docker_on)); then
     if sbox_marker_installed sftpgo; then
       if sbox_sftpgo_oidc_refresh "${new_host}"; then
         done_items+=("SFTPGo: OpenID Connect via https://$(sbox_authelia_host "${new_host}")/authelia")
+      fi
+    fi
+    if sbox_marker_installed qui; then
+      if sbox_qui_oidc_refresh "${new_host}"; then
+        done_items+=("qui: OpenID Connect via https://$(sbox_authelia_host "${new_host}")/authelia")
       fi
     fi
     local state chost need n_re=0
@@ -689,7 +700,7 @@ sbox_hostname_set() {
       state=${st%% *}
       chost=${st#* }
       need=0
-      [[ "${app}" == sftpgo ]] && need=1
+      [[ "${app}" == sftpgo || "${app}" == qui ]] && need=1
       if [[ "${ct_uses[${app}]}" == 1 && "${chost}" != "${new_short}" ]]; then
         need=1
       fi

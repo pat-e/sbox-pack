@@ -4,6 +4,13 @@
 # QUI__BASE_URL makes it answer under /qui/; the
 # torrent directory is mounted at qBittorrent's path for cross-seed and
 # orphan scans.
+#
+# Sign-in: OpenID Connect through Authelia. The settings that hold the client
+# secret are in ~/docker/qui/oidc.env (0600, written by sbox-pack's
+# sbox_qui_oidc_refresh; required: false so a server without Authelia or a
+# fresh install still starts), never in this file or ~/docker/.env. extra_hosts
+# makes the web host name (SBOX_AUTHELIA_HOST in ~/docker/.env) resolve to the
+# Docker host, so qui reaches nginx on port 443 directly, as SFTPGo does.
 services:
   qui:
     image: ghcr.io/autobrr/qui:latest
@@ -11,6 +18,11 @@ services:
     hostname: ${SBOX_HOSTNAME}
     profiles: ["qui"]
     restart: unless-stopped
+    env_file:
+      - path: ./qui/oidc.env
+        required: false
+    extra_hosts:
+      - "${SBOX_AUTHELIA_HOST:-authelia.invalid}:host-gateway"
     environment:
       - PUID=${PUID}
       - PGID=${PGID}

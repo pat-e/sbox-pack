@@ -49,7 +49,7 @@ Apps without their own login (Sonarr, Prowlarr, SABnzbd, NZBGet, Syncthing) are 
 | `/sabnzbd` | `sabnzbd` | `http://127.0.0.1:65080` (`url_base /sabnzbd`, `Host` rewritten to `127.0.0.1:65080`; SABnzbd 5.2.0+ uses `nginx/templates/sabnzbd-5.2.conf` to also rewrite `https://127.0.0.1:65080/` and drop `Forwarded`) | Authelia |
 | `/nzbget/` | `nzbget` *(optional)* | `http://127.0.0.1:6789/` (prefix stripped, `100 MB` `.nzb` upload cap) | Authelia (`= /nzbget` redirects to `/nzbget/`) |
 | `/qbittorrent/` | `qbittorrent` | `http://127.0.0.1:10767/` (prefix stripped, `256 MB` `.torrent` upload cap) | Authelia (container bypasses login for Docker gateway; internal clients use master login) |
-| `/qui/` | `qui` | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`, `256 MB` `.torrent` upload cap matching qui's multipart limit) | Authelia + qui login |
+| `/qui/` | `qui` | `http://127.0.0.1:10334` (`QUI__BASE_URL=/qui/`, `256 MB` `.torrent` upload cap matching qui's multipart limit) | Authelia + Authelia OIDC SSO |
 | `/syncthing/` | `syncthing` | `http://127.0.0.1:8384/` (prefix stripped) | Authelia |
 | `/sftpgo` | `sftpgo` | `http://127.0.0.1:8089` (`web_root /sftpgo`) | Authelia + Authelia OIDC SSO (public shares under `/sftpgo/web/client/pubshares/`) |
 | `/ftp/` | `filezilla` | `https://127.0.0.1:5800/` (TLS inside container) | Authelia |

@@ -64,7 +64,7 @@ session:
       default_redirection_url: "https://@HOST@/panel/"
 
 # OpenID Connect provider (single sign-on for apps that have their own login,
-# currently SFTPGo). Clients get their secret as a PBKDF2 digest here; the
+# currently SFTPGo and qui). Clients get their secret as a PBKDF2 digest here; the
 # plain secret lives only in /etc/sbox-pack/authelia-secrets.conf (0600
 # root:root) and in the app's own 0600 env file. The signing key is
 # /etc/authelia/oidc-jwks.pem (RSA 2048, created once); Authelia only accepts
@@ -97,6 +97,28 @@ identity_providers:
         redirect_uris:
           - "https://@HOST@/sftpgo/web/oidc/redirect"
           - "https://@HOST@/sftpgo/web/oauth2/redirect"
+        scopes:
+          - "openid"
+          - "profile"
+          - "email"
+        response_types:
+          - "code"
+        grant_types:
+          - "authorization_code"
+        token_endpoint_auth_method: "client_secret_basic"
+      # qui uses PKCE (S256) by itself when the provider offers it, so it can
+      # be required here. It reads the user name from the userinfo endpoint,
+      # so its ID token needs no claims policy.
+      - client_id: "qui"
+        client_name: "qui"
+        client_secret: '@QUI_CLIENT_SECRET_HASH@'
+        public: false
+        authorization_policy: "@POLICY@"
+        consent_mode: "implicit"
+        require_pkce: true
+        pkce_challenge_method: "S256"
+        redirect_uris:
+          - "https://@HOST@/qui/api/auth/oidc/callback"
         scopes:
           - "openid"
           - "profile"

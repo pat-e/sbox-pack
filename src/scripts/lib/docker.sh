@@ -404,17 +404,21 @@ sbox_sabnzbd_nginx_sync() {
 #                      knows, so only the Authelia login opens it. Public
 #                      share links under /sftpgo/web/client/pubshares/ stay
 #                      open.
-# Apps that require their own auth use the master user and password: qui,
-# Jellyfin and qBittorrent (for internal clients). Only password hashes are
+#   qui                OpenID Connect through Authelia too (the "OpenID
+#                      Connect" button; sbox_qui_oidc_refresh). A local
+#                      account from before gets a random password; its API
+#                      keys and instances stay.
+# Apps that require their own auth use the master user and password: Jellyfin
+# and qBittorrent (for internal clients). Only password hashes are
 # stored; passwords travel on stdin. Per-app helpers live in
 # scripts/lib/applogin.py (run as master user).
 # ---------------------------------------------------------------------------
 
 SBOX_LOGIN_APPS="jellyfin nzbget prowlarr qbittorrent qui sftpgo sonarr syncthing"
 # The apps whose setup needs the master password (a login of their own).
-SBOX_LOGIN_PW_APPS="jellyfin qbittorrent qui"
-# The apps that trust the web login (SFTPGo through OpenID Connect).
-SBOX_SSO_APPS="nzbget prowlarr qbittorrent sftpgo sonarr syncthing"
+SBOX_LOGIN_PW_APPS="jellyfin qbittorrent"
+# The apps that trust the web login (SFTPGo and qui through OpenID Connect).
+SBOX_SSO_APPS="nzbget prowlarr qbittorrent qui sftpgo sonarr syncthing"
 
 sbox_app_needs_password() {
   case " ${SBOX_LOGIN_PW_APPS} " in
@@ -1013,7 +1017,7 @@ sbox_docker_networks_prune() {
 
 # sbox_app_sso <app>: let the app trust nginx's web login. Needs no password
 # (migration 0005 runs it). No-op for apps without single sign-on. Where only
-# files change (qBittorrent, Syncthing, SFTPGo, NZBGet) a stopped app stays
+# files change (qBittorrent, Syncthing, SFTPGo, qui, NZBGet) a stopped app stays
 # stopped.
 sbox_app_sso() {
   local app=$1 dir label gw was_stopped=0
@@ -1027,6 +1031,10 @@ sbox_app_sso() {
   case "${app}" in
     sftpgo)
       sbox_sftpgo_oidc_setup
+      return 0
+      ;;
+    qui)
+      sbox_qui_oidc_setup
       return 0
       ;;
     nzbget)
@@ -1063,17 +1071,17 @@ sbox_app_sso() {
   sbox_note "${label}: no second login; the web login is enough (single sign-on)."
 }
 
-# SFTPGo signs its users in through Authelia (OpenID Connect), so it needs no
-# password of the master user. Authelia's side (the "sftpgo" client in
-# /etc/authelia/configuration.yml: redirect URIs of the cookie host, secret as
-# a PBKDF2 digest) is rendered by sbox_authelia_render_config. SFTPGo's side,
-# which holds the plain client secret, lives in files of the master user's
-# ~/docker/sftpgo, never in ~/docker/.env or docker-compose.yml:
+# SFTPGo and qui sign their users in through Authelia (OpenID Connect), so they
+# need no password of the master user. Authelia's side (the "sftpgo" and "qui"
+# clients in /etc/authelia/configuration.yml: redirect URIs of the cookie host,
+# secret as a PBKDF2 digest) is rendered by sbox_authelia_render_config. The
+# app's side, which holds the plain client secret, lives in files of the master
+# user's ~/docker/<app>, never in ~/docker/.env or docker-compose.yml:
 #   oidc.env       0600; Compose's env_file (required: false in
-#                  docker/compose.d/sftpgo.yml) for the OIDC settings and
+#                  docker/compose.d/<app>.yml) for the OIDC settings and
 #                  SSL_CERT_FILE; rewritten whole on every refresh
 #   ca-bundle.pem  0644; the system CAs plus the certificate nginx serves for
-#                  the web host. SFTPGo (Go) fetches
+#                  the web host. The app (both are Go programs) fetches
 #                  https://<host>/authelia/.well-known/openid-configuration
 #                  at start, so it must trust that certificate: Let's Encrypt
 #                  through the system CAs, the self-signed placeholder through
@@ -1081,38 +1089,69 @@ sbox_app_sso() {
 # The container reaches nginx through extra_hosts (<host>:host-gateway), so a
 # Cloudflare proxy, a NAT without hairpinning or a ".local" name do not matter;
 # SBOX_AUTHELIA_HOST in ~/docker/.env (a name, no secret) feeds that line.
-# Refreshed by the sftpgo install, `sbox logins`, migration 0035 and the Let's
-# Encrypt installer (new host name and certificate).
+# Refreshed by the app's install, `sbox logins`, `sbox update`, migrations 0035
+# (SFTPGo) and 0049 (qui), `sbox hostname set` and the Let's Encrypt installer
+# (new host name and certificate).
 
-# sbox_sftpgo_oidc_refresh [web host]: (re)write oidc.env, ca-bundle.pem and
-# SBOX_AUTHELIA_HOST for the host, and make sure Authelia knows the client for
-# that host (rendering its configuration and restarting it when not). Does not
-# touch the container: the caller recreates it. Returns 1 (and logs why) when
-# Authelia is not installed, 0 otherwise.
-sbox_sftpgo_oidc_refresh() {
-  local host=${1:-$(sbox_web_host)} cookie_host user group dir secret bundle env tmp
+# The OIDC settings of oidc.env, for the cookie host $1 and client secret $2.
+_sbox_sftpgo_oidc_env() {
+  printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_ID=sftpgo\n'
+  printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_SECRET=%s\n' "$2"
+  printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://%s/authelia\n' "$1"
+  printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__REDIRECT_BASE_URL=https://%s\n' "$1"
+  printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__USERNAME_FIELD=preferred_username\n'
+  printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__SCOPES=openid,profile,email\n'
+  # Web client: the OpenID button only. The master user's password in
+  # sftpgo.db is random and unknown, so the form could not log in anyway.
+  printf 'SFTPGO_HTTPD__BINDINGS__0__ENABLED_LOGIN_METHODS=2\n'
+  printf 'SSL_CERT_FILE=/var/lib/sftpgo/ca-bundle.pem\n'
+}
+
+_sbox_qui_oidc_env() {
+  printf 'QUI__OIDC_ENABLED=true\n'
+  printf 'QUI__OIDC_ISSUER=https://%s/authelia\n' "$1"
+  printf 'QUI__OIDC_CLIENT_ID=qui\n'
+  printf 'QUI__OIDC_CLIENT_SECRET=%s\n' "$2"
+  printf 'QUI__OIDC_REDIRECT_URL=https://%s/qui/api/auth/oidc/callback\n' "$1"
+  # Hides the password form only; qui's API still takes a local password
+  # (sbox_qui_oidc_setup replaces it). No QUI__OIDC_ALLOWED_*: Authelia's one
+  # user is the master, and nginx asks for the web login on the callback too.
+  printf 'QUI__OIDC_DISABLE_BUILT_IN_LOGIN=true\n'
+  printf 'SSL_CERT_FILE=/config/ca-bundle.pem\n'
+}
+
+# _sbox_oidc_app_refresh <app> <label> <callback path> [web host]: (re)write
+# the app's oidc.env and ca-bundle.pem and SBOX_AUTHELIA_HOST for the host, and
+# make sure Authelia knows the client for that host (rendering its
+# configuration and restarting it when not). Does not touch the container: the
+# caller recreates it. Returns 1 (and logs why) when Authelia is not installed,
+# 0 otherwise.
+_sbox_oidc_app_refresh() {
+  local app=$1 label=$2 callback=$3 host=${4:-$(sbox_web_host)}
+  local cookie_host user group dir key secret bundle env tmp
   cookie_host=$(sbox_authelia_host "${host}")
   if sbox_dry_run; then
-    log "Would write ~/docker/sftpgo/oidc.env (0600) and ca-bundle.pem for ${cookie_host} and set SBOX_AUTHELIA_HOST."
+    log "Would write ~/docker/${app}/oidc.env (0600) and ca-bundle.pem for ${cookie_host} and set SBOX_AUTHELIA_HOST."
     return 0
   fi
   if [[ ! -f "${SBOX_AUTHELIA_CONF}" ]]; then
-    log "Authelia is not installed yet; SFTPGo's OpenID Connect sign-in waits for it."
+    log "Authelia is not installed yet; ${label}'s OpenID Connect sign-in waits for it."
     return 1
   fi
   sbox_authelia_ensure_secrets
-  if ! grep -qF "https://${cookie_host}/sftpgo/web/oidc/redirect" "${SBOX_AUTHELIA_CONF}"; then
-    log "Teaching Authelia the SFTPGo client for ${cookie_host}."
+  if ! grep -qF "https://${cookie_host}${callback}" "${SBOX_AUTHELIA_CONF}"; then
+    log "Teaching Authelia the ${label} client for ${cookie_host}."
     sbox_authelia_render_config "${host}"
     sbox_systemctl restart authelia.service
     sbox_systemd_running && _sbox_wait_url "http://127.0.0.1:9091/authelia/api/health" 30 || true
   fi
   user=$(master_user)
   group=$(id -gn "${user}")
-  dir="$(sbox_docker_dir)/sftpgo"
-  [[ -d "${dir}" && ! -L "${dir}" ]] || die "${dir} is missing; install the sftpgo app first."
-  secret=$(_sbox_authelia_secret_get AUTHELIA_SFTPGO_CLIENT_SECRET)
-  [[ -n "${secret}" ]] || die "${SBOX_AUTHELIA_SECRETS} has no AUTHELIA_SFTPGO_CLIENT_SECRET."
+  dir="$(sbox_docker_dir)/${app}"
+  [[ -d "${dir}" && ! -L "${dir}" ]] || die "${dir} is missing; install the ${app} app first."
+  key="AUTHELIA_${app^^}_CLIENT_SECRET"
+  secret=$(_sbox_authelia_secret_get "${key}")
+  [[ -n "${secret}" ]] || die "${SBOX_AUTHELIA_SECRETS} has no ${key}."
   env="${dir}/oidc.env"
   bundle="${dir}/ca-bundle.pem"
   [[ ! -L "${env}" && ! -L "${bundle}" ]] || die "refusing to write ${dir}: oidc.env or ca-bundle.pem is a symlink."
@@ -1120,19 +1159,10 @@ sbox_sftpgo_oidc_refresh() {
   (
     umask 077
     {
-      printf '%s\n' "# sbox-pack: SFTPGo's OpenID Connect sign-in through Authelia (Compose env_file of the" \
-        "# sftpgo service; 0600 because of the client secret). Rewritten by sudo sbox logins," \
+      printf '%s\n' "# sbox-pack: ${label}'s OpenID Connect sign-in through Authelia (Compose env_file of the" \
+        "# ${app} service; 0600 because of the client secret). Rewritten by sudo sbox logins," \
         "# sudo sbox update and the Let's Encrypt installer: do not edit."
-      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_ID=sftpgo\n'
-      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_SECRET=%s\n' "${secret}"
-      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://%s/authelia\n' "${cookie_host}"
-      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__REDIRECT_BASE_URL=https://%s\n' "${cookie_host}"
-      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__USERNAME_FIELD=preferred_username\n'
-      printf 'SFTPGO_HTTPD__BINDINGS__0__OIDC__SCOPES=openid,profile,email\n'
-      # Web client: the OpenID button only. The master user's password in
-      # sftpgo.db is random and unknown, so the form could not log in anyway.
-      printf 'SFTPGO_HTTPD__BINDINGS__0__ENABLED_LOGIN_METHODS=2\n'
-      printf 'SSL_CERT_FILE=/var/lib/sftpgo/ca-bundle.pem\n'
+      "_sbox_${app}_oidc_env" "${cookie_host}" "${secret}"
     } >"${tmp}"
   )
   chown "${user}:${group}" "${tmp}"
@@ -1144,12 +1174,22 @@ sbox_sftpgo_oidc_refresh() {
   } >"${tmp}" || true
   [[ -s "${tmp}" ]] || {
     rm -f -- "${tmp}"
-    die "no CA certificates found for SFTPGo (/etc/ssl/certs/ca-certificates.crt)."
+    die "no CA certificates found for ${label} (/etc/ssl/certs/ca-certificates.crt)."
   }
   chmod 0644 "${tmp}"
   chown "${user}:${group}" "${tmp}"
   mv -f -- "${tmp}" "${bundle}"
   sbox_conf_set SBOX_AUTHELIA_HOST "${cookie_host}" "$(sbox_compose_env_file)"
+}
+
+# sbox_sftpgo_oidc_refresh [web host], sbox_qui_oidc_refresh [web host]: the
+# files above for one app; see _sbox_oidc_app_refresh for the return code.
+sbox_sftpgo_oidc_refresh() {
+  _sbox_oidc_app_refresh sftpgo SFTPGo /sftpgo/web/oidc/redirect "${1:-}"
+}
+
+sbox_qui_oidc_refresh() {
+  _sbox_oidc_app_refresh qui qui /qui/api/auth/oidc/callback "${1:-}"
 }
 
 # sbox_sftpgo_oidc_setup: the whole SFTPGo sign-in: the files above, the
@@ -1190,6 +1230,68 @@ sbox_sftpgo_oidc_setup() {
   page=$(curl -s --max-time 10 "${url}/web/client/login" || true)
   grep -qi 'oidc' <<<"${page}" || die "SFTPGo's login page has no OpenID button (see: docker logs sftpgo)."
   sbox_note "SFTPGo: sign in with \"Sign in with OpenID\" (Authelia; one click when you are signed in to Authelia already). The master user's SFTPGo password is random and unknown on purpose."
+}
+
+# 0 when qui offers the sign-in through the issuer $1 and hides its password
+# form. qui answers this only after it has read Authelia's discovery document
+# (503 until then; it tries again when asked, at most every 10 s).
+_sbox_qui_oidc_ready() {
+  curl -s --max-time 5 http://127.0.0.1:10334/qui/api/auth/oidc/config | python3 -I -c '
+import json, sys
+try:
+    c = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+ok = (c.get("enabled") is True and c.get("disableBuiltInLogin") is True and c.get("issuerUrl") == sys.argv[1]
+      and str(c.get("authorizationUrl")).startswith(sys.argv[1] + "/api/oidc/authorization?"))
+sys.exit(0 if ok else 1)' "$1"
+}
+
+# sbox_qui_oidc_setup: the whole qui sign-in: the files above, a random
+# password for a local account from before, the container recreated on the new
+# settings, and a check that qui offers the sign-in. qui needs no local account
+# for it. The old account stays in qui.db with the instances and API keys, but
+# its password (the master password of that day) would go on opening qui's API
+# to the other containers, whatever `sbox passwd` sets later, so nobody gets to
+# know it any more. A stopped qui gets all of it too, but is not started (so
+# not checked).
+sbox_qui_oidc_setup() {
+  local user pw out status=0 was_stopped=0 issuer secs i
+  if sbox_dry_run; then
+    log "Would set up qui's OpenID Connect sign-in through Authelia."
+    return 0
+  fi
+  sbox_qui_oidc_refresh || {
+    sbox_note "qui: its OpenID sign-in needs Authelia (the nginx app); sudo sbox logins qui finishes it."
+    return 0
+  }
+  user=$(master_user)
+  ! _sbox_docker_app_stopped qui || was_stopped=1
+  ((was_stopped)) || sbox_compose stop qui
+  pw=$(openssl rand -hex 32)
+  out=$(printf '%s\n%s\n' "${pw}" "${pw}" | sbox_compose run --rm --no-deps -T qui change-password --config-dir /config --username "${user}" 2>&1) || status=$?
+  pw=""
+  if ((status)); then
+    case "${out}" in
+      *"database not found"* | *"no user account found"*) ;; # a new qui: no local account, none needed
+      *"' not found"*) sbox_note "qui: its local account has another name than ${user}; it stays as it is (qui's page no longer offers its password form)." ;;
+      *) warn "qui's old local password could not be replaced: $(tail -n 1 <<<"${out}"). Run sudo sbox logins qui to try again." ;;
+    esac
+  fi
+  if ((was_stopped)); then
+    sbox_compose up --no-start --no-deps --force-recreate qui
+    sbox_note "qui is stopped and stays stopped; its sign-in through Authelia is set up for its next start."
+    return 0
+  fi
+  sbox_compose up -d --no-deps --force-recreate qui
+  issuer="https://$(sbox_authelia_host)/authelia"
+  secs=$(_sbox_wait_secs 120)
+  for ((i = 0; i < secs; i++)); do
+    _sbox_qui_oidc_ready "${issuer}" && break
+    sleep 1
+  done
+  ((i < secs)) || _sbox_container_wait_fail qui "qui does not offer the OpenID sign-in (it needs ${issuer} reachable from the container; see: docker logs qui)."
+  sbox_note "qui: sign in with \"OpenID Connect\" (Authelia; one click when you are signed in to Authelia already). Its instances and API keys work as before."
 }
 
 # sbox_sonarr_rootfolder [--if-running]: ~/tv (the folder the sonarr app
@@ -1262,10 +1364,6 @@ sbox_sabnzbd_arr() {
   esac
 }
 
-# SFTPGo: the OpenID Connect sign-in and the master user's record in
-# sftpgo.db (sbox_sftpgo_oidc_setup, below; `sftpgo initprovider
-# --loaddata-from ... --loaddata-clean`, no seed config file needed).
-
 # sbox_app_login <app> [fresh]: the app's login as decided above: single
 # sign-on where it can (sbox_app_sso), else the master user and password.
 # fresh: right after the first start.
@@ -1303,23 +1401,6 @@ sbox_app_login() {
       sbox_note "qBittorrent login for other apps (Sonarr, Prowlarr): ${user} with the master password. qui uses qBittorrent's API key instead (~/step_by_step_guide.txt)."
       sbox_app_sso qbittorrent
       return 0
-      ;;
-    qui)
-      local out status=0
-      sbox_compose stop qui
-      out=$(printf '%s\n%s\n' "${pw}" "${pw}" | sbox_compose run --rm --no-deps -T qui create-user --config-dir /config --username "${user}" 2>&1) || status=$?
-      if [[ "${out}" == *"already exists"* ]]; then
-        status=0
-        out=$(printf '%s\n%s\n' "${pw}" "${pw}" | sbox_compose run --rm --no-deps -T qui change-password --config-dir /config --username "${user}" 2>&1) || status=$?
-        if [[ "${out}" == *"not found"* ]]; then
-          warn "qui already has an account with another name (it allows only one). Its login was not changed; change it in qui."
-          sbox_compose start qui
-          pw=""
-          return 0
-        fi
-      fi
-      sbox_compose start qui
-      ((status == 0)) || die "qui did not take the login: $(tail -n 1 <<<"${out}")"
       ;;
     jellyfin)
       local status=0
@@ -1376,8 +1457,8 @@ sbox_arr_clients_password() {
 
 # sudo sbox passwd <master>: rotate the master password everywhere sbox-pack
 # set it (Linux login via chpasswd, nginx/ruTorrent htpasswd, app logins via
-# sbox_app_login, and Sonarr/Prowlarr download clients).
-# download clients. An app that fails does not stop the others; the run
+# sbox_app_login, and Sonarr/Prowlarr download clients). SFTPGo and qui sign in
+# through Authelia, so they need nothing here. An app that fails does not stop the others; the run
 # then ends with an error. The current password again skips the two logins
 # and re-applies it to the apps. The password travels on stdin only.
 sbox_master_password_change() {

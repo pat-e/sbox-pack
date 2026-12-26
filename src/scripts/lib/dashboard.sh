@@ -138,16 +138,25 @@ turn TOTP off again at any time with: sudo sbox authelia totp-off
 EOF
     fi
   fi
-  if sbox_marker_installed sftpgo && ! sbox_letsencrypt_installed "${host}"; then
-    _step "SFTPGo: switch its sign-in to a real certificate"
+  # The apps that sign in through Authelia (OpenID Connect): name, button.
+  local oidc_app="" oidc_button=""
+  if sbox_marker_installed sftpgo; then
+    oidc_app=SFTPGo oidc_button='"Sign in with OpenID"'
+  fi
+  if sbox_marker_installed qui; then
+    oidc_app="${oidc_app:+${oidc_app} and }qui"
+    oidc_button="${oidc_button:+${oidc_button} and }\"OpenID Connect\""
+  fi
+  if [[ -n "${oidc_app}" ]] && ! sbox_letsencrypt_installed "${host}"; then
+    _step "${oidc_app}: switch the sign-in to a real certificate"
     cat <<EOF
-SFTPGo signs you in through Authelia ("Sign in with OpenID"). That works now,
-because SFTPGo trusts this server's temporary self-signed certificate, but it
+Signing in to ${oidc_app} goes through Authelia (${oidc_button}).
+That works now with this server's temporary self-signed certificate, but it
 is meant for a real one. Once ${host} (or another public host name)
 points to this server, run:
   sudo sbox install letsencrypt
-It gets the certificate and switches SFTPGo, Authelia and nginx to the new
-host name by itself; this step then disappears from the guide.
+It gets the certificate and switches ${oidc_app}, Authelia and nginx to
+the new host name by itself; this step then disappears from the guide.
 EOF
   fi
   if [[ -n "${has[prowlarr]:-}" ]]; then
@@ -238,7 +247,7 @@ does not affect it). Make the key once: https://${host}/qbittorrent/ >
 Tools > Options > WebUI > API Key > the Generate icon. Print it with
   sed -n 's/^APIKey=//p' ~/docker/qbittorrent/qBittorrent/qBittorrent.conf
 (Generating it again replaces the key: then put the new one into qui.)
-Open https://${host}/qui/ > add an instance
+Open https://${host}/qui/ > OpenID Connect (your web login) > add an instance
   Name:             qBittorrent
   URL:              http://qbittorrent:10767
   Authentication:   API key

@@ -537,7 +537,7 @@ applogin qbittorrent-bypass 172.30.0.1/32
 start qbittorrent'
 ok "network switch: stopped apps (exited, created) are re-created but never started; a stopped qBittorrent gets the new gateway without a start"
 
-# The helpers behind the login migrations (0004, 0005, 0035, 0036), which
+# The helpers behind the login migrations (0004, 0005, 0035, 0036, 0049), which
 # sbox update runs as well: each restores the state it found.
 state_case() {
   : >"${work}/log"
@@ -550,16 +550,19 @@ state_case() {
     sbox_master_home() { echo /home/seed; }
     sbox_docker_gateway() { echo 172.20.0.1; }
     sbox_sftpgo_oidc_refresh() { :; }
+    sbox_qui_oidc_refresh() { :; }
+    _sbox_qui_oidc_ready() { :; }
     sbox_authelia_host() { echo sbox.example.com; }
     _sbox_wait_url() { :; }
     curl() { echo oidc; }
     sbox_compose() { echo "${*:1:4}" >>"$STUB_LOG"; }
     _sbox_applogin() { echo "applogin $1" >>"$STUB_LOG"; }
-    docker() { printf '%s\n' "qbittorrent ${state}" "syncthing ${state}" "sftpgo ${state}"; }
+    docker() { printf '%s\n' "qbittorrent ${state}" "syncthing ${state}" "sftpgo ${state}" "qui ${state}"; }
     sbox_qbt_save_path
     sbox_app_sso qbittorrent
     sbox_app_sso syncthing
     sbox_app_sso sftpgo
+    sbox_app_sso qui
 TEST
 )" || fail "app helpers ($1): $(cat "${work}/out")"
   calls=$(grep -v '^applogin' "${work}/log")
@@ -568,6 +571,8 @@ TEST
 for state in exited created; do
   state_case "${state}"
   expect "app helpers, ${state}" 'run --rm --no-deps -T
+up --no-start --no-deps --force-recreate
+run --rm --no-deps -T
 up --no-start --no-deps --force-recreate'
 done
 state_case running
@@ -579,7 +584,10 @@ stop syncthing
 start syncthing
 stop sftpgo
 run --rm --no-deps -T
-up -d --force-recreate sftpgo'
+up -d --force-recreate sftpgo
+stop qui
+run --rm --no-deps -T
+up -d --no-deps --force-recreate'
 ok "login helpers apply their settings to a stopped app without starting it"
 
 printf 'compose tests passed\n'

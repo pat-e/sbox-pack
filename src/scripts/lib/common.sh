@@ -13,7 +13,7 @@
 # to it are loaded from the bottom of this file:
 #   docker.sh     Compose profiles, Docker apps, app logins/SSO, IPv6/BBR,
 #                 Docker networks, image check/backup/update
-#   web.sh        Authelia, SFTPGo OIDC, nginx, vsftpd, rTorrent door
+#   web.sh        Authelia and its OIDC clients, nginx, vsftpd, rTorrent door
 #   security.sh   sshd drop-in, nftables firewall, fail2ban
 #   dashboard.sh  sbox-dash config/sudoers, step_by_step_guide, rollback_steps
 #   hostname.sh   sbox hostname status and rename

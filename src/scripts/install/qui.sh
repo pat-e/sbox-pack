@@ -4,9 +4,13 @@
 # (docker/compose.d/qui.yml), started with profile "qui".
 #
 # What it sets up:
-#   - ~/docker/qui (config, database)
+#   - ~/docker/qui (config, database; oidc.env and ca-bundle.pem for the OpenID
+#     Connect sign-in)
 #   - the container, on 127.0.0.1:10334, with ~/torrents/qbittorrent at the same path
-#   - nginx: /qui/ (basic auth, plus qui's own login) and the /qui -> /qui/ redirect
+#   - sign-in through Authelia (OpenID Connect, the "OpenID Connect" button): no
+#     second password and no prompt for the master password; qui needs no local
+#     account for it
+#   - nginx: /qui/ behind the web login (Authelia) and the /qui -> /qui/ redirect
 #
 # Usage: qui.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -35,7 +39,10 @@ sbox_docker_app_install qui \
   "${home}/torrents" \
   "${home}/torrents/qbittorrent"
 sbox_app_login qui fresh
-sbox_note "qui app done: https://$(sbox_web_host)/qui/"
+sbox_note "qui app done: https://$(sbox_web_host)/qui/ (sign in with \"OpenID Connect\": your Authelia login, no second password)"
+if ! sbox_letsencrypt_installed; then
+  warn "qui's sign-in goes through Authelia and currently trusts this server's temporary self-signed certificate. Run: sudo sbox install letsencrypt (needs a public host name); it switches qui to the real certificate by itself."
+fi
 if sbox_marker_installed qbittorrent; then
   sbox_note "In qui, add qBittorrent as http://qbittorrent:10767 with qBittorrent's API key (Authentication: API key): ~/step_by_step_guide.txt says how to make it and print it."
 else

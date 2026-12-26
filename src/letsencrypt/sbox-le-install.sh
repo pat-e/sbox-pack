@@ -186,21 +186,25 @@ fi
 # The dashboard accepts POSTs only from the web host.
 sbox_dash_refresh
 sbox_nginx_reload
-# SFTPGo's OpenID Connect settings name the host and trust its certificate
-# (the system CAs now cover Let's Encrypt, so the placeholder drops out of its
-# bundle): rewrite them and restart it on the new host, after nginx serves
-# the new certificate (SFTPGo fetches Authelia's discovery document at start).
-# The guide loses its "switch to a real certificate" step.
-if sbox_marker_installed sftpgo; then
-  if sbox_sftpgo_oidc_refresh "${host}"; then
-    if [[ "$(docker inspect -f '{{.State.Running}}' sftpgo 2>/dev/null || true)" == true ]]; then
-      sbox_compose up -d --no-deps --force-recreate sftpgo
+# The OpenID Connect settings of SFTPGo and qui name the host and trust its
+# certificate (the system CAs now cover Let's Encrypt, so the placeholder drops
+# out of their bundles): rewrite them and restart both on the new host, after
+# nginx serves the new certificate (they fetch Authelia's discovery document at
+# start). A stopped one stays stopped. The guide loses its "switch to a real
+# certificate" step.
+oidc_apps=0
+for app in sftpgo qui; do
+  sbox_marker_installed "${app}" || continue
+  oidc_apps=1
+  if "sbox_${app}_oidc_refresh" "${host}"; then
+    if [[ "$(docker inspect -f '{{.State.Running}}' "${app}" 2>/dev/null || true)" == true ]]; then
+      sbox_compose up -d --no-deps --force-recreate "${app}"
     else
-      sbox_compose up --no-start --no-deps --force-recreate sftpgo
+      sbox_compose up --no-start --no-deps --force-recreate "${app}"
     fi
   fi
-  sbox_guide_write
-fi
+done
+((oidc_apps == 0)) || sbox_guide_write
 # vsftpd names the same certificate; it reads it only at start.
 if sbox_marker_installed vsftpd; then
   sbox_vsftpd_render "${host}"

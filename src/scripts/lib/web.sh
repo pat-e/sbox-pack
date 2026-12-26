@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# lib/web.sh — Web side: Authelia and the SFTPGo OIDC client, nginx (site rendering,
+# lib/web.sh — Web side: Authelia and its OIDC clients (SFTPGo, qui), nginx (site rendering,
 # self-signed certificates, reload), vsftpd's config and the rTorrent htpasswd
 # sync and add-only door.
 #
@@ -264,8 +264,8 @@ _sbox_authelia_secret_get() {
 }
 
 # The secrets file: session, storage and reset-JWT secrets (the first three
-# ever created) plus the OpenID Connect ones (hmac secret, SFTPGo's client
-# secret and its PBKDF2 digest). A file from an older release only gets the
+# ever created) plus the OpenID Connect ones (hmac secret, SFTPGo's and qui's
+# client secrets and their PBKDF2 digests). A file from an older release only gets the
 # keys it lacks appended; nothing it already holds is replaced (a new
 # storage key would make Authelia's database unreadable). The OIDC signing key
 # /etc/authelia/oidc-jwks.pem (RSA 2048, authelia:authelia 0440) is made once.
@@ -275,7 +275,7 @@ sbox_authelia_ensure_secrets() {
     return 0
   fi
   install -d -m 0755 "$(dirname "${SBOX_AUTHELIA_SECRETS}")"
-  local tmp key
+  local tmp key app csecret hash
   tmp=$(mktemp)
   (
     umask 077
@@ -291,15 +291,16 @@ sbox_authelia_ensure_secrets() {
   for key in AUTHELIA_SESSION_SECRET AUTHELIA_STORAGE_KEY AUTHELIA_JWT_SECRET AUTHELIA_OIDC_HMAC_SECRET; do
     grep -q "^${key}=." "${tmp}" || printf '%s=%s\n' "${key}" "$(openssl rand -hex 48)" >>"${tmp}"
   done
-  grep -q '^AUTHELIA_SFTPGO_CLIENT_SECRET=.' "${tmp}" ||
-    printf 'AUTHELIA_SFTPGO_CLIENT_SECRET=%s\n' "$(openssl rand -hex 32)" >>"${tmp}"
-  local csecret hash
-  csecret=$(sed -n 's/^AUTHELIA_SFTPGO_CLIENT_SECRET=//p' "${tmp}" | tail -n 1)
-  if ! grep -q '^AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=.' "${tmp}"; then
-    hash=$(printf '%s\n' "${csecret}" | sbox_authelia_pbkdf2_stdin) || die "could not hash the SFTPGo client secret."
-    [[ "${hash}" == \$pbkdf2-sha512\$* ]] || die "unexpected PBKDF2 digest for the SFTPGo client secret."
-    printf 'AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=%s\n' "${hash}" >>"${tmp}"
-  fi
+  # One client secret and its digest per app that signs in through Authelia.
+  for app in SFTPGo qui; do
+    key="AUTHELIA_${app^^}_CLIENT_SECRET"
+    grep -q "^${key}=." "${tmp}" || printf '%s=%s\n' "${key}" "$(openssl rand -hex 32)" >>"${tmp}"
+    grep -q "^${key}_HASH=." "${tmp}" && continue
+    csecret=$(sed -n "s/^${key}=//p" "${tmp}" | tail -n 1)
+    hash=$(printf '%s\n' "${csecret}" | sbox_authelia_pbkdf2_stdin) || die "could not hash the ${app} client secret."
+    [[ "${hash}" == \$pbkdf2-sha512\$* ]] || die "unexpected PBKDF2 digest for the ${app} client secret."
+    printf '%s_HASH=%s\n' "${key}" "${hash}" >>"${tmp}"
+  done
   if [[ ! -f "${SBOX_AUTHELIA_SECRETS}" || "$(cksum <"${tmp}")" != "${before}" ]]; then
     install -m 0600 -o root -g root "${tmp}" "${SBOX_AUTHELIA_SECRETS}"
   else
@@ -341,14 +342,16 @@ sbox_authelia_render_config() {
   sbox_authelia_ensure_secrets
   # Read key by key, not sourced: the PBKDF2 digest holds "$" characters.
   local AUTHELIA_SESSION_SECRET AUTHELIA_STORAGE_KEY AUTHELIA_JWT_SECRET
-  local AUTHELIA_OIDC_HMAC_SECRET AUTHELIA_SFTPGO_CLIENT_SECRET_HASH
+  local AUTHELIA_OIDC_HMAC_SECRET AUTHELIA_SFTPGO_CLIENT_SECRET_HASH AUTHELIA_QUI_CLIENT_SECRET_HASH
   AUTHELIA_SESSION_SECRET=$(_sbox_authelia_secret_get AUTHELIA_SESSION_SECRET)
   AUTHELIA_STORAGE_KEY=$(_sbox_authelia_secret_get AUTHELIA_STORAGE_KEY)
   AUTHELIA_JWT_SECRET=$(_sbox_authelia_secret_get AUTHELIA_JWT_SECRET)
   AUTHELIA_OIDC_HMAC_SECRET=$(_sbox_authelia_secret_get AUTHELIA_OIDC_HMAC_SECRET)
   AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=$(_sbox_authelia_secret_get AUTHELIA_SFTPGO_CLIENT_SECRET_HASH)
+  AUTHELIA_QUI_CLIENT_SECRET_HASH=$(_sbox_authelia_secret_get AUTHELIA_QUI_CLIENT_SECRET_HASH)
   [[ -n "${AUTHELIA_SESSION_SECRET}" && -n "${AUTHELIA_STORAGE_KEY}" && -n "${AUTHELIA_JWT_SECRET}" &&
-    -n "${AUTHELIA_OIDC_HMAC_SECRET}" && -n "${AUTHELIA_SFTPGO_CLIENT_SECRET_HASH}" ]] ||
+    -n "${AUTHELIA_OIDC_HMAC_SECRET}" && -n "${AUTHELIA_SFTPGO_CLIENT_SECRET_HASH}" &&
+    -n "${AUTHELIA_QUI_CLIENT_SECRET_HASH}" ]] ||
     die "${SBOX_AUTHELIA_SECRETS} is incomplete."
   # The signing key goes into the YAML as a block scalar (Authelia takes the
   # PEM inline only), indented to sit under "key: |" in the template.
@@ -364,6 +367,7 @@ sbox_authelia_render_config() {
   content=${content//@JWT_SECRET@/${AUTHELIA_JWT_SECRET}}
   content=${content//@OIDC_HMAC_SECRET@/${AUTHELIA_OIDC_HMAC_SECRET}}
   content=${content//@SFTPGO_CLIENT_SECRET_HASH@/${AUTHELIA_SFTPGO_CLIENT_SECRET_HASH}}
+  content=${content//@QUI_CLIENT_SECRET_HASH@/${AUTHELIA_QUI_CLIENT_SECRET_HASH}}
   content=${content//@OIDC_JWKS_KEY@/${jwks}}
   if [[ "${content}" =~ @[A-Z][A-Z0-9_]*@ ]]; then
     die "authelia/configuration.yml: placeholder ${BASH_REMATCH[0]} has no value"
@@ -506,8 +510,8 @@ sbox_web_host() {
 
 # The subjectAltName of the placeholder certificate. A host name without a
 # dot (sboxvm) is served by Authelia under <host>.local (sbox_authelia_host:
-# Authelia refuses a cookie domain without a dot), and SFTPGo checks that name
-# against this certificate when it fetches the OpenID Connect discovery
+# Authelia refuses a cookie domain without a dot), and SFTPGo and qui check that
+# name against this certificate when they fetch the OpenID Connect discovery
 # document, so the .local name must be in it too. An IPv4 address gets an IP
 # entry (a DNS entry never matches an address).
 sbox_selfsigned_san() {
@@ -562,7 +566,7 @@ sbox_nginx_selfsigned() {
 }
 
 # Placeholder certificates made before OpenID Connect lack the <host>.local
-# name SFTPGo checks (see sbox_selfsigned_san). Replace such a one, only when
+# name SFTPGo and qui check (see sbox_selfsigned_san). Replace such a one, only when
 # it is a self-signed placeholder of a dot-less web host; a real certificate
 # is never touched. Returns 0 when it was replaced (nginx reads it on reload).
 sbox_nginx_selfsigned_san_fix() {

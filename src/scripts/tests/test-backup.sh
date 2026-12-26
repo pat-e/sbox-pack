@@ -9,7 +9,7 @@
 # apt-get. 7z is the real one behind a stub that can fail or signal on
 # demand. The tree is a copy of src/; at the end of its lib/backup.sh the
 # functions that need a real server are replaced: the update lock, the OS
-# check, and the SFTPGo and rTorrent refreshes (they write a marked file).
+# check, and the SFTPGo, qui and rTorrent refreshes (they write a marked file).
 #
 # 7z comes from PATH, or from Debian's 7zip package, unpacked without root into
 # ~/.cache/sbox-pack (apt-get download checks its signature).
@@ -68,6 +68,11 @@ sbox_sftpgo_oidc_refresh() {
   printf 'sftpgo-refresh\n' >>"${STUB_LOG}"
   [[ "${FIXUP_FAIL:-0}" != 1 ]] || die "Authelia has no client secret."
   printf 'fresh\n' >"$(sbox_docker_dir)/sftpgo/oidc.env"
+}
+sbox_qui_oidc_refresh() {
+  printf 'qui-refresh\n' >>"${STUB_LOG}"
+  [[ "${FIXUP_FAIL:-0}" != 1 ]] || die "Authelia has no client secret."
+  printf 'fresh\n' >"$(sbox_docker_dir)/qui/oidc.env"
 }
 sbox_rtorrent_passwd_refresh() {
   printf 'rtorrent-refresh\n' >>"${STUB_LOG}"
@@ -615,5 +620,39 @@ content "${h}/docker/rtorrent/passwd/rpc.htpasswd" fresh
 gone "${h}/docker/newapp"
 no_leftovers "${d}"
 ok "restore: another server's Compose, .env and login files are never taken over"
+
+# --- qui: its sign-in settings belong to one server, as SFTPGo's do --------------------------
+src=$(server quisrc qui)
+h="${src}/home/seed"
+put "${h}/docker/qui/qui.db" source-qui
+put "${h}/docker/qui/config.toml" source-config
+put "${h}/docker/qui/oidc.env" source-secret
+put "${h}/docker/qui/ca-bundle.pem" source-ca
+run "${src}" -- backup
+expect_rc "${src}" 0 "backup of qui"
+list=$(entries "${h}/backup/backup-sbox.7z")
+in_archive "${list}" docker/qui/qui.db
+in_archive "${list}" docker/qui/config.toml
+not_in_archive "${list}" '^docker/qui/(oidc\.env|ca-bundle\.pem)'
+d=$(server quidst qui)
+cp "${h}/backup/backup-sbox.7z" "${d}/a.7z"
+h="${d}/home/seed"
+running "${d}" qui
+put "${h}/docker/qui/qui.db" mine
+put "${h}/docker/qui/oidc.env" my-secret
+put "${h}/docker/qui/ca-bundle.pem" my-ca
+run "${d}" FIXUP_FAIL=1 -- restore a.7z --yes
+expect_rc "${d}" 1 "restore of qui with a failing refresh"
+has "${d}/out" "still to do, once qui is running: sudo sbox logins qui"
+content "${h}/docker/qui/oidc.env" my-secret
+run "${d}" -- restore a.7z --yes
+expect_rc "${d}" 0 "restore of qui"
+compose_calls "${d}" "stop qui" "start qui"
+content "${h}/docker/qui/qui.db" source-qui
+content "${h}/docker/qui/oidc.env" fresh
+content "${h}/docker/qui/ca-bundle.pem" my-ca
+has "${d}/log" qui-refresh
+no_leftovers "${d}"
+ok "qui: sign-in settings neither saved nor taken over, refreshed for this server after a restore"
 
 printf 'test-backup: ok\n'

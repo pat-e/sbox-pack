@@ -2,7 +2,7 @@
 # test-hostname.sh — sbox hostname (status, set) and its helpers against stubs.
 #
 # The real command renames the machine: hostnamectl, /etc/hosts, sbox.conf,
-# ~/docker/.env, nginx, Authelia, vsftpd, the dashboard, SFTPGo, the
+# ~/docker/.env, nginx, Authelia, vsftpd, the dashboard, SFTPGo, qui, the
 # containers, Let's Encrypt. Here every path is a scratch folder (the
 # SBOX_* path variables of common.sh) and every program that would touch the
 # machine is a stub on PATH that logs its call: id (says root), runuser,
@@ -130,15 +130,15 @@ HASH=$(printf '$%s$v=19$m=65536,t=3,p=4$%s$%s' argon2id c2FsdHNhbHRzYWx0 aGFzaGh
 
 # --- a server named old.example.com --------------------------------------------------
 # $1 = scenario folder. Apps: base nginx docker vsftpd dashboard wireguard
-# sftpgo sonarr syncthing rtorrent; syncthing's container is stopped.
+# sftpgo qui sonarr syncthing rtorrent; syncthing's container is stopped.
 fixture() {
   local d=$1 home="$1/home/seed" n="$1/nginx"
   mkdir -p "${d}/markers" "${d}/state" "${d}/containers" "${d}/systemd-run" "${d}/units" "${d}/le" \
-    "${home}/docker/sftpgo" "${n}/sites-available" "${n}/sites-enabled" "${n}/snippets" "${n}/apps" \
+    "${home}/docker/sftpgo" "${home}/docker/qui" "${n}/sites-available" "${n}/sites-enabled" "${n}/snippets" "${n}/apps" \
     "${d}/authelia" "${d}/etc" "${d}/dash"
   : >"${d}/log"
   : >"${d}/install.log"
-  for a in base nginx docker vsftpd dashboard wireguard sftpgo sonarr syncthing rtorrent; do
+  for a in base nginx docker vsftpd dashboard wireguard sftpgo qui sonarr syncthing rtorrent; do
     touch "${d}/markers/${a}"
   done
   printf '%s\n' '# sbox-pack settings. No passwords.' SBOX_MASTER=seed SBOX_HOSTNAME=old.example.com \
@@ -147,12 +147,14 @@ fixture() {
   printf 'old.example.com\n' >"${d}/etc/hostname"
   printf '127.0.0.1\tlocalhost\n127.0.1.1\told.example.com\told\n\n::1     localhost ip6-localhost ip6-loopback\nff02::1 ip6-allnodes\n' >"${d}/etc/hosts"
   printf '%s\n' PUID=1000 PGID=1000 TZ=Etc/UTC SBOX_HOSTNAME=old SBOX_AUTHELIA_HOST=old.example.com \
-    COMPOSE_PROFILES=sonarr,syncthing,sftpgo,rtorrent >"${home}/docker/.env"
+    COMPOSE_PROFILES=sonarr,syncthing,sftpgo,qui,rtorrent >"${home}/docker/.env"
   printf '%s\n' 'SFTPGO_HTTPD__BINDINGS__0__OIDC__CLIENT_SECRET=hidden-client-value' \
     'SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://old.example.com/authelia' >"${home}/docker/sftpgo/oidc.env"
+  printf '%s\n' 'QUI__OIDC_CLIENT_SECRET=hidden-client-value' 'QUI__OIDC_ISSUER=https://old.example.com/authelia' >"${home}/docker/qui/oidc.env"
   printf 'running old\n' >"${d}/containers/sonarr"
   printf 'exited old\n' >"${d}/containers/syncthing"
   printf 'running old\n' >"${d}/containers/sftpgo"
+  printf 'running old\n' >"${d}/containers/qui"
   printf 'running old\n' >"${d}/containers/rtorrent"
   printf '%s\n' 'sbox-pack: ruTorrent add-only door' '  URL:       https://old.example.com/rtorrent-add' \
     '  Username:  seed' '  Password:  DoorToken4711' >"${home}/rtorrent-door.txt"
@@ -167,7 +169,8 @@ fixture() {
     "    password: '${HASH}'" '    email: "seed@old.example.com"' '    groups:' '      - admins' >"${d}/authelia/users_database.yml"
   # shellcheck disable=SC2016 # the $ signs are part of the PBKDF2 digest format
   printf '%s\n' AUTHELIA_SESSION_SECRET=s1 AUTHELIA_STORAGE_KEY=s2 AUTHELIA_JWT_SECRET=s3 AUTHELIA_OIDC_HMAC_SECRET=s4 \
-    AUTHELIA_SFTPGO_CLIENT_SECRET=hidden-client-value 'AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=$pbkdf2-sha512$310000$test' >"${d}/authelia/secrets.conf"
+    AUTHELIA_SFTPGO_CLIENT_SECRET=hidden-client-value 'AUTHELIA_SFTPGO_CLIENT_SECRET_HASH=$pbkdf2-sha512$310000$test' \
+    AUTHELIA_QUI_CLIENT_SECRET=hidden-client-value 'AUTHELIA_QUI_CLIENT_SECRET_HASH=$pbkdf2-sha512$310000$test' >"${d}/authelia/secrets.conf"
   cp "${certs}/jwks.pem" "${d}/authelia/oidc-jwks.pem"
 }
 
@@ -230,14 +233,15 @@ hasnt "${d}/out" "  ! "
 has "${d}/out" "127.0.1.1:"
 has "${d}/out" "old.example.com old"
 grep -Eq "SBOX_HOSTNAME: +old \(expected: old\)" "${d}/out" || fail "status: .env line: $(out "${d}")"
-has "${d}/out" "4 with host name old, 0 drifted"
+has "${d}/out" "5 with host name old, 0 drifted"
 has "${d}/out" "old.example.com: self-signed placeholder, expires"
 has "${d}/out" "https://old.example.com/authelia"
 grep -Eq "dashboard allowed_hosts: +old.example.com$" "${d}/out" || fail "status: dashboard line"
 has "${d}/out" "/etc/nginx/ssl/old.example.com/fullchain.pem"
 has "${d}/out" "old.example.com (host name)"
 has "${d}/out" "https://old.example.com/rtorrent-add"
-hasnt "${d}/out" "hidden-client-value" "status must not print SFTPGo's client secret"
+hasnt "${d}/out" "hidden-client-value" "status must not print a client secret"
+has "${d}/out" "qui OpenID config URL:"
 hasnt "${d}/out" "DoorToken4711" "status must not print the add-door token"
 hasnt "${d}/out" "done in" "status is not timed"
 run "${d}" -- hostname status
@@ -364,7 +368,7 @@ grep -qx 'SBOX_WEB_HOST=new.example.com' "${d}/sbox.conf" || fail "rename: SBOX_
 grep -qx 'SBOX_MASTER=seed' "${d}/sbox.conf" || fail "rename: SBOX_MASTER lost"
 grep -qx 'SBOX_HOSTNAME=new' "${home}/docker/.env" || fail "rename: .env SBOX_HOSTNAME"
 grep -qx 'SBOX_AUTHELIA_HOST=new.example.com' "${home}/docker/.env" || fail "rename: .env SBOX_AUTHELIA_HOST"
-grep -qx 'COMPOSE_PROFILES=sonarr,syncthing,sftpgo,rtorrent' "${home}/docker/.env" || fail "rename: COMPOSE_PROFILES lost"
+grep -qx 'COMPOSE_PROFILES=sonarr,syncthing,sftpgo,qui,rtorrent' "${home}/docker/.env" || fail "rename: COMPOSE_PROFILES lost"
 [[ -f "${d}/nginx/ssl/new.example.com/fullchain.pem" && -f "${d}/nginx/ssl/new.example.com/key.pem" ]] || fail "rename: no placeholder for new.example.com"
 openssl x509 -noout -subject -in "${d}/nginx/ssl/new.example.com/fullchain.pem" | grep -q new.example.com || fail "rename: placeholder subject"
 [[ ! -e "${d}/nginx/ssl/old.example.com" ]] || fail "rename: the old self-signed placeholder stayed"
@@ -387,8 +391,13 @@ has "${d}/dash/config.toml" 'allowed_hosts = ["new.example.com"]'
 has "${d}/log" "systemctl reset-failed sbox-container@*.service"
 has "${home}/docker/sftpgo/oidc.env" "SFTPGO_HTTPD__BINDINGS__0__OIDC__CONFIG_URL=https://new.example.com/authelia"
 has "${home}/docker/sftpgo/ca-bundle.pem" "BEGIN CERTIFICATE"
+has "${home}/docker/qui/oidc.env" "QUI__OIDC_ISSUER=https://new.example.com/authelia"
+has "${home}/docker/qui/oidc.env" "QUI__OIDC_REDIRECT_URL=https://new.example.com/qui/api/auth/oidc/callback"
+has "${home}/docker/qui/ca-bundle.pem" "BEGIN CERTIFICATE"
+has "${d}/authelia/configuration.yml" '- "https://new.example.com/qui/api/auth/oidc/callback"'
 has "${d}/log" "docker compose up -d --no-deps --force-recreate sonarr"
 has "${d}/log" "docker compose up -d --no-deps --force-recreate sftpgo"
+has "${d}/log" "docker compose up -d --no-deps --force-recreate qui"
 has "${d}/log" "docker compose up -d --no-deps --force-recreate rtorrent"
 has "${d}/log" "docker compose up --no-start --no-deps --force-recreate syncthing"
 hasnt "${d}/log" "docker compose up -d --no-deps --force-recreate syncthing" "a stopped container must stay stopped"
@@ -408,14 +417,15 @@ has "${d}/out" "WireGuard: peers already on your devices still connect to old.ex
 has "${d}/out" "ruTorrent add-only door: set https://new.example.com/rtorrent-add"
 has "${d}/out" "sbox hostname set New.Example.com --no-letsencrypt: done in"
 hasnt "${d}/log" "sbox-le-install" "--no-letsencrypt"
-ok "rename: OS, hosts, sbox.conf, .env, nginx, Authelia, vsftpd, dashboard, SFTPGo, containers, door, WireGuard, guide"
+ok "rename: OS, hosts, sbox.conf, .env, nginx, Authelia, vsftpd, dashboard, SFTPGo, qui, containers, door, WireGuard, guide"
 
 run "${d}" -- hostname
 ((rc == 0)) || fail "status after rename: rc ${rc}: $(out "${d}")"
 has "${d}/out" "Everything names new.example.com."
 ok "status is in line after the rename"
 
-# Again with the same name: nothing to change but SFTPGo's container.
+# Again with the same name: nothing to change but SFTPGo's and qui's
+# containers.
 cp "${d}/etc/hosts" "${work}/hosts-before"
 cp "${d}/authelia/users_database.yml" "${work}/users-before"
 : >"${d}/log"
@@ -427,6 +437,7 @@ hasnt "${d}/log" "hostnamectl set-hostname" "re-run"
 hasnt "${d}/log" "force-recreate sonarr" "re-run"
 hasnt "${d}/log" "force-recreate syncthing" "re-run"
 has "${d}/log" "force-recreate sftpgo"
+has "${d}/log" "force-recreate qui"
 [[ "$(cat "${d}/containers/syncthing")" == "created new" ]] || fail "re-run: syncthing started"
 ok "re-run with the same name is idempotent"
 
@@ -518,6 +529,7 @@ grep -qx 'SBOX_AUTHELIA_HOST=newbox.local' "${d}/home/seed/docker/.env" || fail 
 openssl x509 -noout -ext subjectAltName -in "${d}/nginx/ssl/newbox/fullchain.pem" | grep -q 'DNS:newbox.local' || fail "single: SAN lacks newbox.local"
 has "${d}/authelia/users_database.yml" 'email: "seed@newbox.local"'
 has "${d}/home/seed/docker/sftpgo/oidc.env" "OIDC__CONFIG_URL=https://newbox.local/authelia"
+has "${d}/home/seed/docker/qui/oidc.env" "QUI__OIDC_ISSUER=https://newbox.local/authelia"
 grep -qx 'SBOX_WG_ENDPOINT=198.51.100.7' "${d}/sbox.conf" || fail "single: an IP endpoint was changed"
 hasnt "${d}/out" "WireGuard: peers" "an IP endpoint needs no reminder"
 ok "single-label name (.local for Authelia), no systemd, IP endpoint kept"

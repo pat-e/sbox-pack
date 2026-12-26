@@ -554,7 +554,7 @@ out=$(guide)
 [[ "${out}" != *qBittorrent* && "${out}" != *Prowlarr:* && "${out}" != *"Nothing to connect"* ]] || fail "guide lists apps that are not installed"
 for a in prowlarr flaresolverr qbittorrent rtorrent qui; do touch "${SBOX_MARKERS}/${a}"; done
 out=$(guide)
-for want in "Step 8. ruTorrent: browser add-on (Torrent to Web)" "Step 9. qui: connect qBittorrent" "Step 5. Prowlarr: download clients (optional)" \
+for want in "Step 1. qui: switch the sign-in to a real certificate" "Step 9. ruTorrent: browser add-on (Torrent to Web)" "Step 10. qui: connect qBittorrent" "Step 6. Prowlarr: download clients (optional)" \
   "Host:             http://flaresolverr:8191/" \
   "Category:         tv-sonarr" "Default Category: prowlarr" \
   "Prowlarr Server:  http://prowlarr:9696/prowlarr" "Sonarr Server:    http://sonarr:8989/sonarr" \
@@ -563,7 +563,7 @@ for want in "Step 8. ruTorrent: browser add-on (Torrent to Web)" "Step 9. qui: c
   [[ "${out}" == *"${want}"* ]] || fail "guide misses: ${want}"
 done
 underlines=$(grep -c '^Step ' <<<"${out}")
-[[ "${underlines}" -eq 9 ]] || fail "guide has ${underlines} steps, not 9"
+[[ "${underlines}" -eq 10 ]] || fail "guide has ${underlines} steps, not 10"
 [[ "${out}" != *"Ratio Rules"* ]] || fail "guide: unexpected Ratio Rules section in generated guide"
 # Every heading is underlined to its own length.
 awk '/^Step [0-9]+\. / { h = length($0); getline; if (length($0) != h || $0 !~ /^-+$/) bad = 1 } END { exit bad }' <<<"${out}" || fail "guide headings not underlined"
@@ -588,7 +588,7 @@ printf 'SBOX_AUTHELIA_POLICY=two_factor\n' >"${SBOX_CONF}"
 out=$(guide)
 [[ "${out}" == *"Step 1. Web login & 2FA (Authelia) (already enabled)"* && "${out}" == *"sudo sbox authelia totp-off"* ]] || fail "guide with nginx (2FA): ${out}"
 rm -f "${SBOX_CONF}"
-# SFTPGo signs in through Authelia and trusts the self-signed placeholder
+# SFTPGo and qui sign in through Authelia and trust the self-signed placeholder
 # until Let's Encrypt is there: the guide says so, and stops saying it once
 # certbot manages a certificate for the web host (SBOX_LE_DIR/renewal/<host>.conf).
 rm -rf "${SBOX_MARKERS}"
@@ -596,15 +596,35 @@ mkdir -p "${SBOX_MARKERS}"
 touch "${SBOX_MARKERS}/sftpgo"
 export SBOX_LE_DIR="${work}/letsencrypt"
 out=$(guide)
-[[ "${out}" == *"Step 1. SFTPGo: switch its sign-in to a real certificate"* && "${out}" == *"sudo sbox install letsencrypt"* &&
+[[ "${out}" == *"Step 1. SFTPGo: switch the sign-in to a real certificate"* && "${out}" == *"sudo sbox install letsencrypt"* &&
   "${out}" == *"temporary self-signed certificate"* ]] || fail "guide with sftpgo, no Let's Encrypt: ${out}"
+[[ "${out}" != *qui* ]] || fail "guide names qui without the app: ${out}"
+touch "${SBOX_MARKERS}/qui"
+out=$(guide)
+[[ "${out}" == *"Step 1. SFTPGo and qui: switch the sign-in to a real certificate"* && "${out}" == *'("Sign in with OpenID" and "OpenID Connect")'* ]] ||
+  fail "guide with sftpgo and qui, no Let's Encrypt: ${out}"
 mkdir -p "${SBOX_LE_DIR}/renewal"
 : >"${SBOX_LE_DIR}/renewal/sbox.example.com.conf"
 out=$(guide)
-[[ "${out}" != *"SFTPGo"* && "${out}" != *"sbox install letsencrypt"* && "${out}" == *"Nothing to connect"* ]] || fail "guide with sftpgo and Let's Encrypt: ${out}"
+[[ "${out}" != *"SFTPGo"* && "${out}" != *"OpenID"* && "${out}" != *"sbox install letsencrypt"* && "${out}" == *"Nothing to connect"* ]] || fail "guide with sftpgo and Let's Encrypt: ${out}"
 unset SBOX_LE_DIR
 rm -rf "${SBOX_MARKERS}"
-ok "step-by-step guide: only installed apps, numbered, exact values, no keys, Authelia 1FA/2FA state, SFTPGo's Let's Encrypt hint"
+ok "step-by-step guide: only installed apps, numbered, exact values, no keys, Authelia 1FA/2FA state, SFTPGo's and qui's Let's Encrypt hint"
+
+# Which apps ask for the master password: qui signs in through Authelia, as
+# SFTPGo does, so its install and sbox logins must not ask. Every app with a
+# login is in one of the two groups.
+for a in qui sftpgo sonarr; do
+  ! sbox_app_needs_password "${a}" || fail "${a} asks for the master password"
+done
+for a in jellyfin qbittorrent; do
+  sbox_app_needs_password "${a}" || fail "${a} does not ask for the master password"
+done
+for a in ${SBOX_LOGIN_APPS}; do
+  [[ " ${SBOX_LOGIN_PW_APPS} ${SBOX_SSO_APPS} " == *" ${a} "* ]] || fail "${a} is in no login group"
+done
+[[ "$(sbox_app_field qui files)" == *scripts/update/qui.sh* ]] || fail "apps.conf: qui without its update hook"
+ok "login groups: qui and SFTPGo without the master password"
 
 # ~/rollback_steps.txt: rendered for a single-step version rollback, with and
 # without migration-specific undo steps.
@@ -626,7 +646,7 @@ ok "rollback guide: renders version pair, migrations, and migration undo steps"
 # Authelia's OpenID Connect client secret digest (shape; test-container.sh
 # lets `authelia crypto hash validate` check it) and the placeholder
 # certificate's names (dot-less hosts also get <host>.local, which Authelia's
-# cookie domain and SFTPGo's TLS check use).
+# cookie domain and SFTPGo's and qui's TLS check use).
 h1=$(printf '%s\n' 'secret-one' | sbox_authelia_pbkdf2_stdin)
 h2=$(printf '%s\n' 'secret-one' | sbox_authelia_pbkdf2_stdin)
 [[ "${h1}" =~ ^\$pbkdf2-sha512\$310000\$[A-Za-z0-9./]{22}\$[A-Za-z0-9./]{86}$ ]] || fail "pbkdf2 digest shape: ${h1}"

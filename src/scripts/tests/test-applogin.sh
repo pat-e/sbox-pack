@@ -9,8 +9,10 @@
 #   flow through nginx, the container reaching nginx by host-gateway; its
 #   own password form is closed; its WebClient hides 2FA, Change password and
 #   the key/API key controls, migration 0036 applies that to an old record
-#   with TOTP on and keeps the shares); qui and qBittorrent (for other containers)
-#   take the master login and refuse a wrong one. `sbox logins` re-applies and
+#   with TOTP on and keeps the shares); qui signs in the same way (its API
+#   keys work without it; migration 0049 converts a qui with a local account
+#   and keeps its instances and keys); qBittorrent (for other containers)
+#   takes the master login and refuses a wrong one. `sbox logins` re-applies and
 #   refuses a wrong master password; migration 0005 converts an old setup.
 #   Sonarr gets ~/tv as its root folder (install, migration 0012). Jellyfin (a 1 GB image) is left out; its wizard helper
 #   is the same code path as the others (applogin.py).
@@ -97,6 +99,23 @@ sg_oidc() {
     -d "{\"username\":\"seed\",\"password\":\"$1\"}" "https://${sg_ahost}/authelia/api/firstfactor")" = 200 ] || return 1
   [ "$(sg_curl -b /tmp/sgcj -c /tmp/sgcj -L -o /dev/null -w '%{url_effective}' "https://${sg_ahost}/sftpgo/web/client/oidclogin")" = "https://${sg_ahost}/sftpgo/web/client/files" ]
 }
+# qui through Authelia, as its page does it: the web login with $1, qui's
+# "OpenID Connect" button (the authorization URL from oidc/config), Authelia,
+# the callback; 0 when it ends on qui's dashboard with a session of seed. The
+# cookies stay in /tmp/quicj, for qui_api.
+qui_oidc() {
+  local url
+  rm -f /tmp/quicj
+  [ "$(sg_curl -c /tmp/quicj -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -d "{\"username\":\"seed\",\"password\":\"$1\"}" "https://${sg_ahost}/authelia/api/firstfactor")" = 200 ] || return 1
+  url=$(qui_api auth/oidc/config | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["authorizationUrl"])') || return 1
+  case "${url}" in "https://${sg_ahost}/authelia/api/oidc/authorization?"*code_challenge_method=S256*) ;; *) echo "authorization URL: ${url}"; return 1 ;; esac
+  [ "$(sg_curl -b /tmp/quicj -c /tmp/quicj -L -o /dev/null -w '%{http_code} %{url_effective}' "${url}")" = "200 https://${sg_ahost}/qui/dashboard" ] || return 1
+  qui_api auth/me | python3 -I -c 'import json, sys; m = json.load(sys.stdin); sys.exit(0 if (m["username"], m["auth_method"]) == ("seed", "oidc") else 1)'
+}
+qui_api() { local p=$1; shift; sg_curl -b /tmp/quicj -c /tmp/quicj -H 'X-Requested-With: XMLHttpRequest' "$@" "https://${sg_ahost}/qui/api/${p}"; }
+# qui's own password login (its form is hidden, its API still has it).
+qui_login() { code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"$1\"}" http://127.0.0.1:10334/qui/api/auth/login; }
 # SFTPGo's WebClient as the signed-in user sees it (the cookie jar sg_oidc
 # leaves). hidden: 2FA and Change password are gone from the menu, Shares
 # stays, the 2FA page is refused, and Profile has no SSH key / TLS certificate
@@ -153,19 +172,31 @@ check_access() {
     got=$(code "http://127.0.0.1:${a#*:}/${a%%:*}/api/$([ "${a%%:*}" = sonarr ] && echo v3 || echo v1)/system/status")
     [ "${got}" = 401 ] || fail "${a%%:*} API without the key: ${got}"
   done
-  # qui keeps its own login: the master user.
-  [ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${pw}\"}" http://127.0.0.1:10334/qui/api/auth/login)" = 200 ] || fail "qui refuses the master login"
-  [ "$(code -X POST -H 'Content-Type: application/json' -d '{"username":"seed","password":"wrong"}' http://127.0.0.1:10334/qui/api/auth/login)" = 401 ] || fail "qui takes a wrong password"
+  # qui: signs in through Authelia (OpenID Connect) and nowhere else.
+  qui_oidc "${pw}" || { docker logs --tail 20 qui; fail "qui: the sign-in through Authelia does not end on its dashboard"; }
+  curl -s http://127.0.0.1:10334/qui/api/auth/oidc/config | python3 -I -c 'import json, sys; c = json.load(sys.stdin); sys.exit(0 if c["enabled"] and c["disableBuiltInLogin"] and c["issuerUrl"] == sys.argv[1] else 1)' "https://${sg_ahost}/authelia" || fail "qui: OpenID settings, or its password form is shown"
+  [ "$(code http://127.0.0.1:10334/qui/api/instances)" = 403 ] || fail "qui's API answers without a session or key"
+  [ "$(sg_curl -o /dev/null -w '%{http_code}' "https://${sg_ahost}/qui/api/auth/oidc/callback?code=x&state=y")" = 302 ] || fail "qui's OIDC callback answers without the web login"
+  got=$(qui_login "${pw}")
+  [ "${got}" != 200 ] || fail "qui takes the master password in its own login"
+  [ "$(stat -c '%a %U' /home/seed/docker/qui/oidc.env)" = "600 seed" ] && grep -qx 'SSL_CERT_FILE=/config/ca-bundle.pem' /home/seed/docker/qui/oidc.env || fail "qui oidc.env"
+  grep -qF -f <(sed -n 's/^AUTHELIA_QUI_CLIENT_SECRET=//p' /etc/sbox-pack/authelia-secrets.conf) /home/seed/docker/qui/oidc.env || fail "qui's oidc.env does not hold Authelia's client secret"
+  if grep -qF -f <(sed -n 's/^AUTHELIA_.*_CLIENT_SECRET=//p' /etc/sbox-pack/authelia-secrets.conf) -r /home/seed/docker/.env /home/seed/docker/docker-compose.yml /home/seed/install_log.txt /var/log/sbox-pack; then fail "a client secret is in ~/docker/.env, docker-compose.yml or a log"; fi
 }
 wait_apps() {
   for i in $(seq 90); do
     [ "$(code http://127.0.0.1:10767/)" = 200 ] && [ "$(code http://127.0.0.1:8089/sftpgo/static/favicon.png)" = 200 ] && [ "$(code http://127.0.0.1:8384/)" = 200 ] &&
-      [ "$(code http://127.0.0.1:8989/sonarr/ping)" = 200 ] && [ "$(code http://127.0.0.1:9696/prowlarr/ping)" = 200 ] && return 0
+      [ "$(code http://127.0.0.1:8989/sonarr/ping)" = 200 ] && [ "$(code http://127.0.0.1:9696/prowlarr/ping)" = 200 ] &&
+      [ "$(code http://127.0.0.1:10334/qui/api/auth/oidc/config)" = 200 ] && return 0
     sleep 2
   done
 }
 wait_apps
 check_access
+# A new qui has no local account at all (428: none set up), and nobody can
+# make one while the OpenID sign-in is on.
+[ "$(qui_login "${pw}")" = 428 ] || fail "a new qui has a local account: $(qui_login "${pw}")"
+[ "$(code -X POST -H 'Content-Type: application/json' -d '{"username":"other","password":"other-pass-1"}' http://127.0.0.1:10334/qui/api/auth/setup)" = 403 ] || fail "qui lets anyone set up a local account"
 # SFTPGo container + nginx share flow checks.
 [ -f /home/seed/docker/sftpgo/sftpgo.db ] && [ ! -e /home/seed/docker/sftpgo/.load.json ] || fail "sftpgo database or leftover .load.json"
 [ "$(docker inspect -f '{{.Config.Image}} {{.Config.User}}' sftpgo)" = "drakkan/sftpgo:latest $(id -u seed):$(id -g seed)" ] || fail "sftpgo container: $(docker inspect -f '{{.Config.Image}} {{.Config.User}}' sftpgo)"
@@ -257,7 +288,7 @@ curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_conne
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; SFTPGo (signs in through Authelia/OpenID Connect only, its password form closed, no client secret in ~/docker/.env or the compose file; public folder shares with direct links and HTTP Range, uploads only with Write scope), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; SFTPGo (signs in through Authelia/OpenID Connect only, its password form closed, no client secret in ~/docker/.env or the compose file; public folder shares with direct links and HTTP Range, uploads only with Write scope) and qui (through Authelia/OpenID Connect only, no local account on a new install); qBittorrent (for other apps) takes the master login and refuses a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
 # Docker networks (docs/apps/network.md): Syncthing alone on its own,
 # SFTPGo on "browser", Prowlarr on the shared one and on
@@ -523,22 +554,84 @@ done
 [ "${got}" = "${qkey}" ] || fail "the guide's command prints '${got}', not qBittorrent's API key"
 [ "$(docker exec prowlarr curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${qkey}" http://qbittorrent:10767/api/v2/app/version)" = 200 ] ||
   fail "qBittorrent refuses its API key from another container"
-jar=$(mktemp)
-curl -s -c "${jar}" -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:10334/qui/api/auth/login < <(python3 -c 'import json, sys; print(json.dumps({"username": "seed", "password": open("/root/pw").read().strip()}))')
+qui_oidc "${pw}" || fail "qui: sign-in before adding the instance"
 qid=$(python3 -c 'import json, sys; print(json.dumps({"name": "qBittorrent", "host": "http://qbittorrent:10767", "apiKey": sys.argv[1]}))' "${qkey}" |
-  curl -s -b "${jar}" -X POST -H 'Content-Type: application/json' -H 'X-Requested-With: XMLHttpRequest' --data-binary @- http://127.0.0.1:10334/qui/api/instances |
+  qui_api instances -X POST -H 'Content-Type: application/json' --data-binary @- |
   python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])') || fail "qui did not add the qBittorrent instance with the API key"
-for i in $(seq 20); do
-  qt=$(curl -s -b "${jar}" -X POST -H 'X-Requested-With: XMLHttpRequest' "http://127.0.0.1:10334/qui/api/instances/${qid}/test") || true
-  python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("connected") else 1)' "${qt}" 2>/dev/null && break
-  sleep 2
-done
-python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("connected") else 1)' "${qt}" 2>/dev/null ||
-  fail "qui cannot reach qBittorrent with the guide's values (API key): ${qt}"
-rm -f "${jar}"
+qui_connected() {
+  local i
+  for i in $(seq 20); do
+    qt=$(qui_api "instances/${qid}/test" -X POST) || true
+    python3 -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("connected") else 1)' "${qt}" 2>/dev/null && return 0
+    sleep 2
+  done
+  return 1
+}
+qui_connected || fail "qui cannot reach qBittorrent with the guide's values (API key): ${qt}"
 grep -qF "Authentication:   API key" "${g}" && ! grep -qF -e "${qkey}" "${g}" || fail "guide: qui step without the API key, or with the key itself"
 [ "$(grep -c 'step_by_step_guide.txt (kept up to date' /home/seed/install_log.txt)" = 1 ] || fail "the guide note should be written once"
 ok "SABnzbd through nginx despite a public X-Forwarded-For; guide values work: Sonarr tests SABnzbd (sabnzbd:8080, category sonarr; after the install and after migrations 0015/0017, which keep the other names and restore the categories; migration 0021 saves a category SABnzbd held in memory only, and both survive a restart) and qBittorrent, Prowlarr tests SABnzbd and qBittorrent (category prowlarr) and Sonarr; qui reaches qBittorrent with its API key (printed by the guide's command); SABnzbd's folders under ~/usenet/sabnzbd (migrations 0018 and 0047 move only defaults, note old downloads, leave ~/Downloads alone); guide 0600, no keys, noted once"
+
+# qui's own keys, for other programs: an API key (X-API-Key) and a client key
+# (the /qui/proxy/<key> address, a qBittorrent for Sonarr) work from another
+# container without the OpenID sign-in; a wrong key does not.
+( umask 077
+  qui_api api-keys -X POST -H 'Content-Type: application/json' -d '{"name":"t","permissions":[{"area":"instances","level":"read"}]}' | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["key"])' >/root/quikey
+  qui_api client-api-keys -X POST -H 'Content-Type: application/json' -d "{\"clientName\":\"sonarr\",\"instanceId\":${qid}}" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["proxyUrl"])' >/root/quiproxy )
+[ -s /root/quikey ] && [ -s /root/quiproxy ] || fail "qui made no API key or client key"
+qui_keys() {
+  local got
+  got=$(docker exec sonarr curl -s -H "X-API-Key: $(cat /root/quikey)" http://qui:7476/qui/api/instances | python3 -I -c 'import json, sys; print(" ".join(i["name"] for i in json.load(sys.stdin)))') || true
+  [ "${got}" = qBittorrent ] || fail "$1: qui's API key from another container lists: ${got}"
+  [ "$(docker exec sonarr curl -s -o /dev/null -w '%{http_code}' -H 'X-API-Key: wrong' http://qui:7476/qui/api/instances)" = 401 ] || fail "$1: qui takes a wrong API key"
+  got=$(docker exec sonarr curl -s -o /dev/null -w '%{http_code}' "http://qui:7476$(cat /root/quiproxy)/api/v2/app/version")
+  [ "${got}" = 200 ] || fail "$1: qui's client key from another container: ${got}"
+}
+qui_keys "OpenID sign-in on"
+# Migration 0049 on a server from before: qui with a local account of the
+# master (password = the master password), no OpenID settings, and the instance
+# and keys from above in qui.db. They stay, the sign-in goes through Authelia,
+# and the old password opens nothing any more. A stopped qui stays stopped.
+qui_compose() { runuser -u seed -- docker compose -f /home/seed/docker/docker-compose.yml --env-file /home/seed/docker/.env "$@"; }
+docker stop qui >/dev/null
+rm /home/seed/docker/qui/oidc.env /home/seed/docker/qui/ca-bundle.pem
+printf '%s\n%s\n' "${pw}" "${pw}" | qui_compose run --rm --no-deps -T qui create-user --config-dir /config --username seed >/tmp/quiold.out 2>&1 || { cat /tmp/quiold.out; fail "could not make qui's old local account"; }
+python3 -I - /home/seed/docker/docker-compose.yml <<'PY' || fail "could not take the OpenID lines out of qui's service"
+import re, sys
+text = open(sys.argv[1]).read()
+new = re.sub(r"    env_file:\n      - path: \./qui/oidc\.env\n        required: false\n    extra_hosts:\n.*\n", "", text)
+assert new != text
+open(sys.argv[1], "w").write(new)
+PY
+sed -i '/^SBOX_AUTHELIA_HOST=/d' /home/seed/docker/.env
+qui_compose up -d --no-deps --force-recreate qui >/dev/null 2>&1
+for i in $(seq 60); do [ "$(code http://127.0.0.1:10334/health)" = 200 ] && break; sleep 1; done
+[ "$(qui_login "${pw}")" = 200 ] && [ "$(code http://127.0.0.1:10334/qui/api/auth/oidc/config)" = 404 ] || fail "test setup: qui is not as before migration 0049"
+qui_keys "before migration 0049"
+mig49() { SBOX_ROLLBACK_EXTRA=/tmp/rb49 bash /opt/sbox-pack/scripts/migrations/0049-qui-oidc.sh </dev/null >/tmp/mig49.out 2>&1 || { tail -n 30 /tmp/mig49.out; fail "migration 0049 ($1)"; }; }
+mig49 "running"
+check_access
+[ "$(qui_login "${pw}")" = 401 ] || fail "migration 0049: qui's old local password was not replaced: $(qui_login "${pw}")"
+qui_keys "after migration 0049"
+qui_oidc "${pw}" && qui_connected || fail "migration 0049: qui lost its qBittorrent instance: ${qt}"
+grep -q '^Undo 0049' /tmp/rb49 && grep -q 'sudo sbox install qui --reinstall' /tmp/rb49 || fail "migration 0049: no rollback steps"
+docker stop qui >/dev/null
+rm /home/seed/docker/qui/ca-bundle.pem
+mig49 "stopped"
+[ "$(docker inspect -f '{{.State.Running}}' qui)" = false ] && grep -q 'qui is stopped and stays stopped' /tmp/mig49.out && [ -s /home/seed/docker/qui/ca-bundle.pem ] || { cat /tmp/mig49.out; fail "migration 0049 on a stopped qui"; }
+docker start qui >/dev/null
+wait_apps
+check_access
+qui_keys "after migration 0049 on a stopped qui"
+# sbox update's hook writes the files again and leaves the container alone;
+# sbox logins qui needs no master password.
+rm /home/seed/docker/qui/ca-bundle.pem
+qui_started=$(docker inspect -f '{{.State.StartedAt}}' qui)
+bash /opt/sbox-pack/scripts/update/qui.sh </dev/null >/tmp/quihook.out 2>&1 && [ -s /home/seed/docker/qui/ca-bundle.pem ] && [ "$(docker inspect -f '{{.State.StartedAt}}' qui)" = "${qui_started}" ] || { cat /tmp/quihook.out; fail "qui's update hook"; }
+env -u SBOX_MASTER_PASSWORD_FILE sbox logins qui </dev/null >/tmp/quilogins.out 2>&1 || { tail -n 20 /tmp/quilogins.out; fail "sbox logins qui without the master password"; }
+qui_keys "after sbox logins qui"
+rm -f /tmp/rb49 /tmp/mig49.out /tmp/quiold.out
+ok "qui: API key and client key work from another container; migration 0049 turns a qui with a local account over to Authelia and keeps its instance and keys (the old password is refused, idempotent, a stopped qui stays stopped); update hook, sbox logins qui without the master password"
 
 # NZBGet next to SABnzbd: installed ready (no login of its own, folders
 # under ~/usenet/nzbget, categories); Sonarr's and Prowlarr's own Test pass
@@ -562,6 +655,7 @@ python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadcli
 python3 /tmp/arrtest.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" downloadclient Nzbget host=nzbget port=6789 username= password= category=prowlarr >/tmp/nzbtest.out 2>&1 ||
   { cat /tmp/nzbtest.out; fail "Prowlarr's test of NZBGet with the guide's values"; }
 grep -qF "Host:             nzbget" "${g}" || fail "guide: no NZBGet values"
+sg_oidc "${pw}" || fail "Authelia login for the NZBGet check"
 got=$(sg_curl -b /tmp/sgcj -o /tmp/nzbpage -w '%{http_code}' "https://${sg_ahost}/nzbget/")
 [ "${got}" = 200 ] && grep -qi '<title>NZBGet' /tmp/nzbpage || { head -c 300 /tmp/nzbpage; fail "NZBGet through nginx: ${got}"; }
 got=$(sg_curl -o /dev/null -w '%{http_code}' "https://${sg_ahost}/nzbget/")
@@ -788,7 +882,7 @@ if command -v visudo >/dev/null; then visudo -cf /tmp/sd >/dev/null || fail "the
 grep -q '^name = "sonarr"' /tmp/dc.toml || fail "dashboard config lacks the sonarr container"
 ok "container buttons: sbox-container starts, stops and restarts (without recreating) one installed app as seed, the status file follows at once; refuses other actions, apps and names, and runs not during an update; exact sudo lines"
 # sudo sbox passwd <master> with the apps running: qBittorrent, SFTPGo
-# and qui take the new password, and the qBittorrent clients saved in
+# and qui (through Authelia) take the new password, and the qBittorrent clients saved in
 # Sonarr and Prowlarr (as the guide says) get it through their API, so their
 # own test of the saved client passes. Afterwards /root/pw holds the new
 # password for the rest of the test.
@@ -826,9 +920,10 @@ check_access
 python3 /tmp/arrsaved.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" >/tmp/saved.out 2>&1 && python3 /tmp/arrsaved.py http://127.0.0.1:9696/prowlarr/api/v1 "${pkey}" >>/tmp/saved.out 2>&1 ||
   { cat /tmp/saved.out; fail "a saved download client in Sonarr or Prowlarr fails with the new password"; }
 ! sg_oidc "${oldpw}" || fail "sftpgo: Authelia still takes the old password"
-[ "$(code -X POST -H 'Content-Type: application/json' -d "{\"username\":\"seed\",\"password\":\"${oldpw}\"}" http://127.0.0.1:10334/qui/api/auth/login)" = 401 ] || fail "qui still takes the old password"
+got=$(qui_login "${oldpw}")
+[ "${got}" != 200 ] || fail "qui still takes the old password"
 grep -q 'Change by hand: qui: its qBittorrent instance, only if it logs in with user and password' /home/seed/install_log.txt || fail "no qui note after sbox passwd"
-ok "sbox passwd <master> with the apps running: qBittorrent and qui take the new password and SFTPGo's Authelia sign-in follows it (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
+ok "sbox passwd <master> with the apps running: qBittorrent takes the new password, SFTPGo's and qui's Authelia sign-in follows it (old one refused), Sonarr's and Prowlarr's saved qBittorrent clients pass their own test with it, nothing in clear"
 
 # BBR (base app, migration 0016). This privileged test container has its
 # own network namespace, so switching the value here leaves the host alone.

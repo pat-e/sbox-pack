@@ -77,8 +77,8 @@ The TUI creates a master account — or adopts an existing login user (such as t
 - Its password is written as an Argon2id hash to `/etc/authelia/users_database.yml` for bare-metal **Authelia** web authentication (with optional TOTP 2FA, e.g. Bitwarden / Authenticator app, and 30-day Remember Me), plus `/etc/htpasswd.d/htpasswd.<master>` for internal rTorrent XMLRPC.
 
 **Single sign-on & 2FA:** once authenticated at `https://<host>/authelia/`, Sonarr, Prowlarr, SABnzbd, NZBGet, Syncthing, ruTorrent, FileZilla, JDownloader, the dashboard, and qBittorrent open without a second browser prompt. During install you can enroll TOTP right away (Terminal QR + Base32 key, or Browser) or later via `sudo sbox authelia totp`, and disable it anytime with `sudo sbox authelia totp-off`. Apps that cannot delegate auth to nginx use the master username and password directly:
-- **qui** and **Jellyfin** have their own login screens.
-- **SFTPGo** uses Authelia OpenID Connect SSO (**Sign in with OpenID**, 1 click when already signed into Authelia; no second password, share links remain public; see [apps/sftpgo.md](apps/sftpgo.md)).
+- **Jellyfin** has its own login screen (master username and password before its setup wizard completes).
+- **SFTPGo** (**Sign in with OpenID**) and **qui** (**OpenID Connect**) use Authelia OpenID Connect SSO (1 click when already signed into Authelia; no second password; SFTPGo share links remain public — see [apps/sftpgo.md](apps/sftpgo.md) — and qui API keys stay active).
 - **Sonarr / Prowlarr** authenticate to qBittorrent and rTorrent using the master login; **qui** connects to qBittorrent via API key.
 
 Only password hashes are stored. Run `sudo sbox logins` to re-apply app logins at any time.
@@ -167,14 +167,14 @@ Unlike Swizzin's `box adduser`, `sbox adduser` creates **FTP-only** accounts.
 
 `sudo sbox passwd <master>` prompts twice and updates:
 - Linux login (SSH, sudo, FTP), Authelia (`/etc/authelia/users_database.yml`, Argon2id), and rTorrent XMLRPC htpasswd.
-- App logins for qui, Jellyfin (before its setup wizard completes), and qBittorrent.
+- App logins for Jellyfin (before its setup wizard completes) and qBittorrent.
 - Download client credentials in Sonarr and Prowlarr that connect to local qBittorrent or rTorrent as the master user.
 
 At the end, it prints anything you still need to update manually (external FTP/mobile clients, saved browser passwords, or qui if configured with a password instead of qBittorrent's API key). Re-running with the same password re-applies it to any app that failed.
 
 ### Renaming the server
 
-`hostnamectl set-hostname` only changes the OS hostname — it leaves `/etc/sbox-pack/sbox.conf`, `~/docker/.env`, running containers, nginx, Authelia, vsftpd, the dashboard, and SFTPGo on the old name. Use `sbox hostname` instead (useful when migrating from one server to another and swapping domains):
+`hostnamectl set-hostname` only changes the OS hostname — it leaves `/etc/sbox-pack/sbox.conf`, `~/docker/.env`, running containers, nginx, Authelia, vsftpd, the dashboard, SFTPGo, and qui on the old name. Use `sbox hostname` instead (useful when migrating from one server to another and swapping domains):
 
 ```bash
 sbox hostname                                        # status (shows any mismatch with "!")
@@ -186,7 +186,7 @@ sudo sbox hostname set new.example.com --no-letsencrypt --dry-run
 `sudo sbox hostname set <new-host>` updates everything in one pass:
 - **OS:** `hostnamectl set-hostname` (or `/etc/hostname` without systemd) and `/etc/hosts` (preserving `localhost`, comments, and unrelated entries).
 - **sbox-pack & Docker:** `SBOX_HOSTNAME` and `SBOX_WEB_HOST` in `/etc/sbox-pack/sbox.conf`, `SBOX_HOSTNAME` (short name) and `SBOX_AUTHELIA_HOST` in `~/docker/.env`, then recreates containers whose hostname changed (stopped containers are recreated with `--no-start` and stay stopped).
-- **Web, auth & apps:** nginx `server_name` and certificate paths, Authelia cookie domain / TOTP issuer / master user email (password hash and existing TOTP entries stay intact), vsftpd certificate, dashboard `allowed_hosts`, SFTPGo OIDC URL + CA bundle, `~/rtorrent-door.txt` (same token), WireGuard `SBOX_WG_ENDPOINT` (only if it matched the old hostname), `~/step_by_step_guide.txt`, and `sbox-health`.
+- **Web, auth & apps:** nginx `server_name` and certificate paths, Authelia cookie domain / TOTP issuer / master user email (password hash and existing TOTP entries stay intact), vsftpd certificate, dashboard `allowed_hosts`, SFTPGo and qui OIDC URLs + CA bundles, `~/rtorrent-door.txt` (same token), WireGuard `SBOX_WG_ENDPOINT` (only if it matched the old hostname), `~/step_by_step_guide.txt`, and `sbox-health`.
 - **Let's Encrypt (selectable):** when neither `--letsencrypt` nor `--no-letsencrypt` is passed in a terminal and `<new-host>` is a public DNS name without a certificate yet, `sbox hostname set` asks whether to request one now (requires DNS A/AAAA to already point at this server). Choose No (or pass `--no-letsencrypt`) to use an existing certificate or self-signed placeholder and run `sudo sbox install letsencrypt` once DNS has moved. Optional `--email <addr>` passes an account email.
 - **Old certificate cleanup:** if the previous hostname had a Let's Encrypt certificate that no config file references anymore, interactive mode asks whether to remove it (`--remove-old-cert` / `--keep-old-cert` non-interactively) so certbot does not fail renewing a domain that moved to another server.
 
@@ -208,10 +208,10 @@ sudo sbox restore ~/backup/backup-sbox.7z --dry-run     # preview what would be 
 ```
 
 - **Consistent snapshots without disturbing stopped apps:** `sbox backup` records which of the selected containers are currently running, stops only those while `7z` runs, and restarts that exact set afterwards (including on failure or `Ctrl+C`). Already-stopped containers stay stopped.
-- **What is excluded:** downloads and media (`~/usenet`, `~/torrents`, `~/tv`, `~/docker/rtorrent/downloads/*`, etc.), `~/.config/rclone` (destination servers often keep their own `rclone.conf` for bulk data transfers), caches/logs (`docker/jellyfin/cache`, `docker/jellyfin/transcodes`, `logs`, `*.log` — note `logs` and `*.log` also apply inside `~/website`), and host-specific files (`~/docker/docker-compose.yml`, `~/docker/docker-compose.override.yml`, `~/docker/.env`, `docker/sftpgo/oidc.env`, `docker/sftpgo/ca-bundle.pem`, and `docker/rtorrent/passwd`).
+- **What is excluded:** downloads and media (`~/usenet`, `~/torrents`, `~/tv`, `~/docker/rtorrent/downloads/*`, etc.), `~/.config/rclone` (destination servers often keep their own `rclone.conf` for bulk data transfers), caches/logs (`docker/jellyfin/cache`, `docker/jellyfin/transcodes`, `logs`, `*.log` — note `logs` and `*.log` also apply inside `~/website`), and host-specific files (`~/docker/docker-compose.yml`, `~/docker/docker-compose.override.yml`, `~/docker/.env`, `docker/sftpgo/oidc.env`, `docker/sftpgo/ca-bundle.pem`, `docker/qui/oidc.env`, `docker/qui/ca-bundle.pem`, and `docker/rtorrent/passwd`).
 - **Safe, selective restore:** `sbox restore` validates every archive path before extracting anything (refusing absolute paths, `..` traversal, or entries below symlinks) and never touches or stops apps that are not in the archive. Apps in the archive that are not installed on the destination are skipped with an install hint.
 - **Empty vs. non-empty destination folders:** if an app's destination folder is missing or empty, `sbox restore` extracts it directly; if it already contains files, it asks `[y/N]` per app before replacing the folder (skipping it untouched on `n`, or overwriting without prompting with `--yes`). In unattended mode (`SBOX_NONINTERACTIVE=1`), non-empty folders are skipped unless `--yes` is passed.
-- **Destination host fix-ups:** after restoring, `sbox restore` keeps the destination's Compose/env files, automatically regenerates SFTPGo's OIDC config + CA bundle, rTorrent's `passwd/` files, and qBittorrent's nginx Docker gateway bypass, and leaves previously stopped containers stopped until you start them. If the source master username differed, it prints a warning to check `/home/<user>/...` paths in app settings; when restoring only a subset of apps, note that restored API keys or download-client passwords may no longer match untouched apps.
+- **Destination host fix-ups:** after restoring, `sbox restore` keeps the destination's Compose/env files, automatically regenerates SFTPGo's and qui's OIDC config + CA bundles, rTorrent's `passwd/` files, and qBittorrent's nginx Docker gateway bypass, and leaves previously stopped containers stopped until you start them. If the source master username differed, it prints a warning to check `/home/<user>/...` paths in app settings; when restoring only a subset of apps, note that restored API keys or download-client passwords may no longer match untouched apps.
 
 ### Managing fail2ban
 

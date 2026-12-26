@@ -12,10 +12,10 @@
 #   docker/<app>/     one folder per app
 #   website/          the site files of the website app
 # Left out, because they belong to one server and not to an app: the Compose
-# file and its .env (rendered by sbox-compose), SFTPGo's OpenID Connect
-# settings and certificate bundle, rTorrent's copies of the web login. restore
-# leaves them out again, whatever the archive holds, and writes this server's
-# own afterwards. Downloads and media are never part of it, nor is
+# file and its .env (rendered by sbox-compose), SFTPGo's and qui's OpenID
+# Connect settings and certificate bundles, rTorrent's copies of the web login.
+# restore leaves them out again, whatever the archive holds, and writes this
+# server's own afterwards. Downloads and media are never part of it, nor is
 # ~/.config/rclone (a new server often has its own already).
 #
 # 7z, and everything else that touches the master user's home, runs as the
@@ -32,6 +32,8 @@ SBOX_BACKUP_EXCLUDE=(
   '-x!docker/.env'
   '-x!docker/sftpgo/oidc.env'
   '-x!docker/sftpgo/ca-bundle.pem'
+  '-x!docker/qui/oidc.env'
+  '-x!docker/qui/ca-bundle.pem'
   '-x!docker/rtorrent/passwd'
   '-x!docker/rtorrent/passwd/*'
   '-x!docker/rtorrent/downloads/*'
@@ -512,6 +514,7 @@ _sbox_restore_app_fixup() {
   local conf gw
   case "$1" in
     sftpgo) sbox_sftpgo_oidc_refresh ;;
+    qui) sbox_qui_oidc_refresh ;;
     rtorrent) sbox_rtorrent_passwd_refresh ;;
     qbittorrent)
       conf="$(sbox_docker_dir)/qbittorrent/qBittorrent/qBittorrent.conf"
@@ -525,6 +528,7 @@ _sbox_restore_app_fixup() {
 _sbox_restore_fixup_label() {
   case "$1" in
     sftpgo) printf 'SFTPGo sign-in for this host (oidc.env, ca-bundle.pem)' ;;
+    qui) printf 'qui sign-in for this host (oidc.env, ca-bundle.pem)' ;;
     rtorrent) printf 'rTorrent login files of this master user (passwd/)' ;;
     qbittorrent) printf 'qBittorrent web login bypass for this Docker network' ;;
   esac
@@ -716,7 +720,7 @@ sbox_restore() {
   for app in "${approved[@]}"; do
     keep=()
     case "${app}" in
-      sftpgo) keep=(oidc.env ca-bundle.pem) ;;
+      sftpgo | qui) keep=(oidc.env ca-bundle.pem) ;;
       rtorrent) keep=(passwd downloads) ;;
     esac
     if [[ -n "${has_docker[${app}]:-}" ]]; then

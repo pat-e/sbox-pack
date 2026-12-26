@@ -152,14 +152,16 @@ everything, the web login, which the browser keeps for the whole site.
   SFTPGo: "Sign in with OpenID" through Authelia (its OpenID Connect
     settings, the CA bundle it trusts and its user record are rewritten;
     share links stay public)
-  qui, Jellyfin, and qBittorrent (for Sonarr and Prowlarr):
+  qui: "OpenID Connect" through Authelia (the same settings; a local
+    account from before gets a random password; instances and API keys stay)
+  Jellyfin, and qBittorrent (for Sonarr and Prowlarr):
     the master user and the master password
 Without apps: all of them that are installed. Asks for the master password
 (checked against the web login) only when one of the last group is set.
 
 For a server installed before sbox-pack did this, or after a login was
-changed in the app. qui allows one account: one with another name is left
-as it is. Jellyfin only while its first-start wizard is not done.
+changed in the app. A local qui account with another name than the master
+user is left as it is. Jellyfin only while its first-start wizard is not done.
 EOF
 }
 
@@ -192,7 +194,7 @@ Usage: sbox hostname [status]
 sbox hostname (or sbox hostname status) shows every place that names this
 server: the OS host name, /etc/hosts, sbox.conf, the containers' host name
 (~/docker/.env and the running containers), nginx's site and certificate,
-Authelia, the dashboard, vsftpd, SFTPGo, WireGuard and the ruTorrent
+Authelia, the dashboard, vsftpd, SFTPGo, qui, WireGuard and the ruTorrent
 add-only door. A setting that does not match the others is marked with !.
 It changes nothing and runs without sudo (sudo shows what only root may
 read, such as Authelia's configuration and the containers).
@@ -208,8 +210,9 @@ server that moves to another name:
      (cookie domain, TOTP issuer, the master's email; the password stays);
      vsftpd; the dashboard
   5. with --letsencrypt: a Let's Encrypt certificate for <new-host>
-  6. SFTPGo's OpenID Connect settings, then every container whose host name
-     changed is re-created (a stopped container stays stopped)
+  6. SFTPGo's and qui's OpenID Connect settings, then these two and every
+     container whose host name changed are re-created (a stopped container
+     stays stopped)
   7. ~/rtorrent-door.txt, the WireGuard endpoint (when it was the old name),
      ~/step_by_step_guide.txt and the dashboard's health data
   8. the old name's Let's Encrypt certificate, when nothing uses it any more
@@ -249,8 +252,8 @@ already stopped stays stopped; other apps are not touched.
 Not in the archive:
   - downloads and media (~/torrents, ~/usenet, ~/tv, ...)
   - what belongs to this server only: ~/docker/docker-compose.yml, .env and
-    docker-compose.override.yml, SFTPGo's sign-in settings, rTorrent's copies
-    of the web login
+    docker-compose.override.yml, SFTPGo's and qui's sign-in settings,
+    rTorrent's copies of the web login
   - logs, and Jellyfin's cache and transcodes
   - rclone's settings (~/.config/rclone): copy them yourself if you need them
 
@@ -278,8 +281,8 @@ folder (files that are not in the archive are gone). Unattended
 
 Running containers of the restored apps are stopped and started again; a
 stopped container stays stopped. This server's own files stay (Compose file,
-.env), and SFTPGo's sign-in, rTorrent's login files and qBittorrent's login
-bypass are set for this server again.
+.env), and SFTPGo's and qui's sign-in, rTorrent's login files and qBittorrent's
+login bypass are set for this server again.
 
 The whole archive is checked before anything is changed: a path that leads
 outside these folders refuses it.
@@ -685,7 +688,7 @@ cmd_logins() {
   for app in "${apps[@]}"; do
     sbox_app_login "${app}"
   done
-  log "Done: ${apps[*]}. One web login for all of them; qui, Jellyfin, and qBittorrent (for Sonarr and Prowlarr) use the master user ($(master_user)) and password."
+  log "Done: ${apps[*]}. One web login for all of them (SFTPGo and qui sign in with it through Authelia, OpenID Connect); Jellyfin and qBittorrent (for Sonarr and Prowlarr) use the master user ($(master_user)) and password."
 }
 
 cmd_remove() {
@@ -1007,10 +1010,11 @@ passed as an argument.
 The master user (like Swizzin's box chpasswd): the new password everywhere
 sbox-pack set the master password:
   - the Linux login (SSH, sudo, FTP) and the web login (nginx, ruTorrent)
-  - the logins of qui, Jellyfin (until its first-start wizard
-    is done) and qBittorrent (for Sonarr and Prowlarr)
+  - the logins of Jellyfin (until its first-start wizard is done) and
+    qBittorrent (for Sonarr and Prowlarr)
   - Sonarr's and Prowlarr's download clients that log in to qBittorrent or
     rTorrent as the master user
+SFTPGo and qui sign in through Authelia, so the web login covers them.
 What is left to change by hand is listed at the end. The current password
 again re-applies it to the apps (after an app failed).
 
