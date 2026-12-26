@@ -1112,6 +1112,11 @@ dfail() { kill "$door_pid" 2>/dev/null || true; fail "$@"; }
 [ "$(acurl -o /dev/null -w '%{http_code}' "https://$host/rtorrent-add/php/addtorrent.php")" = 401 ] || dfail "add-door without token"
 [ "$(acurl -u "seed:$(cat /root/pw)" -o /dev/null -w '%{http_code}' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = 401 ] || dfail "add-door accepted master password"
 [ "$(acurl -u "seed:${door_tok}" -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = "ok auth=" ] || dfail "add-door valid POST from extension failed"
+# Rapid batch clicks (8 POST+GET pairs = 16 requests) must not hit limit_req.
+for _i in 1 2 3 4 5 6 7 8; do
+  [ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' -H 'Origin: moz-extension://0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = 200 ] || dfail "add-door burst POST $_i rate-limited"
+  [ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' "https://$host/rtorrent-add/php/addtorrent.php?result[]=Success")" = 200 ] || dfail "add-door burst GET $_i rate-limited"
+done
 [ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' -X POST --data x=1 "https://$host/rtorrent-add/php/addtorrent.php")" = 403 ] || dfail "add-door allowed cross-site POST"
 [ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' -X DELETE "https://$host/rtorrent-add/php/addtorrent.php")" = 403 ] || dfail "add-door allowed DELETE"
 [ "$(acurl -u "seed:${door_tok}" -o /dev/null -w '%{http_code}' "https://$host/rtorrent-add/")" = 404 ] || dfail "add-door exposed /rtorrent-add/"
