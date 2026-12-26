@@ -16,6 +16,10 @@ The `nftables` app opens only the ports below, and only for apps that are instal
 
 Intentionally closed: Jellyfin `7359/udp`, Syncthing `21027/udp` (LAN discovery), and all services bound to `127.0.0.1`.
 
+## Ephemeral port reservations
+
+Linux's default ephemeral outbound port range (`32768–60999`) overlaps `vsftpd` (`40000–40100`), `qbittorrent` (`42181`), `webircchat` (`50000–50020`), and `wireguard` (`51000`). The `base` app installs `/etc/sysctl.d/62-sbox-reserved-ports.conf` (`net.ipv4.ip_local_reserved_ports = 40000-40100,42181,50000-50020,51000`, covering IPv4/IPv6 and TCP/UDP) so outbound host traffic never claims one of those ports during a container or service restart while still allowing explicit binds. A later drop-in such as `/etc/sysctl.d/99-local.conf` overrides the whole list (keep these ports in it if you add more).
+
 ## Docker DNAT & IPv6
 
 Docker publishes container ports via DNAT rules that run before the host's `input` hook, bypassing host input filtering. That is why every container UI binds strictly to `127.0.0.1`, leaving only the explicit P2P/sync/DCC ports above exposed publicly (and only while each app's Compose profile is enabled). Container-to-container traffic is controlled separately by Docker networks ([network.md](network.md)).

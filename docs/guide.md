@@ -88,7 +88,7 @@ Only password hashes are stored. Run `sudo sbox logins` to re-apply app logins a
 Always installed:
 - **SSH hardening:** prompts for the SSH port, restricts login to the master user, disables root login, and applies the change at the end of the run with a **3-minute auto-revert** so a bad rule cannot lock you out. Test a new SSH session before confirming.
 - **Hardware & health checks:** configures `mdadm` and `smartd` alerts when arrays or SMART disks are present, plus a 1-minute health timer feeding the dashboard (no external mail/push).
-- **Network tuning:** enables TCP **BBR** (`/etc/sysctl.d/60-sbox-tcp-bbr.conf`), `fq` queueing, and 16 MB max socket buffer ceilings (`/etc/sysctl.d/61-sbox-net-buffers.conf`) for 1–10 Gbit/s links. Buffers still auto-tune per connection and stay bounded by `net.ipv4.tcp_mem`. Any later file in `/etc/sysctl.d/` (e.g. `99-local.conf`) overrides these settings.
+- **Network tuning:** enables TCP **BBR** (`/etc/sysctl.d/60-sbox-tcp-bbr.conf`), `fq` queueing, 16 MB max socket buffer ceilings (`/etc/sysctl.d/61-sbox-net-buffers.conf`) for 1–10 Gbit/s links, and ephemeral port reservations (`/etc/sysctl.d/62-sbox-reserved-ports.conf`, keeping `40000–40100`, `42181`, `50000–50020`, and `51000` free for vsftpd, qBittorrent, webircchat, and WireGuard during restarts). Buffers still auto-tune per connection and stay bounded by `net.ipv4.tcp_mem`. Any later file in `/etc/sysctl.d/` (e.g. `99-local.conf`) overrides these settings.
 
 ### Unattended installs
 

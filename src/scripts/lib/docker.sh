@@ -676,6 +676,34 @@ sbox_tcp_bbr() {
   fi
 }
 
+# sbox-pack's public ports inside the ephemeral range are never given to
+# outgoing connections (base app, migration 0043; see
+# sysctl/62-sbox-reserved-ports.conf). Applied like sbox_tcp_bbr, so a later
+# user file still wins.
+SBOX_PORT_RESERVE_CONF=/etc/sysctl.d/62-sbox-reserved-ports.conf
+
+sbox_reserved_ports() {
+  local key=net.ipv4.ip_local_reserved_ports want=40000-40100,42181,50000-50020,51000 cur
+  sbox_install_file "$(sbox_root)/sysctl/62-sbox-reserved-ports.conf" "${SBOX_PORT_RESERVE_CONF}" 0644
+  sbox_dry_run && return 0
+  cur=$(sysctl -n "${key}" 2>/dev/null) || cur=""
+  if [[ "${cur}" == "${want}" ]]; then
+    log "Ports ${want} are reserved already."
+    return 0
+  fi
+  if [[ -x /usr/lib/systemd/systemd-sysctl ]] && sbox_systemd_running; then
+    /usr/lib/systemd/systemd-sysctl --prefix="${key}" 2>/dev/null || true
+  else
+    sysctl -q -w "${key}=${want}" 2>/dev/null || true
+  fi
+  cur=$(sysctl -n "${key}" 2>/dev/null) || cur=""
+  if [[ "${cur}" == "${want}" ]]; then
+    log "Ports ${want} are now reserved: outgoing connections no longer take them."
+  else
+    log "Reserved ports stay '${cur}': ${SBOX_PORT_RESERVE_CONF} asks for ${want}, but a later file of yours wins, or this system cannot change it (a container)."
+  fi
+}
+
 # Socket buffers and fq (base app, migration 0026; see
 # sysctl/61-sbox-net-buffers.conf). Applied via `sysctl --system` on systemd
 # hosts so later user files still win; skipped in containers since net.core.*

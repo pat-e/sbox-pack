@@ -983,4 +983,20 @@ EOF
 grep -qx 'CollectMode=inactive-or-failed' "${ROOT}/systemd/sbox-container@.service" || fail "sbox-container@.service keeps failed runs loaded"
 ok "container actions: different apps side by side, one per app, never together with sbox update"
 
+# The reserved ports file and sbox_reserved_ports name the same list, and it
+# covers every fixed port of SBOX_RESERVED_PORTS in the ephemeral range.
+list=$(sed -n 's/^net\.ipv4\.ip_local_reserved_ports = //p' "${ROOT}/sysctl/62-sbox-reserved-ports.conf")
+if [[ -z "${list}" ]] || ! grep -qF "want=${list} " "${ROOT}/scripts/lib/docker.sh"; then
+  fail "reserved ports: the file and sbox_reserved_ports differ ('${list}')"
+fi
+for port in ${SBOX_RESERVED_PORTS}; do
+  ((port >= 32768 && port <= 60999)) || continue
+  found=0
+  for range in ${list//,/ }; do
+    if ((port >= ${range%-*} && port <= ${range#*-})); then found=1; fi
+  done
+  ((found)) || fail "port ${port} is in the ephemeral range but not reserved"
+done
+ok "reserved ports"
+
 printf 'registry tests passed\n'

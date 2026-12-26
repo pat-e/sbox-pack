@@ -273,7 +273,8 @@ grep -qx 'net.ipv4.tcp_congestion_control = bbr' /etc/sysctl.d/60-sbox-tcp-bbr.c
 grep -qx 'net.core.default_qdisc = fq' /etc/sysctl.d/61-sbox-net-buffers.conf && grep -qx 'net.ipv4.tcp_rmem = 4096 131072 16777216' /etc/sysctl.d/61-sbox-net-buffers.conf &&
   ! grep -q '^net.ipv4.tcp_mem' /etc/sysctl.d/61-sbox-net-buffers.conf || fail "the socket buffer sysctl file"
 grep -q 'TCP congestion control' /tmp/err || fail "no message about TCP congestion control"
-ok "base: alerts, smartd.conf, health units, BBR and socket buffer sysctl files; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
+grep -qx 'net.ipv4.ip_local_reserved_ports = 40000-40100,42181,50000-50020,51000' /etc/sysctl.d/62-sbox-reserved-ports.conf || fail "the reserved ports sysctl file"
+ok "base: alerts, smartd.conf, health units, BBR, socket buffer and reserved ports sysctl files; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
 
 /opt/sbox-pack/scripts/sbox-health || fail "sbox-health failed"
 python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); assert d["version"] == 1 and d["disks"], d' || fail "health.json is not a snapshot"

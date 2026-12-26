@@ -20,6 +20,9 @@
 #   - socket buffers up to 16 MB (autotuning limits, for 1 and 10 Gbit/s
 #     alike) and the queue discipline fq: /etc/sysctl.d/61-sbox-net-buffers.conf,
 #     applied with sysctl --system; the default route's interface gets fq now.
+#   - sbox-pack's ports inside the ephemeral range are reserved, so outgoing
+#     connections never take them: /etc/sysctl.d/62-sbox-reserved-ports.conf,
+#     set right away.
 #   - SSH: asks for the port and renders /etc/ssh/sshd_config.d/10-sbox.conf
 #     (Port, AllowUsers <master>, DenyGroups ftponly, PermitRootLogin no,
 #     X11Forwarding no) into /etc/sbox-pack/pending/. sbox_finish applies it
@@ -113,6 +116,7 @@ fi
 # --- network --------------------------------------------------------------
 sbox_tcp_bbr
 sbox_net_buffers
+sbox_reserved_ports
 
 # --- health timer ---------------------------------------------------------
 sbox_install_file "${SBOX_ROOT}/systemd/sbox-health.service" /etc/systemd/system/sbox-health.service 0644
