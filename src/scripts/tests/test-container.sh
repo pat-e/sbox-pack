@@ -490,8 +490,9 @@ kill "$echo_pid"
 # SFTPGo: WebClient (sftpgo.conf) behind Authelia; static assets
 # (sftpgo-static.conf) and public shares (sftpgo-shares.conf) bypass auth.
 # Share directory listings (/dirs) and login (/login) are rate-limited; browse
-# and direct file downloads (/browse) are unbuffered and not rate-limited;
-# write methods (PUT/PATCH/DELETE) are refused and POST is capped at 64 KB.
+# and direct file downloads (/browse) are unbuffered and not rate-limited.
+# Write and Read/Write shares upload by POST, streamed without a size cap;
+# /dirs and /login stay capped at 64 KB, PUT/PATCH/DELETE remain 403.
 # No location may forward an Authorization header upstream.
 python3 -c '
 import http.server
@@ -520,10 +521,15 @@ for p in /static/favicon.png /web/client/pubshares/abc123/browse /web/client/pub
   [ "$got" = "GET auth=" ] || sgfail "sftpgo: ${p} passed the Authorization header on: ${got}"
 done
 [ "$(acurl -X POST --data 'password=x' "${sg}/web/client/pubshares/abc123/login")" = "POST auth=" ] || sgfail "sftpgo: password unlock POST on share"
+head -c 100000 /dev/zero >/tmp/sgbig
+[ "$(acurl -X POST --data-binary @/tmp/sgbig "${sg}/web/client/pubshares/abc123")" = "POST auth=" ] || sgfail "sftpgo: 100 KB upload POST on a share"
+code=$(acurl -o /dev/null -w '%{http_code}' -X POST --data-binary @/tmp/sgbig "${sg}/web/client/pubshares/abc123/login")
+[ "$code" = 413 ] || sgfail "sftpgo: 100 KB POST on /login answers ${code}, want 413"
+rm -f /tmp/sgbig
 for m in PUT PATCH DELETE; do
   for p in /web/client/pubshares/abc123/browse /web/client/pubshares/abc123/dirs /static/favicon.png; do
     code=$(acurl -o /dev/null -w '%{http_code}' -X "$m" --data x "${sg}${p}")
-    [ "$code" = 403 ] || sgfail "sftpgo: ${m} ${p} answers ${code}, want 403 (shares are read only)"
+    [ "$code" = 403 ] || sgfail "sftpgo: ${m} ${p} answers ${code}, want 403"
   done
 done
 code=$(acurl -o /dev/null -w '%{http_code}' -X POST --data x "${sg}/static/favicon.png")
@@ -534,7 +540,9 @@ case "$codes" in *" 429"*) ;; *) sgfail "sftpgo: share listings are not rate-lim
 codes=$(seq 120 | xargs -P 50 -I{} curl -sk --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{http_code}\n' "${sg}/web/client/pubshares/abc123/browse?path=%2Fclip.mkv" | sort | uniq -c | tr -s ' \n' ' ')
 [ "$codes" = " 120 200 " ] || sgfail "sftpgo: share file downloads are rate-limited ($codes)"
 kill "$echo_pid"
-nginx -T 2>/dev/null | awk '/location \/sftpgo\/web\/client\/pubshares\/ \{/,/^    }/' | grep -q 'proxy_buffering off;' || fail "sftpgo: share downloads are buffered"
+sgloc=$(nginx -T 2>/dev/null | awk '/location \/sftpgo\/web\/client\/pubshares\/ \{/,/^    }/')
+grep -q 'proxy_buffering off;' <<<"${sgloc}" || fail "sftpgo: share downloads are buffered"
+grep -q 'proxy_request_buffering off;' <<<"${sgloc}" || fail "sftpgo: share uploads are buffered"
 
 # sabnzbd.conf: SABnzbd builds some links from Host 127.0.0.1:65080
 # (the wizard's last link); nginx turns them, and such redirects, into /.
@@ -589,7 +597,7 @@ kill "$echo_pid"
 [ "$loc" = "https://$host/sabnzbd/" ] || fail "sabnzbd-5.2.conf did not rewrite the http redirect: $loc"
 [ "$fwd" = "fwd= xff=" ] || fail "sabnzbd-5.2.conf passed a Forwarded or X-Forwarded-For header on: $fwd"
 rm -f /etc/nginx/apps/*.conf; cp -a /tmp/apps.bak/. /etc/nginx/apps/; nginx -s reload
-ok "app locations: nginx -t with all of them, Authelia auth as each file states, no Authorization header upstream (rutorrent: cross-site POST refused; sabnzbd: internal links rewritten to /, 5.2 template also https ones, Forwarded dropped; sftpgo: WebClient behind Authelia, shares public, read only, share listings rate-limited, downloads not)"
+ok "app locations: nginx -t with all of them, Authelia auth as each file states, no Authorization header upstream (rutorrent: cross-site POST refused; sabnzbd: internal links rewritten to /, 5.2 template also https ones, Forwarded dropped; sftpgo: WebClient behind Authelia, shares public (POST uploads streamed, PUT/PATCH/DELETE refused), share listings rate-limited, downloads not)"
 
 lin=/tmp/live/host.example.com; mkdir -p "$lin"
 # Signed by a throwaway CA, like a real Let's Encrypt certificate (subject !=

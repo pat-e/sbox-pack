@@ -29,18 +29,18 @@ Only the paths needed for public share links bypass Authelia; everything else un
 |---|---|---|---|
 | `^~ /sftpgo/static/` (`sftpgo-static.conf`) | Static CSS/JS, fonts, icons, i18n JSON (no user data) | `GET`, `HEAD` | No |
 | `~ ^/sftpgo/web/client/pubshares/[^/]+/(?:dirs\|login)$` (`sftpgo-shares.conf`) | Share folder listings and password unlock form | `GET`, `HEAD`, `POST` (≤ 64 KB) | Yes (10 req/s, burst 60) |
-| `/sftpgo/web/client/pubshares/` (`sftpgo-shares.conf`) | Share browser and direct file downloads / streams | `GET`, `HEAD`, `POST` (≤ 64 KB) | No (unbuffered, 1 h timeout) |
+| `/sftpgo/web/client/pubshares/` (`sftpgo-shares.conf`) | Share browser, direct file downloads / streams, and uploads on Write / Read-Write shares | `GET`, `HEAD`, `POST` (unbuffered, no nginx size cap) | No (unbuffered, 1 h timeout) |
 
 Guardrails on these public paths:
-- **Scoped by share ID:** unknown or expired share IDs return `404`; passworded shares require unlocking first.
-- **No uploads through public shares:** `PUT`/`PATCH`/`DELETE` are denied (`403`) and `POST` is capped at 64 KB (enough for share password unlock and multi-file zip selection).
+- **Enforced by SFTPGo per share:** unknown or expired share IDs return `404`; passworded shares require unlocking first; **Read**-scoped shares refuse uploads (`403`). SFTPGo checks the share ID, scope, expiry, password, IP mask, and path containment before reading an upload body.
+- **Upload scopes (`Write` and `Read/Write`):** nginx streams `POST` uploads straight to SFTPGo (`client_max_body_size 0`, `proxy_request_buffering off`, 1 h timeout) so nothing is spooled to disk by nginx if SFTPGo rejects the request. Anyone with a Write or Read/Write link (and its password, if set) can upload into that shared folder up to available disk space, so set an expiration date, password, or IP mask on upload shares. `PUT`/`PATCH`/`DELETE` stay denied (`403`).
 - **No credential forwarding:** nginx strips `Authorization` before proxying.
 - **Smooth media seeking:** file downloads and streams are unbuffered with `proxy_read_timeout 1h` and no rate limit, so `mpv` can send rapid HTTP `206` Range requests.
 
 ## Creating shares and playing in MPV
 
 1. Open `https://<host>/sftpgo/` and click **Sign in with OpenID** (uses your active Authelia session).
-2. Go to **Shares → Add** (or click the share icon on a folder/file), choose **Read** scope, optional expiry, and optional password.
+2. Go to **Shares → Add** (or click the share icon on a folder/file), choose the scope (**Read** for downloads/streaming, **Write** for a dropbox, or **Read/Write** for both), plus optional expiry, password, max tokens, or allowed IP/mask.
 3. Click the share's link icon and copy the **Single directory** link (`.../web/client/pubshares/<id>/browse`).
 4. Open that share link in any browser (no server login needed). Right-click any file → **Copy Link Address** and pass it directly to `mpv`:
    ```bash

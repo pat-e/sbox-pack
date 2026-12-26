@@ -195,6 +195,21 @@ for m in DELETE PUT PATCH; do
   [ "$(sg_curl -o /dev/null -w '%{http_code}' -X "$m" --data x "${sgurl}/web/client/pubshares/testclip1/browse?path=%2Fclip.mkv")" = 403 ] || fail "sftpgo: ${m} on a share"
 done
 [ "$(sg_curl -o /dev/null -w '%{http_code}' "${sgurl}/web/client/pubshares/nope1234/browse")" = 404 ] || fail "sftpgo: unknown share"
+# Uploads: SFTPGo refuses them on the Read share (scope 1) and takes them on a
+# Read/Write share (scope 3). loaddata adds the second share to the database
+# (testclip1 stays); --loaddata-clean only deletes the JSON file afterwards.
+head -c 100000 /dev/urandom >/tmp/sgup.bin
+got=$(sg_curl -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/octet-stream' --data-binary @/tmp/sgup.bin "${sgurl}/web/client/pubshares/testclip1/up.bin")
+[ "$got" = 403 ] && [ ! -e /home/seed/sgshare/up.bin ] || fail "sftpgo: upload to a read-only share: $got"
+docker stop sftpgo >/dev/null
+printf '{"shares":[{"id":"testdrop1","name":"Drop","scope":3,"paths":["/sgshare"],"username":"seed"}]}\n' >/home/seed/docker/sftpgo/.share.json
+chown seed:seed /home/seed/docker/sftpgo/.share.json
+runuser -u seed -- docker compose -f /home/seed/docker/docker-compose.yml --env-file /home/seed/docker/.env run --rm --no-deps -T sftpgo \
+  sftpgo initprovider --loaddata-from /var/lib/sftpgo/.share.json --loaddata-mode 0 --loaddata-clean >/dev/null || fail "sftpgo: could not make the Read/Write share"
+docker start sftpgo >/dev/null && wait_apps
+got=$(sg_curl -o /tmp/sgupout -w '%{http_code}' -X POST -H 'Content-Type: application/octet-stream' --data-binary @/tmp/sgup.bin "${sgurl}/web/client/pubshares/testdrop1/up.bin")
+[[ "$got" = 20[01] ]] && cmp -s /tmp/sgup.bin /home/seed/sgshare/up.bin || fail "sftpgo: upload to a Read/Write share: $got $(cat /tmp/sgupout)"
+rm -f /tmp/sgup.bin /tmp/sgupout /home/seed/sgshare/up.bin
 # Migration 0036 on a record from before it: no web_client flags and SFTPGo's
 # own TOTP on (SFTPGo refuses mfa-disabled for such a user, so the loaddata
 # switches TOTP off in the same run). The share made above must survive.
@@ -242,7 +257,7 @@ curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_conne
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"
 grep -q '<folder id="" [^>]*path="/home/seed/sync"' "${st}" || { grep -A1 '<defaults>' "${st}"; fail "syncthing: default folder path"; }
-ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; SFTPGo (signs in through Authelia/OpenID Connect only, its password form closed, no client secret in ~/docker/.env or the compose file; public folder shares with direct links and HTTP Range, read-only), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
+ok "single sign-on: Sonarr/Prowlarr External (API needs its key), Syncthing open, qBittorrent open for nginx only; SFTPGo (signs in through Authelia/OpenID Connect only, its password form closed, no client secret in ~/docker/.env or the compose file; public folder shares with direct links and HTTP Range, uploads only with Write scope), qui and qBittorrent (for other apps) take the master login and refuse a wrong one; qBittorrent on libtorrent 1.2 with the seeding settings after a new install, a reinstall keeps the user's values"
 
 # Docker networks (docs/apps/network.md): Syncthing alone on its own,
 # SFTPGo on "browser", Prowlarr on the shared one and on
