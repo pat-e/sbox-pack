@@ -7,9 +7,10 @@
 #     guards /irc/ (chat, API, downloads, WebSocket) and nginx's auth.conf
 #     strips the Authorization header. EXTERNAL_AUTH=Authelia tells Settings
 #     which login protects the app so it doesn't warn about an unset password.
-#   - ~/docker/webircchat (/config) stores the SQLite database, YAML files
-#     (presets.yml, session.yml, downloads-queue.yml, ui.yml) and
-#     extract-passwords.txt.
+#   - ~/docker/webircchat (/config) stores the SQLite database
+#     (webircchat.db), packs.bin.gz (atomic snapshot of the in-RAM XDCC pack
+#     index), YAML files (presets.yml, session.yml, downloads-queue.yml,
+#     ui.yml) and extract-passwords.txt.
 #   - One mount for ~/irc (/irc in the container) holds incomplete, downloads
 #     and chatlogs. Finished XDCC downloads move atomically from incomplete
 #     to downloads because both directories share that mount.
@@ -38,13 +39,15 @@ services:
       # ports 50000-50020 and detects public IPv4 via api.ipify.org.
       - DCC_PASSIVE_ENABLED=true
       # - DCC_PUBLIC_IP=${DCC_PUBLIC_IP}
-      # Optional SQLite / HDD tuning (override in docker-compose.override.yml):
-      # WEBIRCCHAT_DB_WARMUP (default 1, set 0 to disable) keeps webircchat.db
-      # warm in the OS page cache (auto-skips if > 50% available RAM or > 4 GB).
-      # WEBIRCCHAT_DB_CACHE_MB (default auto 128, range 16-256) caps SQLite's
-      # writer page cache (auto-scales to 1/8 RAM on hosts under 1 GB).
-      # - WEBIRCCHAT_DB_WARMUP=1
-      # - WEBIRCCHAT_DB_CACHE_MB=128
+      # Optional RAM / SQLite tuning (override in docker-compose.override.yml):
+      # WEBIRCCHAT_MAX_PACKS (default 1000000, min 1000, 0 = unlimited) caps
+      # how many XDCC packs stay in RAM (also configurable in Settings). They
+      # are saved atomically to /config/packs.bin.gz on clean shutdown and
+      # daily at 04:10 local TZ.
+      # WEBIRCCHAT_DB_CACHE_MB (default 16, range 16-256) caps SQLite's
+      # page cache.
+      # - WEBIRCCHAT_MAX_PACKS=1000000
+      # - WEBIRCCHAT_DB_CACHE_MB=16
     volumes:
       - ./webircchat:/config
       - ${SBOX_HOME}/irc:/irc
