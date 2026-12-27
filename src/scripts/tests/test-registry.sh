@@ -575,7 +575,7 @@ out=$(guide)
 [[ "${out}" == *". Sonarr: download clients"* && "${out}" == *". Prowlarr: download clients (optional)"* ]] || fail "guide: no download client steps with nzbget only"
 for want in "Host:             nzbget" "Port:             6789" "Username:         (empty: delete what is filled in there" \
   "Category:         sonarr (sbox-pack created this category in NZBGet" "Default Category: prowlarr (sbox-pack created this category in NZBGet" \
-  "NZBGet: recommended optional extensions" "PasswordDetector" "ExtendedUnpacker"; do
+  "NZBGet: optional nested-archive unpacker" "ExtendedUnpacker"; do
   [[ "${out}" == *"${want}"* ]] || fail "guide with nzbget misses: ${want}"
 done
 [[ "${out}" != *"sabnzbd.ini"* ]] || fail "guide lists SABnzbd without the app"

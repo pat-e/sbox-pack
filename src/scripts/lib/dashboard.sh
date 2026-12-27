@@ -228,15 +228,12 @@ extensions: a TV episode never does, malware often pretends to.
 EOF
   fi
   if [[ -n "${has[nzbget]:-}" ]]; then
-    _step "NZBGet: recommended optional extensions"
+    _step "NZBGet: optional nested-archive unpacker"
     cat <<EOF
 In NZBGet (https://${host}/nzbget/): Settings > Extension Manager
-  - PasswordDetector: catches unknown-password spam/fakes early (skips NZBs
-    that already carry a password). Set PassAction to "Mark Bad" so Sonarr
-    retries another release automatically.
   - ExtendedUnpacker: recursively extracts nested archives (.zip/.7z/.rar
     inside another archive).
-Save all changes and reload NZBGet after enabling them.
+Save all changes and reload NZBGet after enabling it.
 EOF
   fi
   if [[ -n "${has[rtorrent]:-}" ]]; then
