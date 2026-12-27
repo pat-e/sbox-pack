@@ -13,7 +13,7 @@
 #     defaults point to /downloads, which is not mounted) and the categories
 #     sonarr and prowlarr. Folders you chose yourself stay
 #   - on a new config only: WriteBuffer, ArticleCache and ParBuffer (sized for
-#     the server's RAM) and DirectUnpack (applogin.py nzbget_setup)
+#     the server's RAM), DirectUnpack and ContinuePartial=no (applogin.py)
 #
 # Usage: nzbget.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.

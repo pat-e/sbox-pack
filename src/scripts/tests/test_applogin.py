@@ -247,9 +247,9 @@ AppendCategoryDir=yes
         self.assertEqual(opts["InterDir"], "/home/seed/usenet/nzbget/incomplete")
         self.assertEqual((opts["Category1.Name"], opts["Category2.Name"]), ("sonarr", "prowlarr"))
 
-    # NZBGet's own values of the four options a new install gets, and
+    # NZBGet's own values of the five options a new install gets, and
     # DirectRename, which it does not.
-    TUNING = "WriteBuffer=0\nArticleCache=0\nParBuffer=16\nDirectUnpack=no\nDirectRename=no\n"
+    TUNING = "WriteBuffer=0\nArticleCache=0\nParBuffer=16\nDirectUnpack=no\nContinuePartial=yes\nDirectRename=no\n"
 
     def test_cache_size_by_ram(self) -> None:
         for mem, cache in ((0, 100), (2000, 100), (3799, 100), (3800, 250), (7800, 250),
@@ -261,22 +261,26 @@ AppendCategoryDir=yes
             out, changed = applogin.nzbget_setup(self.CONF + self.TUNING, "/home/seed", mem)
             self.assertTrue(changed)
             opts = self.options(out)
-            self.assertEqual([opts[k] for k in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack")],
-                             ["1024", cache, cache, "yes"])
+            self.assertEqual(
+                [opts[k] for k in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack", "ContinuePartial")],
+                ["1024", cache, cache, "yes", "no"],
+            )
             self.assertEqual(opts["DirectRename"], "no")
             self.assertEqual(opts["ControlPassword"], "")
             self.assertEqual(applogin.nzbget_setup(out, "/home/seed", mem), (out, False))  # idempotent
         # Missing lines are added; DirectRename is not one of them.
         opts = self.options(applogin.nzbget_setup("ControlPort=6789\n", "/home/seed", 0)[0])
-        self.assertEqual((opts["WriteBuffer"], opts["ArticleCache"], opts["ParBuffer"], opts["DirectUnpack"]),
-                         ("1024", "100", "100", "yes"))
+        self.assertEqual(
+            (opts["WriteBuffer"], opts["ArticleCache"], opts["ParBuffer"], opts["DirectUnpack"], opts["ContinuePartial"]),
+            ("1024", "100", "100", "yes", "no"),
+        )
         self.assertNotIn("DirectRename", opts)
 
     def test_tuning_only_on_a_new_install(self) -> None:
         out = applogin.nzbget_setup(self.CONF + self.TUNING, "/home/seed")[0]
         self.assertTrue(out.endswith(self.TUNING))
         missing = self.options(applogin.nzbget_setup(self.CONF, "/home/seed")[0])
-        for name in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack"):
+        for name in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack", "ContinuePartial"):
             self.assertNotIn(name, missing)
 
     def test_first_run_command(self) -> None:

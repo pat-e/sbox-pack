@@ -286,17 +286,17 @@ cache=100
 ((mib < 9800)) || cache=500
 mkdir -p "${dk}/nzbget"
 printf '%s\n' 'ControlPort=6789' 'ControlPassword=x' 'WriteBuffer=0' 'ArticleCache=0' 'ParBuffer=16' \
-  'DirectUnpack=no' 'DirectRename=no' >"${dk}/nzbget/nzbget.conf"
+  'DirectUnpack=no' 'ContinuePartial=yes' 'DirectRename=no' >"${dk}/nzbget/nzbget.conf"
 nzb_case running 1
 [[ "${calls}" == $'stop nzbget\nstart nzbget' && "$(<"${work}/out")" == *"only on a new install"* ]] || fail "new nzbget: ${calls} $(cat "${work}/out")"
-for want in WriteBuffer=1024 "ArticleCache=${cache}" "ParBuffer=${cache}" DirectUnpack=yes DirectRename=no; do
+for want in WriteBuffer=1024 "ArticleCache=${cache}" "ParBuffer=${cache}" DirectUnpack=yes ContinuePartial=no DirectRename=no; do
   grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "new nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
 done
 sed -i -e 's/^DirectUnpack=.*/DirectUnpack=no/' -e 's/^ArticleCache=.*/ArticleCache=0/' \
-  -e 's/^ControlPassword=.*/ControlPassword=x/' "${dk}/nzbget/nzbget.conf"
+  -e 's/^ContinuePartial=.*/ContinuePartial=yes/' -e 's/^ControlPassword=.*/ControlPassword=x/' "${dk}/nzbget/nzbget.conf"
 nzb_case running
 [[ "${calls}" == $'stop nzbget\nstart nzbget' && "$(<"${work}/out")" != *"performance settings"* ]] || fail "nzbget setup on an existing config: ${calls} $(cat "${work}/out")"
-for want in ControlPassword= DirectUnpack=no ArticleCache=0; do
+for want in ControlPassword= DirectUnpack=no ArticleCache=0 ContinuePartial=yes; do
   grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "user's nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
 done
 rm -rf "${dk}/nzbget" "${work}/home/usenet"
