@@ -620,7 +620,8 @@ sbox_usenet_dirs() {
 # sonarr and prowlarr. NZBGet reads nzbget.conf only at its start, so it is
 # stopped first, and only when a change is due; a stopped one stays stopped.
 # A new install (install/nzbget.sh sets SBOX_NZBGET_NEW=1) also gets buffer and
-# unpack settings sized for the server's RAM, which are the user's afterwards.
+# unpack settings sized for the server's RAM and the default extensions
+# (_sbox_nzbget_extensions), which are the user's afterwards.
 sbox_nzbget_setup() {
   local conf home kb rc=0 was_stopped=0
   local -a tuning=()
@@ -644,19 +645,59 @@ sbox_nzbget_setup() {
   fi
   _sbox_applogin nzbget-setup "${conf}" "${home}" "${tuning[@]}" --check || rc=$?
   case "${rc}" in
-    0) ;;
-    3)
-      log "NZBGet is set up already (no second login, categories sonarr and prowlarr); not restarted."
-      return 0
+    0)
+      ((was_stopped)) || sbox_compose stop nzbget
+      _sbox_applogin nzbget-setup "${conf}" "${home}" "${tuning[@]}"
+      ((was_stopped)) || sbox_compose start nzbget
+      sbox_note "NZBGet: no second login; the web login is enough (single sign-on). It has the categories sonarr and prowlarr."
+      if ((${#tuning[@]})); then
+        sbox_note "NZBGet: performance settings set (WriteBuffer=1024, ArticleCache and ParBuffer sized for this server's RAM, DirectUnpack=yes, ContinuePartial=no, AppendCategoryDir=no). Change them in NZBGet as you like; sbox-pack sets them only on a new install."
+      fi
       ;;
+    3) log "NZBGet is set up already (no second login, categories sonarr and prowlarr); not restarted." ;;
     *) die "could not read NZBGet's settings in ${conf}." ;;
   esac
-  ((was_stopped)) || sbox_compose stop nzbget
-  _sbox_applogin nzbget-setup "${conf}" "${home}" "${tuning[@]}"
-  ((was_stopped)) || sbox_compose start nzbget
-  sbox_note "NZBGet: no second login; the web login is enough (single sign-on). It has the categories sonarr and prowlarr."
-  if ((${#tuning[@]})); then
-    sbox_note "NZBGet: performance settings set (WriteBuffer=1024, ArticleCache and ParBuffer sized for this server's RAM, DirectUnpack=yes, ContinuePartial=no, AppendCategoryDir=no). Change them in NZBGet as you like; sbox-pack sets them only on a new install."
+  # NZBGet downloads the extensions itself, so only while it runs.
+  if [[ "${SBOX_NZBGET_NEW:-0}" == 1 ]] && ((!was_stopped)); then
+    _sbox_nzbget_extensions "${conf}"
+  fi
+}
+
+# The extensions of a new NZBGet (nzbget.conf $1): NZBGet downloads them from
+# nzbgetcom's releases (applogin.py nzbget-extensions-install), then they are
+# enabled while it is stopped, since it reads nzbget.conf only at its start. A
+# server that cannot reach GitHub still gets a working NZBGet and a note. Only
+# for a new config: an extension the user disabled or removed stays so.
+# SBOX_NZBGET_EXT_CATALOG replaces the catalog's URL (tests).
+_sbox_nzbget_extensions() {
+  local conf=$1 url="http://127.0.0.1:6789" out="" rc=0 name
+  local -a wanted=(Completion ExtendedUnpacker) catalog=() installed=() failed=()
+  [[ -z "${SBOX_NZBGET_EXT_CATALOG:-}" ]] || catalog=(--catalog "${SBOX_NZBGET_EXT_CATALOG}")
+  if _sbox_wait_url "${url}/jsonrpc/version" 60; then
+    # Exit 1 = not all of them; the output names the ones that did install.
+    out=$(_sbox_applogin nzbget-extensions-install "${url}" "${catalog[@]}" "${wanted[@]}") || true
+  else
+    warn "NZBGet does not answer on ${url}."
+  fi
+  [[ -z "${out}" ]] || mapfile -t installed <<<"${out}"
+  for name in "${wanted[@]}"; do
+    [[ " ${installed[*]} " == *" ${name} "* ]] || failed+=("${name}")
+  done
+  if ((!${#installed[@]})); then
+    sbox_note "NZBGet: could not download the default extensions (Completion, ExtendedUnpacker) right now; you can install them anytime in Settings > Extension Manager."
+    return 0
+  fi
+  sbox_compose stop nzbget
+  _sbox_applogin nzbget-enable-extensions "${conf}" "${installed[@]}" || rc=$?
+  sbox_compose start nzbget
+  if ((rc != 0 && rc != 3)); then
+    sbox_note "NZBGet: downloaded the default extensions but could not enable them; enable them in Settings > Extension Manager, then Save all changes."
+    return 0
+  fi
+  name="${installed[*]}"
+  sbox_note "NZBGet: installed and enabled ${name// / and } (Settings > Extension Manager; disable or remove them there anytime if you do not want them)."
+  if ((${#failed[@]})); then
+    sbox_note "NZBGet: could not download ${failed[*]} right now; you can install it anytime in Settings > Extension Manager."
   fi
 }
 

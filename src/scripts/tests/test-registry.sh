@@ -574,10 +574,11 @@ touch "${SBOX_MARKERS}/nzbget"
 out=$(guide)
 [[ "${out}" == *". Sonarr: download clients"* && "${out}" == *". Prowlarr: download clients (optional)"* ]] || fail "guide: no download client steps with nzbget only"
 for want in "Host:             nzbget" "Port:             6789" "Username:         (empty: delete what is filled in there" \
-  "Category:         sonarr (sbox-pack created this category in NZBGet" "Default Category: prowlarr (sbox-pack created this category in NZBGet" \
-  "NZBGet: optional nested-archive unpacker" "ExtendedUnpacker"; do
+  "Category:         sonarr (sbox-pack created this category in NZBGet" "Default Category: prowlarr (sbox-pack created this category in NZBGet"; do
   [[ "${out}" == *"${want}"* ]] || fail "guide with nzbget misses: ${want}"
 done
+# The extensions are installed with a new NZBGet: no manual step for them.
+[[ "${out}" != *ExtendedUnpacker* && "${out}" != *"Extension Manager"* ]] || fail "guide: a manual NZBGet extension step is still there"
 [[ "${out}" != *"sabnzbd.ini"* ]] || fail "guide lists SABnzbd without the app"
 [[ "$(sbox_dash_links)" == $'/nzbget/|NZBGet|nzbget\n/prowlarr/|Prowlarr|prowlarr\n/sonarr/|Sonarr|sonarr' ]] || fail "dashboard links with nzbget: $(sbox_dash_links)"
 # With nginx installed: Authelia 2FA step reflects one_factor vs two_factor.

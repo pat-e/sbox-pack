@@ -14,7 +14,8 @@
 #     sonarr and prowlarr. Folders you chose yourself stay
 #   - on a new config only: WriteBuffer, ArticleCache and ParBuffer (sized for
 #     the server's RAM), DirectUnpack, ContinuePartial=no and
-#     AppendCategoryDir=no (applogin.py)
+#     AppendCategoryDir=no (applogin.py), and the extensions Completion and
+#     ExtendedUnpacker, downloaded by NZBGet and enabled
 #
 # Usage: nzbget.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -41,8 +42,9 @@ log "nzbget app: NZBGet in ~/docker."
 # Before the first start: Docker would create a missing one as root.
 sbox_usenet_dirs nzbget
 # A new NZBGet (no config yet, e.g. after `sbox remove nzbget --purge`) gets
-# sbox-pack's buffer and unpack settings once, right after its first start
-# (sbox_app_login). A reinstall over an existing config keeps the user's.
+# sbox-pack's buffer and unpack settings and its extensions once, right after
+# its first start (sbox_app_login). A reinstall over an existing config keeps
+# the user's.
 new=0
 [[ -e "$(sbox_docker_dir)/nzbget/nzbget.conf" ]] || new=1
 sbox_docker_app_install nzbget

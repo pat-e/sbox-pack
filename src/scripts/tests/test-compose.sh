@@ -247,8 +247,12 @@ ok "docker app backup passes -snl (preserves symlinks, ignores dangling targets)
 
 # sbox_nzbget_setup: never started and stopped = a note, nothing else; a
 # change due = stop, write, start (a stopped one stays stopped); all set = no
-# restart. The real applogin.py edits the file.
+# restart. The real applogin.py edits the file. No NZBGet runs here: the wait
+# for it is stubbed, and so is the extension download for the names in
+# $NZB_DOWNLOADS (it writes their manifest.json, as NZBGet unpacks it). With
+# NZB_DOWNLOADS=offline the real download runs against a closed port.
 cp "${ROOT}/scripts/lib/applogin.py" "${tree}/scripts/lib/"
+NZB_DOWNLOADS="Completion ExtendedUnpacker"
 nzb_case() {
   : >"${work}/log"
   # shellcheck disable=SC2016 # expanded by the helper's bash
@@ -256,6 +260,22 @@ nzb_case() {
     sbox_note() { log "$*"; }
     sbox_compose() { echo "$*" >>"$STUB_LOG"; }
     docker() { [[ $1 != ps ]] || echo "nzbget '"$1"'"; }
+    _sbox_wait_url() { :; }
+    _sbox_applogin() {
+      local name
+      if [[ $1 == nzbget-extensions-install && "'"${NZB_DOWNLOADS}"'" != offline ]]; then
+        echo "download ${*:3}" >>"$STUB_LOG"
+        for name in '"${NZB_DOWNLOADS}"'; do
+          mkdir -p "'"${dk}"'/nzbget/scripts/${name}"
+          printf "%s" "{\"options\": [{\"name\": \"Opt\", \"value\": 4}]}" >"'"${dk}"'/nzbget/scripts/${name}/manifest.json"
+          echo "${name}"
+        done
+        [[ "'"${NZB_DOWNLOADS}"'" == "Completion ExtendedUnpacker" ]]
+        return
+      fi
+      runuser -u seed -- python3 -I "${SBOX_ROOT}/scripts/lib/applogin.py" "$@"
+    }
+    SBOX_NZBGET_EXT_CATALOG=http://127.0.0.1:1/extensions.json
     SBOX_NZBGET_NEW='"${2:-0}"' sbox_nzbget_setup' || fail "sbox_nzbget_setup ($1): $(cat "${work}/out")"
   calls=$(grep -v '^runuser ' "${work}/log" || true)
 }
@@ -288,20 +308,49 @@ mkdir -p "${dk}/nzbget"
 printf '%s\n' 'ControlPort=6789' 'ControlPassword=x' 'WriteBuffer=0' 'ArticleCache=0' 'ParBuffer=16' \
   'DirectUnpack=no' 'ContinuePartial=yes' 'AppendCategoryDir=yes' 'DirectRename=no' >"${dk}/nzbget/nzbget.conf"
 nzb_case running 1
-[[ "${calls}" == $'stop nzbget\nstart nzbget' && "$(<"${work}/out")" == *"only on a new install"* ]] || fail "new nzbget: ${calls} $(cat "${work}/out")"
+[[ "${calls}" == $'stop nzbget\nstart nzbget\ndownload --catalog http://127.0.0.1:1/extensions.json Completion ExtendedUnpacker\nstop nzbget\nstart nzbget' && "$(<"${work}/out")" == *"only on a new install"* ]] || fail "new nzbget: ${calls} $(cat "${work}/out")"
+[[ "$(<"${work}/out")" == *"installed and enabled Completion and ExtendedUnpacker"* ]] || fail "new nzbget: no extension note: $(cat "${work}/out")"
+for want in "Extensions=Completion, ExtendedUnpacker" Completion:Opt=4 ExtendedUnpacker:Opt=4; do
+  grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "new nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
+done
 for want in WriteBuffer=1024 "ArticleCache=${cache}" "ParBuffer=${cache}" DirectUnpack=yes ContinuePartial=no AppendCategoryDir=no DirectRename=no; do
   grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "new nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
 done
 sed -i -e 's/^DirectUnpack=.*/DirectUnpack=no/' -e 's/^ArticleCache=.*/ArticleCache=0/' \
   -e 's/^ContinuePartial=.*/ContinuePartial=yes/' -e 's/^AppendCategoryDir=.*/AppendCategoryDir=yes/' \
-  -e 's/^ControlPassword=.*/ControlPassword=x/' "${dk}/nzbget/nzbget.conf"
+  -e 's/^ControlPassword=.*/ControlPassword=x/' -e 's/^Extensions=.*/Extensions=/' "${dk}/nzbget/nzbget.conf"
 nzb_case running
+grep -qx 'Extensions=' "${dk}/nzbget/nzbget.conf" || fail "an existing NZBGet's disabled extensions were enabled again"
 [[ "${calls}" == $'stop nzbget\nstart nzbget' && "$(<"${work}/out")" != *"performance settings"* ]] || fail "nzbget setup on an existing config: ${calls} $(cat "${work}/out")"
 for want in ControlPassword= DirectUnpack=no ArticleCache=0 ContinuePartial=yes AppendCategoryDir=yes; do
   grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "user's nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
 done
 rm -rf "${dk}/nzbget" "${work}/home/usenet"
 ok "nzbget setup: first-run tuning on a new config only"
+
+# The extensions of a new NZBGet: one of two, then none (GitHub unreachable,
+# the real applogin.py). Neither fails the setup.
+new_nzbget() {
+  mkdir -p "${dk}/nzbget"
+  printf '%s\n' 'ControlPort=6789' 'ControlPassword=x' 'Extensions=' >"${dk}/nzbget/nzbget.conf"
+  nzb_case "$@"
+}
+NZB_DOWNLOADS=ExtendedUnpacker
+new_nzbget running 1
+grep -qx 'Extensions=ExtendedUnpacker' "${dk}/nzbget/nzbget.conf" || fail "one extension: $(cat "${dk}/nzbget/nzbget.conf")"
+[[ "$(<"${work}/out")" == *"enabled ExtendedUnpacker ("* && "$(<"${work}/out")" == *"could not download Completion right now"* ]] || fail "one extension: $(cat "${work}/out")"
+rm -rf "${dk}/nzbget"
+NZB_DOWNLOADS=offline
+new_nzbget running 1
+[[ "${calls}" == $'stop nzbget\nstart nzbget' ]] || fail "no extension: restarted again: ${calls}"
+grep -qx 'Extensions=' "${dk}/nzbget/nzbget.conf" || fail "no extension: $(cat "${dk}/nzbget/nzbget.conf")"
+[[ "$(<"${work}/out")" == *"could not download the default extensions (Completion, ExtendedUnpacker)"* && "$(<"${work}/out")" == *"extension catalog http://127.0.0.1:1/"* ]] || fail "no extension: $(cat "${work}/out")"
+rm -rf "${dk}/nzbget"
+new_nzbget exited 1
+[[ -z "${calls}" && "$(<"${work}/out")" != *Extension* ]] || fail "extensions of a stopped NZBGet: ${calls} $(cat "${work}/out")"
+NZB_DOWNLOADS="Completion ExtendedUnpacker"
+rm -rf "${dk}/nzbget" "${work}/home/usenet"
+ok "nzbget extensions: enabled with their options on a new config; unreachable = a note"
 
 # The log survives process substitution, just like a real CLI invocation.
 : >"${work}/log"

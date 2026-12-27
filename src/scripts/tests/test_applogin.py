@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import re
+import sys
 import tempfile
 import unittest
 import urllib.parse
@@ -317,6 +318,159 @@ AppendCategoryDir=yes
             self.assertEqual(conf.stat().st_mode & 0o777, 0o640)
             self.assertEqual(applogin.main([*args, "--check"]), 3)
             self.assertEqual(applogin.main(args), 3)
+
+
+class NzbgetExtensionsTest(unittest.TestCase):
+    GOOD = "https://github.com/nzbgetcom/Extension-{0}/releases/download/v1.0/{0}-1.0-dist.zip"
+
+    def test_enable(self) -> None:
+        names = ["Completion", "ExtendedUnpacker"]
+        out, changed = applogin.nzbget_enable_extensions("A=1\nExtensions=\nB=2\n", names)
+        self.assertEqual((out, changed), ("A=1\nExtensions=Completion, ExtendedUnpacker\nB=2\n", True))
+        self.assertEqual(applogin.nzbget_enable_extensions(out, names), (out, False))  # idempotent
+        # Already enabled ones stay, in any case and with either separator.
+        out = applogin.nzbget_enable_extensions("Extensions=Foo;completion\n", names)[0]
+        self.assertEqual(out, "Extensions=Foo, completion, ExtendedUnpacker\n")
+        out = applogin.nzbget_enable_extensions("extensions=Foo\nCategory1.Extensions=Bar\n", names)[0]
+        self.assertEqual(out, "Extensions=Foo, Completion, ExtendedUnpacker\nCategory1.Extensions=Bar\n")
+        # The last line of an option counts.
+        out = applogin.nzbget_enable_extensions("Extensions=Old\nX=1\nExtensions=Foo\n", ["Completion"])[0]
+        self.assertEqual(out, "Extensions=Foo, Completion\nX=1\n")
+        out = applogin.nzbget_enable_extensions("# Extensions=Foo\nX=1\n", ["Completion"])[0]
+        self.assertEqual(out, "# Extensions=Foo\nX=1\nExtensions=Completion\n")
+
+    def test_option_defaults_are_added(self) -> None:
+        defaults = {"ExtendedUnpacker": [("UnrarCmd", ""), ("WaitTime", "0"), ("DeleteLeftover", "yes")]}
+        conf = "Extensions=ExtendedUnpacker\nextendedunpacker:waittime=5\n"
+        out, changed = applogin.nzbget_enable_extensions(conf, ["ExtendedUnpacker"], defaults)
+        self.assertTrue(changed)
+        self.assertEqual(out, conf + "ExtendedUnpacker:UnrarCmd=\nExtendedUnpacker:DeleteLeftover=yes\n")
+        self.assertEqual(applogin.nzbget_enable_extensions(out, ["ExtendedUnpacker"], defaults), (out, False))
+
+    def manifest(self, root: Path, name: str, options: list[dict[str, Any]]) -> Path:
+        path = root / "scripts" / name / "manifest.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"name": name, "options": options}), encoding="utf-8")
+        return path
+
+    def test_option_defaults_from_the_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.manifest(Path(tmp), "X", [{"name": "A", "value": 4.0}, {"name": "B", "value": 0.5},
+                                                  {"name": "C", "value": "e -aos"}, {"name": "D", "value": ""}])
+            self.assertEqual(applogin.nzbget_option_defaults(path),
+                             [("A", "4"), ("B", "0.5"), ("C", "e -aos"), ("D", "")])
+            for bad in ([{"name": "A", "value": "1\nControlPassword=x"}], [{"name": "A=1", "value": ""}],
+                        [{"name": "A"}], [{"name": "A", "value": None}]):
+                path.write_text(json.dumps({"options": bad}), encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    applogin.nzbget_option_defaults(path)
+            with self.assertRaises(SystemExit):
+                applogin.nzbget_option_defaults(path.parent / "missing.json")
+
+    def test_enable_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "nzbget.conf"
+            conf.write_text("Extensions=\n", encoding="utf-8")
+            args = ["nzbget-enable-extensions", str(conf), "Completion"]
+            with self.assertRaises(SystemExit):  # no manifest: nothing written
+                applogin.main(args)
+            self.assertEqual(conf.read_text(encoding="utf-8"), "Extensions=\n")
+            self.manifest(Path(tmp), "Completion", [{"name": "AgeLimit", "value": 4}])
+            self.assertEqual(applogin.main(args), 0)
+            self.assertEqual(conf.read_text(encoding="utf-8"), "Extensions=Completion\nCompletion:AgeLimit=4\n")
+            self.assertEqual(applogin.main(args), 3)
+            for bad in (["../x"], [".x"], []):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(applogin.main(["nzbget-enable-extensions", str(conf), *bad]), 2, bad)
+
+    def test_download_url_check(self) -> None:
+        self.assertTrue(applogin.nzbget_extension_url_ok(self.GOOD.format("Completion")))
+        for bad in ("http://github.com/nzbgetcom/x/y.zip", "https://github.com/other/x/y.zip",
+                    "https://github.com.evil.example/nzbgetcom/x.zip", "https://github.com/nzbgetcom/../other/y.zip",
+                    "https://github.com/nzbgetcom/%2e%2e/other/y.zip", "https://github.com/nzbgetcom/x/y.zip?u=1",
+                    "https://github.com/nzbgetcom/", ""):
+            self.assertFalse(applogin.nzbget_extension_url_ok(bad), bad)
+
+    def install(self, catalog: Any, names: list[str], failing: tuple[str, ...] = ()) -> tuple[int, str, str, list[Any]]:
+        """nzbget-extensions-install against a stand-in for the catalog and
+        NZBGet's JSON-RPC: (exit code, stdout, stderr, RPC calls)."""
+        import http.server
+        import threading
+        calls: list[Any] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self, code: int, doc: Any) -> None:
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(doc).encode())
+
+            def do_GET(self) -> None:  # noqa: N802 (http.server's name)
+                if self.path == "/extensions.json" and catalog is not None:
+                    self.answer(200, catalog)
+                else:
+                    self.answer(404, {})
+
+            def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+                call = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                calls.append((self.path, call["method"], call["params"]))
+                if call["method"] == "downloadextension" and call["params"][1] in failing:
+                    self.answer(200, {"version": "1.1", "error": {"code": 3, "message": "Failed to read URL"}})
+                else:
+                    self.answer(200, {"version": "1.1", "result": True})
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = applogin.main(["nzbget-extensions-install", base, "--catalog",
+                                          f"{base}/extensions.json", *names])
+                except SystemExit as exc:
+                    code = 1
+                    print(exc, file=sys.stderr)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        return code, out.getvalue(), err.getvalue(), calls
+
+    def catalog(self, *names: str) -> list[dict[str, str]]:
+        return [{"name": name, "url": self.GOOD.format(name)} for name in names]
+
+    def test_install(self) -> None:
+        names = ["Completion", "ExtendedUnpacker"]
+        code, out, err, calls = self.install(self.catalog("Other", *names), names)
+        self.assertEqual((code, out, err), (0, "Completion\nExtendedUnpacker\n", ""))
+        self.assertEqual(calls, [("/jsonrpc", "downloadextension", [self.GOOD.format(n), n]) for n in names]
+                         + [("/jsonrpc", "loadextensions", [True])])
+
+    def test_install_refuses_other_hosts(self) -> None:
+        catalog = [{"name": "Completion", "url": "https://evil.example/nzbgetcom/x.zip"},
+                   {"name": "ExtendedUnpacker", "url": "https://github.com/someone/x/releases/x.zip"}]
+        code, out, err, calls = self.install(catalog, ["Completion", "ExtendedUnpacker"])
+        self.assertEqual((code, out, calls), (1, "", []))
+        self.assertEqual(err.count("refused the download URL"), 2)
+
+    def test_install_partial(self) -> None:
+        names = ["Completion", "ExtendedUnpacker", "Gone"]
+        code, out, err, calls = self.install(self.catalog(*names[:2]), names, failing=("Completion",))
+        self.assertEqual((code, out), (1, "ExtendedUnpacker\n"))
+        self.assertIn("could not install Completion", err)
+        self.assertIn("Failed to read URL", err)
+        self.assertIn("Gone is not in the extension catalog", err)
+        self.assertEqual([c[1] for c in calls], ["downloadextension", "downloadextension", "loadextensions"])
+
+    def test_install_without_a_catalog(self) -> None:
+        for catalog in (None, {"not": "a list"}):
+            code, out, err, calls = self.install(catalog, ["Completion"])
+            self.assertEqual((code, out, calls), (1, "", []))
+            self.assertIn("extension catalog", err)
+        with self.assertRaises(SystemExit):  # nothing listens there
+            applogin.nzbget_catalog("http://127.0.0.1:1/extensions.json")
 
 
 class OtherAppsTest(unittest.TestCase):

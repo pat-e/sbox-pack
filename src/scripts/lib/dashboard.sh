@@ -227,15 +227,6 @@ Save. Sonarr then rejects releases whose name ends in one of these
 extensions: a TV episode never does, malware often pretends to.
 EOF
   fi
-  if [[ -n "${has[nzbget]:-}" ]]; then
-    _step "NZBGet: optional nested-archive unpacker"
-    cat <<EOF
-In NZBGet (https://${host}/nzbget/): Settings > Extension Manager
-  - ExtendedUnpacker: recursively extracts nested archives (.zip/.7z/.rar
-    inside another archive).
-Save all changes and reload NZBGet after enabling it.
-EOF
-  fi
   if [[ -n "${has[rtorrent]:-}" ]]; then
     _step "ruTorrent: browser add-on (Torrent to Web)"
     cat <<EOF

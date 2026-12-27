@@ -634,7 +634,8 @@ rm -f /tmp/rb49 /tmp/mig49.out /tmp/quiold.out
 ok "qui: API key and client key work from another container; migration 0049 turns a qui with a local account over to Authelia and keeps its instance and keys (the old password is refused, idempotent, a stopped qui stays stopped); update hook, sbox logins qui without the master password"
 
 # NZBGet next to SABnzbd: installed ready (no login of its own, folders
-# under ~/usenet/nzbget, categories); Sonarr's and Prowlarr's own Test pass
+# under ~/usenet/nzbget, categories, the extensions Completion and
+# ExtendedUnpacker downloaded from GitHub and enabled); Sonarr's and Prowlarr's own Test pass
 # with the guide's values; nginx asks for the web login; sbox logins changes
 # nothing and does not restart it.
 sbox install nzbget >/tmp/nzb.out 2>&1 || { tail -n 30 /tmp/nzb.out; fail "sbox install nzbget"; }
@@ -646,8 +647,12 @@ c = {o["Name"]: o["Value"] for o in json.load(sys.stdin)["result"]}
 want = {"DestDir": "complete", "InterDir": "incomplete", "NzbDir": "import"}
 bad = {k: c[k] for k, v in want.items() if c[k] != "/home/seed/usenet/nzbget/" + v}
 cats = {v for k, v in c.items() if k.startswith("Category") and k.endswith(".Name")}
-sys.exit(f"{bad} {cats}" if bad or not {"sonarr", "prowlarr", "Movies"} <= cats or c["ControlPassword"] or c["ControlUsername"] else 0)' >/tmp/nzbconf.out 2>&1 ||
+ext = c["Extensions"] != "Completion, ExtendedUnpacker" or "ExtendedUnpacker:UnrarArgs" not in c or "Completion:AgeLimit" not in c
+sys.exit(f"{bad} {cats} {c['Extensions']!r}" if bad or ext or not {"sonarr", "prowlarr", "Movies"} <= cats or c["ControlPassword"] or c["ControlUsername"] else 0)' >/tmp/nzbconf.out 2>&1 ||
   { cat /tmp/nzbconf.out; tail -n 20 /tmp/nzb.out; fail "NZBGet's settings after the install"; }
+for e in Completion ExtendedUnpacker; do
+  [ "$(stat -c '%U' "/home/seed/docker/nzbget/scripts/${e}/main.py")" = seed ] || fail "NZBGet's extension ${e} is missing or not seed's"
+done
 nzb status | grep -q '"DownloadPaused" : false' || { nzb status; fail "NZBGet is paused (an error in its settings?)"; }
 [ "$(stat -c '%U' /home/seed/usenet/nzbget/import /home/seed/docker/nzbget/nzbget.conf | sort -u)" = seed ] && docker exec sonarr test -d /home/seed/usenet/nzbget/complete || fail "NZBGet's folders or settings are not seed's, or Sonarr cannot see them"
 python3 /tmp/arrtest.py http://127.0.0.1:8989/sonarr/api/v3 "${key}" downloadclient Nzbget host=nzbget port=6789 username= password= tvCategory=sonarr >/tmp/nzbtest.out 2>&1 ||

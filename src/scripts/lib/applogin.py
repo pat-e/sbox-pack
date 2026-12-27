@@ -60,6 +60,16 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       MEM_MIB of server RAM; exit 3 when all
                                       was so already; --check: change nothing,
                                       exit 0 when a change is due
+  nzbget-extensions-install BASE [--catalog URL] NAME...
+                                      a running NZBGet (no login) downloads
+                                      the extensions NAME from nzbgetcom's
+                                      catalog itself; prints each installed
+                                      NAME; exit 1 when one of them failed
+  nzbget-enable-extensions CONF NAME...
+                                      NZBGet stopped: NAME in Extensions, and
+                                      each option of its manifest.json that
+                                      nzbget.conf lacks, with the default;
+                                      exit 3 when all was so already
   arr-clients-password BASE CONFIG_XML VER USER
                                       Sonarr/Prowlarr: the new password in
                                       their download clients that log in to
@@ -71,14 +81,15 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       as admin (stdin: password); exit 3 when
                                       the wizard was already done
 Exit codes: 0 ok, 1 error, 2 usage, 3 nothing to do (arr-rootfolder,
-sabnzbd-arr, nzbget-setup, syncthing-folders, arr-clients-password,
-jellyfin-wizard, --check).
+sabnzbd-arr, nzbget-setup, nzbget-enable-extensions, syncthing-folders,
+arr-clients-password, jellyfin-wizard, --check).
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+from http.client import HTTPException
 from http.cookiejar import CookieJar
 import ipaddress
 import json
@@ -121,6 +132,10 @@ SABNZBD_FOLDERS = (("download_dir", "Downloads/incomplete", "incomplete"),
 NZBGET_FOLDERS = (("DestDir", "complete", {"/downloads/completed", "${MainDir}/dst", "/config/dst", ""}),
                   ("InterDir", "incomplete", {"/downloads/intermediate", "${MainDir}/inter", "/config/inter"}),
                   ("NzbDir", "import", {"${MainDir}/nzb", "/config/nzb", ""}))
+# The Extension Manager's own catalog (name and download URL of each official
+# extension), and the only place an extension is downloaded from.
+NZBGET_EXT_CATALOG = "https://raw.githubusercontent.com/nzbgetcom/nzbget-extensions/main/extensions.json"
+NZBGET_EXT_URL_PREFIX = "https://github.com/nzbgetcom/"
 
 
 def secret_from_stdin() -> str:
@@ -471,12 +486,13 @@ def sftpgo_login(base: str, user: str, password: str) -> int:
         return 1
 
 
-def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None) -> tuple[int, Any]:
+def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None = None,
+         timeout: int = 30) -> tuple[int, Any]:
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, method=method, data=data,
                                  headers={"Content-Type": "application/json", **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
             try:
                 return resp.status, json.loads(raw) if raw.strip() else None
@@ -563,6 +579,13 @@ def nzbget_cache_mb(mem_mib: int) -> int:
     return 100
 
 
+def _nzbget_option(line: str) -> tuple[str, str] | None:
+    """(option name in lowercase, value) of an nzbget.conf line; None for a
+    comment or any other line."""
+    found = re.match(r"\s*([^#=\s][^=]*?)\s*=(.*)$", line)
+    return (found.group(1).lower(), found.group(2).strip()) if found else None
+
+
 def nzbget_setup(text: str, home: str, first_mem_mib: int | None = None) -> tuple[str, bool]:
     """nzbget.conf (Option=value lines) for sbox-pack; returns (text, changed).
 
@@ -581,12 +604,7 @@ def nzbget_setup(text: str, home: str, first_mem_mib: int | None = None) -> tupl
     Comments and every other line stay. Option names are case-insensitive,
     and the last line of an option counts, as NZBGet reads the file."""
     lines = text.splitlines()
-
-    def option(line: str) -> tuple[str, str] | None:
-        found = re.match(r"\s*([^#=\s][^=]*?)\s*=(.*)$", line)
-        return (found.group(1).lower(), found.group(2).strip()) if found else None
-
-    current = dict(o for o in map(option, lines) if o)
+    current = dict(o for o in map(_nzbget_option, lines) if o)
     wanted = {"ControlUsername": "", "ControlPassword": ""}
     for name, sub, defaults in NZBGET_FOLDERS:
         value = current.get(name.lower())
@@ -604,7 +622,7 @@ def nzbget_setup(text: str, home: str, first_mem_mib: int | None = None) -> tupl
     highest = 0  # the highest category number
     behind = 0  # where the new categories go: behind the last category line
     for line in lines:
-        opt = option(line)
+        opt = _nzbget_option(line)
         if opt and opt[0] in todo:
             if opt[0] not in placed:
                 out.append(todo[opt[0]])
@@ -629,6 +647,123 @@ def nzbget_setup(text: str, home: str, first_mem_mib: int | None = None) -> tupl
         return text, False
     behind = behind or len(out)
     return "\n".join([*out[:behind], *new, *out[behind:]]) + "\n", True
+
+
+def nzbget_extension_url_ok(url: str) -> bool:
+    """True for a plain download URL below NZBGET_EXT_URL_PREFIX. No "." or
+    ".." segments, escapes or query: they could lead out of nzbgetcom."""
+    if not url.startswith(NZBGET_EXT_URL_PREFIX):
+        return False
+    parts = url[len(NZBGET_EXT_URL_PREFIX):].split("/")
+    return all(re.fullmatch(r"[A-Za-z0-9._+-]+", part) and part not in (".", "..") for part in parts)
+
+
+def nzbget_catalog(url: str) -> dict[str, str]:
+    """Name and download URL of the extensions in the catalog at url."""
+    try:
+        with urllib.request.urlopen(url, timeout=20) as resp:
+            entries = json.loads(resp.read(1_000_000))
+    except (OSError, HTTPException, ValueError) as exc:
+        raise SystemExit(f"applogin: could not read NZBGet's extension catalog {url}: {exc}") from None
+    if not isinstance(entries, list):
+        raise SystemExit(f"applogin: NZBGet's extension catalog {url} is not a list")
+    return {str(e.get("name")): str(e.get("url")) for e in entries if isinstance(e, dict)}
+
+
+def nzbget_extensions_install(base: str, catalog_url: str, names: list[str]) -> int:
+    """Have the running NZBGet at base download and unpack the extensions
+    (its downloadextension method, as the Extension Manager's button does), so
+    the files are the container user's. Prints each installed name; 1 when one
+    of them is missing."""
+    catalog = nzbget_catalog(catalog_url)
+
+    def rpc(method: str, *params: Any) -> Any:
+        """The method's result; else NZBGet's error, or the HTTP status."""
+        # A download takes a while on a slow line.
+        code, data = http("POST", f"{base}/jsonrpc", {"method": method, "params": list(params)}, timeout=120)
+        if code != 200 or not isinstance(data, dict):
+            return f"HTTP {code}"
+        return data.get("error") or data.get("result")
+
+    installed = 0
+    for name in names:
+        url = catalog.get(name)
+        if url is None:
+            print(f"applogin: NZBGet: {name} is not in the extension catalog", file=sys.stderr)
+        elif not nzbget_extension_url_ok(url):
+            print(f"applogin: NZBGet: {name}: refused the download URL {url!r} (not {NZBGET_EXT_URL_PREFIX})",
+                  file=sys.stderr)
+        else:
+            result = rpc("downloadextension", url, name)
+            if result is True:
+                print(name, flush=True)
+                installed += 1
+            else:
+                print(f"applogin: NZBGet could not install {name}: {result}", file=sys.stderr)
+    if installed:
+        rpc("loadextensions", True)
+    return 0 if installed == len(names) else 1
+
+
+def nzbget_option_defaults(manifest: Path) -> list[tuple[str, str]]:
+    """The options of an extension's manifest.json with their defaults, as
+    nzbget.conf writes them."""
+    try:
+        options = json.loads(manifest.read_text(encoding="utf-8"))["options"]
+        out: list[tuple[str, str]] = []
+        for option in options:
+            name, value = option["name"], option["value"]
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            # A line break would add a line of its own to nzbget.conf.
+            if (not re.fullmatch(r"\w+", name) or not isinstance(value, (str, int, float))
+                    or len(str(value).splitlines()) > 1 or str(value).endswith(("\n", "\r"))):
+                raise ValueError(f"bad option {name!r}")
+            out.append((name, str(value)))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"applogin: could not read {manifest}: {exc}") from None
+    return out
+
+
+def nzbget_enable_extensions(text: str, names: list[str],
+                             defaults: dict[str, list[tuple[str, str]]] | None = None) -> tuple[str, bool]:
+    """nzbget.conf with the extensions enabled; returns (text, changed).
+
+    - Extensions lists names after those already there (no duplicates; the
+      last Extensions line counts, as for every option);
+    - defaults (extension: option, value): NAME:Option=value for each option
+      the file lacks, as the web UI's "Save all changes" writes them. NZBGet
+      passes an extension only the options in nzbget.conf, none of the
+      manifest's defaults (ExtendedUnpacker then fails every download)."""
+    lines = text.splitlines()
+    current = dict(o for o in map(_nzbget_option, lines) if o)
+    enabled = [n.strip() for n in re.split(r"[,;]", current.get("extensions", "")) if n.strip()]
+    have = {n.lower() for n in enabled}
+    missing: list[str] = []
+    for name in names:
+        if name.lower() not in have:
+            have.add(name.lower())
+            missing.append(name)
+    add = [f"{ext}:{option}={value}" for ext, options in (defaults or {}).items()
+           for option, value in options if f"{ext}:{option}".lower() not in current]
+    if not missing and not add:
+        return text, False
+    if missing:
+        line_new = f"Extensions={', '.join(enabled + missing)}"
+        out: list[str] = []
+        placed = False
+        for line in lines:
+            opt = _nzbget_option(line)
+            if opt and opt[0] == "extensions":
+                if not placed:
+                    out.append(line_new)
+                    placed = True
+                continue
+            out.append(line)
+        if not placed:
+            out.append(line_new)
+        lines = out
+    return "\n".join([*lines, *add]) + "\n", True
 
 
 def sabnzbd_folders(misc: dict[str, Any], home: str) -> dict[str, str]:
@@ -790,6 +925,11 @@ def _nzbget_options(rest: list[str]) -> tuple[int | None, bool] | None:
     return None
 
 
+def _extension_names(names: list[str]) -> bool:
+    """True for one or more names that are safe as a folder of ScriptDir."""
+    return bool(names) and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name) for name in names)
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -846,6 +986,23 @@ def main(argv: list[str]) -> int:
             return 3
         if not check:
             write_atomic(conf, new_text)
+    elif cmd == "nzbget-extensions-install" and len(args) >= 2:
+        base, rest = args[0], args[1:]
+        catalog_url = NZBGET_EXT_CATALOG
+        if rest[0] == "--catalog" and len(rest) >= 2:
+            catalog_url, rest = rest[1], rest[2:]
+        if not _extension_names(rest):
+            print(__doc__, file=sys.stderr)
+            return 2
+        return nzbget_extensions_install(base, catalog_url, rest)
+    elif cmd == "nzbget-enable-extensions" and len(args) >= 2 and _extension_names(args[1:]):
+        conf = Path(args[0])
+        # ScriptDir is ${MainDir}/scripts on a new config, next to nzbget.conf.
+        defaults = {name: nzbget_option_defaults(conf.parent / "scripts" / name / "manifest.json") for name in args[1:]}
+        new_text, changed = nzbget_enable_extensions(conf.read_text(encoding="utf-8"), args[1:], defaults)
+        if not changed:
+            return 3
+        write_atomic(conf, new_text)
     elif cmd == "arr-clients-password" and len(args) == 4:
         return arr_clients_password(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
     elif cmd == "jellyfin-wizard" and len(args) == 2:
