@@ -12,6 +12,8 @@
 #     (single sign-on), its folders under ~/usenet/nzbget (the image's
 #     defaults point to /downloads, which is not mounted) and the categories
 #     sonarr and prowlarr. Folders you chose yourself stay
+#   - on a new config only: WriteBuffer, ArticleCache and ParBuffer (sized for
+#     the server's RAM) and DirectUnpack (applogin.py nzbget_setup)
 #
 # Usage: nzbget.sh [--dry-run]
 # Exit codes: 0 ok, 1 error, 2 usage.
@@ -37,7 +39,12 @@ sbox_require_root "the nzbget app"
 log "nzbget app: NZBGet in ~/docker."
 # Before the first start: Docker would create a missing one as root.
 sbox_usenet_dirs nzbget
+# A new NZBGet (no config yet, e.g. after `sbox remove nzbget --purge`) gets
+# sbox-pack's buffer and unpack settings once, right after its first start
+# (sbox_app_login). A reinstall over an existing config keeps the user's.
+new=0
+[[ -e "$(sbox_docker_dir)/nzbget/nzbget.conf" ]] || new=1
 sbox_docker_app_install nzbget
-sbox_app_login nzbget
+SBOX_NZBGET_NEW=${new} sbox_app_login nzbget
 sbox_note "nzbget app done: https://$(sbox_web_host)/nzbget/"
 sbox_note "NZBGet: add your Usenet server in Settings > News-Servers. The folders are set: ~/usenet/nzbget/incomplete (temporary), ~/usenet/nzbget/complete, and ~/usenet/nzbget/import, which NZBGet watches for .nzb files and for .zip and other archives with .nzb files in them."

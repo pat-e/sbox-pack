@@ -256,7 +256,7 @@ nzb_case() {
     sbox_note() { log "$*"; }
     sbox_compose() { echo "$*" >>"$STUB_LOG"; }
     docker() { [[ $1 != ps ]] || echo "nzbget '"$1"'"; }
-    sbox_nzbget_setup' || fail "sbox_nzbget_setup ($1): $(cat "${work}/out")"
+    SBOX_NZBGET_NEW='"${2:-0}"' sbox_nzbget_setup' || fail "sbox_nzbget_setup ($1): $(cat "${work}/out")"
   calls=$(grep -v '^runuser ' "${work}/log" || true)
 }
 mkdir -p "${dk}/nzbget"
@@ -277,6 +277,30 @@ nzb_case exited
 grep -qx 'ControlPassword=' "${dk}/nzbget/nzbget.conf" || fail "nzbget setup while stopped did not write nzbget.conf"
 rm -rf "${dk}/nzbget" "${work}/home/usenet"
 ok "nzbget setup: stop, edit, start only when a change is due; a stopped one stays stopped"
+
+# A new install (SBOX_NZBGET_NEW=1) sets the buffers and DirectUnpack, sized by
+# this machine's RAM; a later run keeps what the user changed.
+mib=$(($(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo) / 1024))
+cache=100
+((mib < 3800)) || cache=250
+((mib < 9800)) || cache=500
+mkdir -p "${dk}/nzbget"
+printf '%s\n' 'ControlPort=6789' 'ControlPassword=x' 'WriteBuffer=0' 'ArticleCache=0' 'ParBuffer=16' \
+  'DirectUnpack=no' 'DirectRename=no' >"${dk}/nzbget/nzbget.conf"
+nzb_case running 1
+[[ "${calls}" == $'stop nzbget\nstart nzbget' && "$(<"${work}/out")" == *"only on a new install"* ]] || fail "new nzbget: ${calls} $(cat "${work}/out")"
+for want in WriteBuffer=1024 "ArticleCache=${cache}" "ParBuffer=${cache}" DirectUnpack=yes DirectRename=no; do
+  grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "new nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
+done
+sed -i -e 's/^DirectUnpack=.*/DirectUnpack=no/' -e 's/^ArticleCache=.*/ArticleCache=0/' \
+  -e 's/^ControlPassword=.*/ControlPassword=x/' "${dk}/nzbget/nzbget.conf"
+nzb_case running
+[[ "${calls}" == $'stop nzbget\nstart nzbget' && "$(<"${work}/out")" != *"performance settings"* ]] || fail "nzbget setup on an existing config: ${calls} $(cat "${work}/out")"
+for want in ControlPassword= DirectUnpack=no ArticleCache=0; do
+  grep -qx "${want}" "${dk}/nzbget/nzbget.conf" || fail "user's nzbget.conf lacks ${want}: $(cat "${dk}/nzbget/nzbget.conf")"
+done
+rm -rf "${dk}/nzbget" "${work}/home/usenet"
+ok "nzbget setup: first-run tuning on a new config only"
 
 # The log survives process substitution, just like a real CLI invocation.
 : >"${work}/log"

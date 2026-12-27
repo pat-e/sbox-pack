@@ -247,6 +247,55 @@ AppendCategoryDir=yes
         self.assertEqual(opts["InterDir"], "/home/seed/usenet/nzbget/incomplete")
         self.assertEqual((opts["Category1.Name"], opts["Category2.Name"]), ("sonarr", "prowlarr"))
 
+    # NZBGet's own values of the four options a new install gets, and
+    # DirectRename, which it does not.
+    TUNING = "WriteBuffer=0\nArticleCache=0\nParBuffer=16\nDirectUnpack=no\nDirectRename=no\n"
+
+    def test_cache_size_by_ram(self) -> None:
+        for mem, cache in ((0, 100), (2000, 100), (3799, 100), (3800, 250), (7800, 250),
+                           (9799, 250), (9800, 500), (16000, 500), (65536, 500)):
+            self.assertEqual(applogin.nzbget_cache_mb(mem), cache, mem)
+
+    def test_first_run_tuning(self) -> None:
+        for mem, cache in ((2000, "100"), (7800, "250"), (16000, "500")):
+            out, changed = applogin.nzbget_setup(self.CONF + self.TUNING, "/home/seed", mem)
+            self.assertTrue(changed)
+            opts = self.options(out)
+            self.assertEqual([opts[k] for k in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack")],
+                             ["1024", cache, cache, "yes"])
+            self.assertEqual(opts["DirectRename"], "no")
+            self.assertEqual(opts["ControlPassword"], "")
+            self.assertEqual(applogin.nzbget_setup(out, "/home/seed", mem), (out, False))  # idempotent
+        # Missing lines are added; DirectRename is not one of them.
+        opts = self.options(applogin.nzbget_setup("ControlPort=6789\n", "/home/seed", 0)[0])
+        self.assertEqual((opts["WriteBuffer"], opts["ArticleCache"], opts["ParBuffer"], opts["DirectUnpack"]),
+                         ("1024", "100", "100", "yes"))
+        self.assertNotIn("DirectRename", opts)
+
+    def test_tuning_only_on_a_new_install(self) -> None:
+        out = applogin.nzbget_setup(self.CONF + self.TUNING, "/home/seed")[0]
+        self.assertTrue(out.endswith(self.TUNING))
+        missing = self.options(applogin.nzbget_setup(self.CONF, "/home/seed")[0])
+        for name in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack"):
+            self.assertNotIn(name, missing)
+
+    def test_first_run_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "nzbget.conf"
+            conf.write_text(self.CONF, encoding="utf-8")
+            args = ["nzbget-setup", str(conf), "/home/seed", "--first", "4000"]
+            self.assertEqual(applogin.main([*args, "--check"]), 0)
+            self.assertEqual(conf.read_text(encoding="utf-8"), self.CONF)
+            self.assertEqual(applogin.main(args), 0)
+            self.assertEqual(conf.read_text(encoding="utf-8"),
+                             applogin.nzbget_setup(self.CONF, "/home/seed", 4000)[0])
+            self.assertEqual(applogin.main([*args, "--check"]), 3)
+            self.assertEqual(applogin.main(args), 3)
+            for bad in (["--first"], ["--first", "-1"], ["--first", "4G"], ["--first", ""],
+                        ["--check", "--first", "4000"]):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(applogin.main(["nzbget-setup", str(conf), "/home/seed", *bad]), 2, bad)
+
     def test_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "nzbget.conf"

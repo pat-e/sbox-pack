@@ -619,8 +619,11 @@ sbox_usenet_dirs() {
 # image's defaults (/downloads, which is not mounted), and the categories
 # sonarr and prowlarr. NZBGet reads nzbget.conf only at its start, so it is
 # stopped first, and only when a change is due; a stopped one stays stopped.
+# A new install (install/nzbget.sh sets SBOX_NZBGET_NEW=1) also gets buffer and
+# unpack settings sized for the server's RAM, which are the user's afterwards.
 sbox_nzbget_setup() {
-  local conf home rc=0 was_stopped=0
+  local conf home kb rc=0 was_stopped=0
+  local -a tuning=()
   home=$(sbox_master_home)
   conf="$(sbox_docker_dir)/nzbget/nzbget.conf"
   if sbox_dry_run; then
@@ -635,7 +638,11 @@ sbox_nzbget_setup() {
     return 0
   fi
   _sbox_wait_file "${conf}" 120 "ControlPort=" || _sbox_container_wait_fail nzbget "NZBGet did not create ${conf}."
-  _sbox_applogin nzbget-setup "${conf}" "${home}" --check || rc=$?
+  if [[ "${SBOX_NZBGET_NEW:-0}" == 1 ]]; then
+    kb=$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)
+    tuning=(--first "$((kb / 1024))")
+  fi
+  _sbox_applogin nzbget-setup "${conf}" "${home}" "${tuning[@]}" --check || rc=$?
   case "${rc}" in
     0) ;;
     3)
@@ -645,9 +652,12 @@ sbox_nzbget_setup() {
     *) die "could not read NZBGet's settings in ${conf}." ;;
   esac
   ((was_stopped)) || sbox_compose stop nzbget
-  _sbox_applogin nzbget-setup "${conf}" "${home}"
+  _sbox_applogin nzbget-setup "${conf}" "${home}" "${tuning[@]}"
   ((was_stopped)) || sbox_compose start nzbget
   sbox_note "NZBGet: no second login; the web login is enough (single sign-on). It has the categories sonarr and prowlarr."
+  if ((${#tuning[@]})); then
+    sbox_note "NZBGet: performance settings set (WriteBuffer=1024, ArticleCache and ParBuffer sized for this server's RAM, DirectUnpack=yes). Change them in NZBGet as you like; sbox-pack sets them only on a new install."
+  fi
 }
 
 # The IPv4 Docker gateway of the Compose network: nginx's requests to a

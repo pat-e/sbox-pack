@@ -49,13 +49,17 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       host_whitelist, the categories sonarr
                                       and prowlarr saved; exit 3 when all was
                                       so already
-  nzbget-setup CONF HOME [--check]    NZBGet without a login of its own
+  nzbget-setup CONF HOME [--first MEM_MIB] [--check]
+                                      NZBGet without a login of its own
                                       (single sign-on), its folders under
                                       HOME/usenet/nzbget where still the
                                       image's defaults, the categories sonarr
-                                      and prowlarr; exit 3 when all was so
-                                      already; --check: change nothing, exit 0
-                                      when a change is due
+                                      and prowlarr; --first (new install
+                                      only): also WriteBuffer, DirectUnpack,
+                                      and ArticleCache and ParBuffer sized for
+                                      MEM_MIB of server RAM; exit 3 when all
+                                      was so already; --check: change nothing,
+                                      exit 0 when a change is due
   arr-clients-password BASE CONFIG_XML VER USER
                                       Sonarr/Prowlarr: the new password in
                                       their download clients that log in to
@@ -548,7 +552,18 @@ def arr_clients_password(base: str, config_xml: Path, ver: str, user: str, passw
     return 0 if changed else 3
 
 
-def nzbget_setup(text: str, home: str) -> tuple[str, bool]:
+def nzbget_cache_mb(mem_mib: int) -> int:
+    """NZBGet's ArticleCache and ParBuffer (MB each) for a server with
+    mem_mib MiB of RAM. The limits sit a little under 10 and 4 GB: MemTotal is
+    less than the installed RAM (firmware and kernel reservations)."""
+    if mem_mib >= 9800:
+        return 500
+    if mem_mib >= 3800:
+        return 250
+    return 100
+
+
+def nzbget_setup(text: str, home: str, first_mem_mib: int | None = None) -> tuple[str, bool]:
     """nzbget.conf (Option=value lines) for sbox-pack; returns (text, changed).
 
     - ControlUsername and ControlPassword empty: NZBGet then asks for no login
@@ -558,7 +573,10 @@ def nzbget_setup(text: str, home: str) -> tuple[str, bool]:
       missing line is NZBGet's default as well). MainDir stays /config, so the
       queue, scripts and logs stay in ~/docker/nzbget;
     - the categories sonarr and prowlarr when missing, numbered after the
-      highest one there and placed behind it.
+      highest one there and placed behind it;
+    - only with first_mem_mib (a new install; later the values are the
+      user's): WriteBuffer, ArticleCache and ParBuffer (nzbget_cache_mb) and
+      DirectUnpack. DirectRename keeps NZBGet's default.
     Comments and every other line stay. Option names are case-insensitive,
     and the last line of an option counts, as NZBGet reads the file."""
     lines = text.splitlines()
@@ -573,6 +591,9 @@ def nzbget_setup(text: str, home: str) -> tuple[str, bool]:
         value = current.get(name.lower())
         if value is None or value.rstrip("/") in defaults:
             wanted[name] = f"{home.rstrip('/')}/usenet/nzbget/{sub}"
+    if first_mem_mib is not None:
+        cache = str(nzbget_cache_mb(first_mem_mib))
+        wanted.update(WriteBuffer="1024", ArticleCache=cache, ParBuffer=cache, DirectUnpack="yes")
     todo = {name.lower(): f"{name}={value}" for name, value in wanted.items() if current.get(name.lower()) != value}
 
     out: list[str] = []
@@ -754,6 +775,19 @@ def _valid_ipv4_host_cidr(text: str) -> bool:
     return "/" in text and net.prefixlen == 32
 
 
+def _nzbget_options(rest: list[str]) -> tuple[int | None, bool] | None:
+    """nzbget-setup's [--first MEM_MIB] [--check] as (MEM_MIB or None,
+    check); None for anything else."""
+    check = rest[-1:] == ["--check"]
+    if check:
+        rest = rest[:-1]
+    if not rest:
+        return None, check
+    if len(rest) == 2 and rest[0] == "--first" and re.fullmatch(r"[0-9]+", rest[1]):
+        return int(rest[1]), check
+    return None
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -801,12 +835,14 @@ def main(argv: list[str]) -> int:
         return arr_rootfolder(args[0], Path(args[1]), args[2], args[3])
     elif cmd == "sabnzbd-arr" and len(args) in (2, 3) and (len(args) == 2 or args[2].startswith("/")):
         return sabnzbd_arr(args[0], Path(args[1]), *args[2:])
-    elif cmd == "nzbget-setup" and len(args) in (2, 3) and args[1].startswith("/") and args[2:] in ([], ["--check"]):
+    elif (cmd == "nzbget-setup" and len(args) >= 2 and args[1].startswith("/")
+          and (options := _nzbget_options(args[2:])) is not None):
         conf = Path(args[0])
-        new_text, changed = nzbget_setup(conf.read_text(encoding="utf-8"), args[1])
+        first_mem_mib, check = options
+        new_text, changed = nzbget_setup(conf.read_text(encoding="utf-8"), args[1], first_mem_mib)
         if not changed:
             return 3
-        if args[2:] != ["--check"]:
+        if not check:
             write_atomic(conf, new_text)
     elif cmd == "arr-clients-password" and len(args) == 4:
         return arr_clients_password(args[0], Path(args[1]), args[2], args[3], secret_from_stdin())
