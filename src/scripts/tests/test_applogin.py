@@ -247,8 +247,8 @@ AppendCategoryDir=yes
         self.assertEqual(opts["InterDir"], "/home/seed/usenet/nzbget/incomplete")
         self.assertEqual((opts["Category1.Name"], opts["Category2.Name"]), ("sonarr", "prowlarr"))
 
-    # NZBGet's own values of the five options a new install gets, and
-    # DirectRename, which it does not.
+    # NZBGet's own values of the first-run options (AppendCategoryDir=yes is
+    # already in CONF), and DirectRename, which a new install leaves alone.
     TUNING = "WriteBuffer=0\nArticleCache=0\nParBuffer=16\nDirectUnpack=no\nContinuePartial=yes\nDirectRename=no\n"
 
     def test_cache_size_by_ram(self) -> None:
@@ -262,8 +262,9 @@ AppendCategoryDir=yes
             self.assertTrue(changed)
             opts = self.options(out)
             self.assertEqual(
-                [opts[k] for k in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack", "ContinuePartial")],
-                ["1024", cache, cache, "yes", "no"],
+                [opts[k] for k in ("WriteBuffer", "ArticleCache", "ParBuffer",
+                                   "DirectUnpack", "ContinuePartial", "AppendCategoryDir")],
+                ["1024", cache, cache, "yes", "no", "no"],
             )
             self.assertEqual(opts["DirectRename"], "no")
             self.assertEqual(opts["ControlPassword"], "")
@@ -271,17 +272,20 @@ AppendCategoryDir=yes
         # Missing lines are added; DirectRename is not one of them.
         opts = self.options(applogin.nzbget_setup("ControlPort=6789\n", "/home/seed", 0)[0])
         self.assertEqual(
-            (opts["WriteBuffer"], opts["ArticleCache"], opts["ParBuffer"], opts["DirectUnpack"], opts["ContinuePartial"]),
-            ("1024", "100", "100", "yes", "no"),
+            (opts["WriteBuffer"], opts["ArticleCache"], opts["ParBuffer"],
+             opts["DirectUnpack"], opts["ContinuePartial"], opts["AppendCategoryDir"]),
+            ("1024", "100", "100", "yes", "no", "no"),
         )
         self.assertNotIn("DirectRename", opts)
 
     def test_tuning_only_on_a_new_install(self) -> None:
         out = applogin.nzbget_setup(self.CONF + self.TUNING, "/home/seed")[0]
         self.assertTrue(out.endswith(self.TUNING))
+        self.assertEqual(self.options(out)["AppendCategoryDir"], "yes")
         missing = self.options(applogin.nzbget_setup(self.CONF, "/home/seed")[0])
         for name in ("WriteBuffer", "ArticleCache", "ParBuffer", "DirectUnpack", "ContinuePartial"):
             self.assertNotIn(name, missing)
+        self.assertEqual(missing["AppendCategoryDir"], "yes")
 
     def test_first_run_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -656,7 +656,7 @@ sbox_nzbget_setup() {
   ((was_stopped)) || sbox_compose start nzbget
   sbox_note "NZBGet: no second login; the web login is enough (single sign-on). It has the categories sonarr and prowlarr."
   if ((${#tuning[@]})); then
-    sbox_note "NZBGet: performance settings set (WriteBuffer=1024, ArticleCache and ParBuffer sized for this server's RAM, DirectUnpack=yes, ContinuePartial=no). Change them in NZBGet as you like; sbox-pack sets them only on a new install."
+    sbox_note "NZBGet: performance settings set (WriteBuffer=1024, ArticleCache and ParBuffer sized for this server's RAM, DirectUnpack=yes, ContinuePartial=no, AppendCategoryDir=no). Change them in NZBGet as you like; sbox-pack sets them only on a new install."
   fi
 }
 

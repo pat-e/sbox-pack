@@ -576,7 +576,8 @@ def nzbget_setup(text: str, home: str, first_mem_mib: int | None = None) -> tupl
       highest one there and placed behind it;
     - only with first_mem_mib (a new install; later the values are the
       user's): WriteBuffer, ArticleCache and ParBuffer (nzbget_cache_mb),
-      DirectUnpack and ContinuePartial=no. DirectRename keeps NZBGet's default.
+      DirectUnpack, ContinuePartial=no and AppendCategoryDir=no. DirectRename
+      keeps NZBGet's default.
     Comments and every other line stay. Option names are case-insensitive,
     and the last line of an option counts, as NZBGet reads the file."""
     lines = text.splitlines()
@@ -594,7 +595,7 @@ def nzbget_setup(text: str, home: str, first_mem_mib: int | None = None) -> tupl
     if first_mem_mib is not None:
         cache = str(nzbget_cache_mb(first_mem_mib))
         wanted.update(WriteBuffer="1024", ArticleCache=cache, ParBuffer=cache,
-                      DirectUnpack="yes", ContinuePartial="no")
+                      DirectUnpack="yes", ContinuePartial="no", AppendCategoryDir="no")
     todo = {name.lower(): f"{name}={value}" for name, value in wanted.items() if current.get(name.lower()) != value}
 
     out: list[str] = []
