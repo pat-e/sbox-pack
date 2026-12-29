@@ -192,6 +192,25 @@ sudo sbox hostname set new.example.com --no-letsencrypt --dry-run
 
 Manual follow-ups printed at the end: Syncthing's existing device name (`Actions → Settings → General → Device Name`), remote WireGuard peer configs if the endpoint was a hostname, the ruTorrent add-only door URL in browser add-ons, and bookmarks / FTP clients.
 
+#### Secondary web hostname (CDN / Cloudflare proxy)
+
+If you want to keep your primary hostname DNS-only (so SSH, FTP, WireGuard, and direct traffic keep hitting the server IP) while also reaching the web apps through a proxied CDN hostname (such as Cloudflare), register one secondary web hostname with `sbox hostname alias`:
+
+```bash
+sbox hostname alias                            # show the current secondary hostname (if any)
+sudo sbox hostname alias cdn.example.com       # serve web apps, Authelia, and the dashboard on both names
+sudo sbox hostname alias cdn.example.com --dry-run
+sudo sbox hostname alias --clear               # remove the secondary hostname
+```
+
+`sudo sbox hostname alias <host>` saves `SBOX_WEB_ALIAS` in `/etc/sbox-pack/sbox.conf` and updates nginx (`server_name`), Authelia (`access_control` and a second `session.cookies` entry), and the dashboard (`allowed_hosts`) so both `https://<primary>/` and `https://<alias>/` work side by side. `sbox hostname` checks both names for drift, and `sudo sbox hostname set <new-host>` keeps a non-overlapping alias (or clears it if the new primary name conflicts with it).
+
+Notes and constraints:
+- **Domain rules:** `<host>` must contain a dot and cannot be the same domain, a parent domain, or a subdomain of the primary web host (Authelia rejects overlapping cookie domains; a sibling name like `cdn.example.com` next to `box.example.com` or a different domain works).
+- **Sessions & 2FA:** Authelia keeps a separate browser login session per hostname; your existing password and TOTP authenticator entry work on both.
+- **TLS certificate:** nginx keeps using the primary hostname's certificate. Behind Cloudflare, that works with SSL/TLS mode **Full** (**Full (Strict)** requires a certificate that covers the alias hostname as well).
+- **OpenID Connect apps:** SFTPGo's WebClient and `qui` redirect OIDC sign-in to the primary hostname. SFTPGo public share links (`/sftpgo/web/client/pubshares/...`) bypass Authelia and stream directly over the secondary hostname (handy for `mpv` / VLC when direct ISP routing is congested).
+
 ### Backing up and migrating Docker apps
 
 `sudo sbox backup` and `sudo sbox restore` package Docker app configuration directories (`~/docker/<app>`, plus `~/website` when the `website` app is installed) into a single `0600` 7-Zip archive for disaster recovery or server-to-server migration:

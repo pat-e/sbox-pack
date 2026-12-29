@@ -234,6 +234,14 @@ device name, WireGuard peers on your devices, bookmarks).
 
 Exit codes: 0 ok, 1 a step failed (e.g. Let's Encrypt: the server is renamed
 all the same, with a self-signed certificate), 2 usage.
+
+Optional (advanced): one secondary web hostname, e.g. a CDN name, serving the
+web apps, the login and the dashboard next to the primary one:
+       sbox hostname alias                              show it
+       sudo sbox hostname alias <host> [--dry-run]      set it
+       sudo sbox hostname alias --clear [--dry-run]     remove it
+<host> needs a dot and must not be a parent or subdomain of the primary name.
+The certificate stays the primary name's.
 EOF
 }
 
@@ -414,7 +422,32 @@ cmd_hostname() {
       [[ -n "${host}" ]] || usage_error "sbox hostname set needs a host name. See sbox hostname --help"
       sbox_hostname_set "${host}" "${le}" "${email}" "${old_cert}"
       ;;
-    *) usage_error "unknown hostname command: ${sub} (expected: status or set)" ;;
+    alias)
+      shift
+      local target=""
+      while (($#)); do
+        case "$1" in
+          -h | --help)
+            usage_hostname
+            return 0
+            ;;
+          --dry-run) export SBOX_DRY_RUN=1 ;;
+          --clear)
+            [[ -z "${target}" ]] || usage_error "sbox hostname alias takes one host name or --clear"
+            target=--clear
+            ;;
+          "") usage_error "sbox hostname alias: empty host name" ;;
+          -*) usage_error "unknown option for sbox hostname alias: $1" ;;
+          *)
+            [[ -z "${target}" ]] || usage_error "sbox hostname alias takes one host name or --clear"
+            target=$1
+            ;;
+        esac
+        shift
+      done
+      sbox_hostname_alias "${target}"
+      ;;
+    *) usage_error "unknown hostname command: ${sub} (expected: status, set or alias)" ;;
   esac
 }
 
@@ -1272,8 +1305,9 @@ sbox_timed() {
   [[ -z "${SBOX_TIMED:-}" ]] || return 1
   case "${1:-}" in
     -h | --help | help | list | users | authelia | rtorrent | f2b | fail2ban) return 1 ;;
-    # Only "hostname set" changes something; the status is read-only.
-    hostname) [[ "${2:-status}" == set ]] || return 1 ;;
+    # "hostname set" and "hostname alias <host>|--clear" change something; the
+    # status and the bare "hostname alias" are read-only.
+    hostname) [[ "${2:-status}" == set || ( "${2:-status}" == alias && $# -ge 3 ) ]] || return 1 ;;
     wg) [[ -n "${2:-}" && "${2}" != help ]] || return 1 ;;
   esac
   local arg

@@ -331,6 +331,31 @@ sbox_authelia_host() {
   fi
 }
 
+# 0 when two names cannot both be Authelia cookie domains: session.cookies
+# rejects a duplicate and a parent/child pair (example.com, www.example.com).
+sbox_authelia_domains_overlap() {
+  local a=${1,,} b=${2,,}
+  [[ "${a}" == "${b}" || "${a}" == *."${b}" || "${b}" == *."${a}" ]]
+}
+
+# sbox_web_alias [primary host]: the optional secondary web host name
+# (SBOX_WEB_ALIAS in sbox.conf, set with sudo sbox hostname alias) that nginx,
+# Authelia and the dashboard serve besides the primary one. Prints nothing
+# when there is none, or when it overlaps the primary host or its cookie
+# domain: a later rename must not leave Authelia with a config it rejects.
+sbox_web_alias() {
+  local primary=${1:-} name
+  name=$(sbox_conf_get SBOX_WEB_ALIAS 2>/dev/null) || name=""
+  name=${name,,}
+  [[ -n "${name}" ]] || return 0
+  [[ -n "${primary}" ]] || primary=$(sbox_web_host)
+  if sbox_authelia_domains_overlap "${name}" "${primary}" ||
+    sbox_authelia_domains_overlap "${name}" "$(sbox_authelia_host "${primary}")"; then
+    return 0
+  fi
+  printf '%s\n' "${name}"
+}
+
 sbox_authelia_render_config() {
   local host=${1:-$(sbox_web_host)} policy=${2:-$(sbox_authelia_policy)} root cookie_host err
   root=$(sbox_root)
@@ -358,8 +383,22 @@ sbox_authelia_render_config() {
   local jwks
   jwks=$(sed 's/^/          /' "${SBOX_AUTHELIA_JWKS}") || die "cannot read ${SBOX_AUTHELIA_JWKS}."
   [[ "${jwks}" == *"PRIVATE KEY"* ]] || die "${SBOX_AUTHELIA_JWKS} is not a PEM private key."
+  # The access rule's domains and one cookie block per web host name. TOTP
+  # issuer and OpenID redirect URIs stay on the primary host.
+  local web_alias domain access_domains="" session_cookies=""
+  local -a domains=("${cookie_host}")
+  web_alias=$(sbox_web_alias "${host}")
+  [[ -z "${web_alias}" ]] || domains+=("${web_alias}")
+  for domain in "${domains[@]}"; do
+    access_domains+="${access_domains:+$'\n'}      - \"${domain}\""
+    session_cookies+="${session_cookies:+$'\n'}    - domain: \"${domain}\""
+    session_cookies+=$'\n'"      authelia_url: \"https://${domain}/authelia\""
+    session_cookies+=$'\n'"      default_redirection_url: \"https://${domain}/panel/\""
+  done
   local content tmp
   content=$(<"${root}/authelia/configuration.yml")
+  content=${content//@ACCESS_DOMAINS@/${access_domains}}
+  content=${content//@SESSION_COOKIES@/${session_cookies}}
   content=${content//@HOST@/${cookie_host}}
   content=${content//@POLICY@/${policy}}
   content=${content//@SESSION_SECRET@/${AUTHELIA_SESSION_SECRET}}
@@ -627,8 +666,11 @@ sbox_nginx_render_site() {
   if [[ ! -f "${n}/snippets/authelia-location.conf" && -f "${SBOX_ROOT}/nginx/snippets/authelia-location.conf" ]]; then
     sbox_install_file "${SBOX_ROOT}/nginx/snippets/authelia-location.conf" "${n}/snippets/authelia-location.conf" 0644
   fi
+  local web_alias server_names
+  web_alias=$(sbox_web_alias "${host}")
+  server_names="${host}${web_alias:+ ${web_alias}}"
   sbox_render_template "${SBOX_ROOT}/nginx/sites/sbox.conf" "${n}/sites-available/sbox.conf" 0644 \
-    "HOST=${host}" "LISTEN6_80=${v6_80}" "LISTEN6_443=${v6_443}" "ROOT_ACTION=${root_action}"
+    "HOST=${host}" "SERVER_NAMES=${server_names}" "LISTEN6_80=${v6_80}" "LISTEN6_443=${v6_443}" "ROOT_ACTION=${root_action}"
   sbox_run ln -sfn "${n}/sites-available/sbox.conf" "${n}/sites-enabled/sbox.conf"
 }
 

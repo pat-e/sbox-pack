@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# test-hostname.sh — sbox hostname (status, set) and its helpers against stubs.
+# test-hostname.sh — sbox hostname (status, set, alias) and its helpers against
+# stubs.
 #
 # The real command renames the machine: hostnamectl, /etc/hosts, sbox.conf,
 # ~/docker/.env, nginx, Authelia, vsftpd, the dashboard, SFTPGo, qui, the
@@ -217,6 +218,10 @@ run "${d}" -- hostname --help
 ((rc == 0)) || fail "hostname --help: rc ${rc}"
 has "${d}/out" "Usage: sbox hostname [status]"
 has "${d}/out" "--remove-old-cert"
+has "${d}/out" "sudo sbox hostname alias <host> [--dry-run]"
+run "${d}" -- hostname alias --help
+((rc == 0)) || fail "hostname alias --help: rc ${rc}"
+has "${d}/out" "sudo sbox hostname alias --clear [--dry-run]"
 run "${d}" -- hostname set --help
 ((rc == 0)) || fail "hostname set --help: rc ${rc}"
 has "${d}/out" "sudo sbox hostname set <new-host>"
@@ -230,6 +235,8 @@ run "${d}" -- hostname
 ((rc == 0)) || fail "status: rc ${rc}: $(out "${d}")"
 has "${d}/out" "Everything names old.example.com."
 hasnt "${d}/out" "  ! "
+hasnt "${d}/out" "SBOX_WEB_ALIAS" "no alias, no alias row"
+hasnt "${d}/out" "Authelia alias portal" "no alias, no alias row"
 has "${d}/out" "127.0.1.1:"
 has "${d}/out" "old.example.com old"
 grep -Eq "SBOX_HOSTNAME: +old \(expected: old\)" "${d}/out" || fail "status: .env line: $(out "${d}")"
@@ -302,6 +309,7 @@ hosts_case() { # $1 name, $2 input, $3 expected, $4 new host, $5 short, rest: ol
   local name=$1 input=$2 want=$3 new=$4 short=$5 f="${work}/hosts-$1"
   shift 5
   printf '%s' "${input}" >"${f}"
+  chmod 0644 "${f}" # whatever the umask: an unchanged file is not rewritten
   SBOX_HOSTS_FILE="${f}" SBOX_LOG="" bash -c 'source "$1"; shift; sbox_hosts_update "$@"' sh \
     "${ROOT}/scripts/lib/common.sh" "${new}" "${short}" "$@" >"${f}.out" 2>&1 || fail "hosts ${name}: $(cat "${f}.out")"
   [[ "$(cat "${f}")" == "${want}" ]] || fail "hosts ${name}:"$'\n'"$(diff <(printf '%s\n' "${want}") "${f}")"
@@ -541,6 +549,171 @@ run "${d}" DOCKER_FAIL=sonarr -- hostname set new.example.com --no-letsencrypt
 has "${d}/out" "container sonarr: re-create failed"
 has "${d}/home/seed/rtorrent-door.txt" "https://new.example.com/rtorrent-add"
 ok "a failed container re-create is reported, the rename completes"
+
+# --- the secondary web hostname (sbox hostname alias) ----------------------------------------
+site_names() { sed -n 's/^    server_name \([^_].*\);$/\1/p' "$1/nginx/sites-available/sbox.conf"; }
+d=$(new_dir aliasshow)
+run "${d}" -- hostname alias
+((rc == 0)) || fail "alias (unset): rc ${rc}: $(out "${d}")"
+has "${d}/out" "No secondary web hostname is set."
+hasnt "${d}/out" "done in" "showing the alias is not timed"
+[[ ! -s "${d}/log" ]] || fail "showing the alias ran programs: $(cat "${d}/log")"
+ok "alias: unset, read-only and untimed"
+
+before=$(snapshot "${d}")
+for bad in 192.0.2.10 2001:db8::1 cdnbox bad..example.com bad-.example.com cdn_x.example.com \
+  old.example.com OLD.example.com cdn.old.example.com example.com; do
+  expect_rc 2 hostname alias "${bad}"
+done
+has "${d}/out" "conflicts with the web host old.example.com"
+expect_rc 2 hostname alias cdn.example.com --clear
+expect_rc 2 hostname alias --clear cdn.example.com
+expect_rc 2 hostname alias cdn.example.com other.example.com
+expect_rc 2 hostname alias cdn.example.com --bogus
+expect_rc 2 hostname alias ""
+rm "${d}/markers/nginx"
+expect_rc 1 hostname alias cdn.example.com
+has "${d}/out" "needs the nginx app"
+expect_rc 1 hostname alias --clear
+touch "${d}/markers/nginx"
+[[ "$(snapshot "${d}")" == "${before}" ]] || fail "a rejected hostname alias changed files"
+[[ ! -s "${d}/log" ]] || fail "a rejected hostname alias ran programs: $(cat "${d}/log")"
+# A single-label primary name is served by Authelia as <host>.local.
+sed -i 's/^SBOX_WEB_HOST=.*/SBOX_WEB_HOST=newbox/' "${d}/sbox.conf"
+expect_rc 2 hostname alias newbox.local
+expect_rc 2 hostname alias www.newbox.local
+ok "alias: IPs, bad names, names overlapping the web host and bad flags change nothing"
+
+d=$(new_dir aliasdry)
+before=$(snapshot "${d}")
+run "${d}" -- hostname alias cdn.example.com --dry-run
+((rc == 0)) || fail "alias dry run: rc ${rc}: $(out "${d}")"
+[[ "$(snapshot "${d}")" == "${before}" ]] || fail "the alias dry run changed files"
+hasnt "${d}/log" "systemctl restart" "alias dry run"
+hasnt "${d}/log" "systemctl reload" "alias dry run"
+has "${d}/out" "Would set SBOX_WEB_ALIAS in ${d}/sbox.conf."
+has "${d}/out" "Dry run: nothing was changed."
+printf 'SBOX_WEB_ALIAS=cdn.example.com\n' >>"${d}/sbox.conf"
+before=$(snapshot "${d}")
+run "${d}" -- hostname alias --clear --dry-run
+((rc == 0)) || fail "alias --clear dry run: rc ${rc}: $(out "${d}")"
+[[ "$(snapshot "${d}")" == "${before}" ]] || fail "the alias --clear dry run changed files"
+hasnt "${d}/log" "systemctl restart" "alias --clear dry run"
+has "${d}/out" "Would remove SBOX_WEB_ALIAS from ${d}/sbox.conf."
+has "${d}/out" "Dry run: nothing was changed."
+ok "alias: --dry-run changes nothing, setting and clearing"
+
+# $1 = scenario, $2 = primary, $3 = secondary name.
+both_names() {
+  local conf="$1/authelia/configuration.yml" name
+  [[ "$(site_names "$1")" == "$2 $3" ]] || fail "alias: server_name '$(site_names "$1")', expected '$2 $3'"
+  has "$1/nginx/sites-available/sbox.conf" "ssl_certificate     /etc/nginx/ssl/$2/fullchain.pem;"
+  for name in "$2" "$3"; do
+    grep -qx -- "      - \"${name}\"" "${conf}" || fail "alias: access_control lacks ${name}: $(cat "${conf}")"
+    grep -A2 -x -- "    - domain: \"${name}\"" "${conf}" >"$1/cookie" || fail "alias: no session cookie for ${name}"
+    grep -qx -- "      authelia_url: \"https://${name}/authelia\"" "$1/cookie" || fail "alias: authelia_url of ${name}"
+    grep -qx -- "      default_redirection_url: \"https://${name}/panel/\"" "$1/cookie" || fail "alias: redirection of ${name}"
+  done
+  rm -f "$1/cookie"
+  [[ "$(grep -c '^    - domain: ' "${conf}")" == 2 ]] || fail "alias: expected two session cookies"
+  grep -qx '    read: 16384' "${conf}" || fail "alias: Authelia read buffer"
+  grep -qx '    write: 16384' "${conf}" || fail "alias: Authelia write buffer"
+  has "${conf}" "issuer: \"$2\""
+  has "${conf}" "- \"https://$2/qui/api/auth/oidc/callback\""
+  hasnt "${conf}" "https://$3/qui/" "OpenID redirect URIs stay on the primary name"
+  has "$1/dash/config.toml" "allowed_hosts = [\"$2\", \"$3\"]"
+}
+
+d=$(new_dir alias)
+run "${d}" -- hostname alias CDN.Example.com
+((rc == 0)) || fail "alias set: rc ${rc}: $(out "${d}")"
+grep -qx 'SBOX_WEB_ALIAS=cdn.example.com' "${d}/sbox.conf" || fail "alias: sbox.conf"
+grep -qx 'SBOX_WEB_HOST=old.example.com' "${d}/sbox.conf" || fail "alias: SBOX_WEB_HOST changed"
+both_names "${d}" old.example.com cdn.example.com
+has "${d}/log" "nginx -t"
+has "${d}/log" "systemctl reload-or-restart nginx.service"
+has "${d}/log" "authelia validate-config"
+has "${d}/log" "systemctl restart authelia.service"
+has "${d}/out" "Active on both https://old.example.com/ and https://cdn.example.com/."
+has "${d}/out" "sudo sbox hostname alias --clear"
+has "${d}/out" "sbox hostname alias CDN.Example.com: done in"
+run "${d}" -- hostname alias
+has "${d}/out" "Secondary web hostname (SBOX_WEB_ALIAS): cdn.example.com"
+hasnt "${d}/out" "done in" "showing the alias is not timed"
+ok "alias: nginx, Authelia (16 KB buffers, both domains) and the dashboard serve both names"
+
+run "${d}" -- hostname
+((rc == 0)) || fail "status with alias: rc ${rc}: $(out "${d}")"
+has "${d}/out" "Everything names old.example.com."
+hasnt "${d}/out" "  ! "
+grep -Eq "SBOX_WEB_ALIAS: +cdn.example.com$" "${d}/out" || fail "status: alias row: $(out "${d}")"
+grep -Eq "nginx server_name: +old.example.com cdn.example.com$" "${d}/out" || fail "status: server_name row"
+grep -Eq "Authelia alias portal: +https://cdn.example.com/authelia$" "${d}/out" || fail "status: alias portal row"
+grep -Eq "dashboard allowed_hosts: +old.example.com, cdn.example.com$" "${d}/out" || fail "status: dashboard row"
+sed -i 's/^    server_name old.example.com cdn.example.com;$/    server_name old.example.com;/' "${d}/nginx/sites-available/sbox.conf"
+sed -i '/authelia_url: "https:\/\/cdn.example.com\/authelia"/d' "${d}/authelia/configuration.yml"
+sed -i 's/^allowed_hosts = .*/allowed_hosts = ["old.example.com"]/' "${d}/dash/config.toml"
+run "${d}" -- hostname
+has "${d}/out" "! nginx serves old.example.com, expected old.example.com cdn.example.com"
+has "${d}/out" "! Authelia has no cookie domain/portal for the secondary host name cdn.example.com."
+has "${d}/out" "! the dashboard accepts old.example.com, not old.example.com, cdn.example.com."
+ok "status: in line with an alias; marks nginx, Authelia and the dashboard when they drop it"
+
+sed -i 's/^SBOX_WEB_ALIAS=.*/SBOX_WEB_ALIAS=www.old.example.com/' "${d}/sbox.conf"
+run "${d}" -- hostname
+has "${d}/out" "! SBOX_WEB_ALIAS www.old.example.com overlaps the web host old.example.com and is ignored"
+run "${d}" -- hostname alias
+has "${d}/out" "It is ignored: it overlaps the web host old.example.com."
+ok "a hand-set overlapping alias is ignored and marked"
+
+# A rename keeps an alias that still fits, and drops one that no longer does.
+d=$(new_dir aliasrename)
+run "${d}" -- hostname alias cdn.example.com
+((rc == 0)) || fail "alias rename setup: $(out "${d}")"
+run "${d}" -- hostname set new.example.com --no-letsencrypt
+((rc == 0)) || fail "rename with alias: rc ${rc}: $(out "${d}")"
+grep -qx 'SBOX_WEB_ALIAS=cdn.example.com' "${d}/sbox.conf" || fail "rename: the alias was dropped"
+both_names "${d}" new.example.com cdn.example.com
+run "${d}" -- hostname
+has "${d}/out" "Everything names new.example.com."
+# The alias becomes the primary name, its parent domain, its subdomain.
+for case in "cdn.example.com cdn.example.com" "cdn.example.net example.net" "cdn.example.org sub.cdn.example.org"; do
+  read -r name new <<<"${case}"
+  run "${d}" -- hostname alias "${name}"
+  ((rc == 0)) || fail "alias ${name}: rc ${rc}: $(out "${d}")"
+  run "${d}" -- hostname set "${new}" --no-letsencrypt
+  ((rc == 0)) || fail "rename to ${new}: rc ${rc}: $(out "${d}")"
+  has "${d}/out" "Cleared SBOX_WEB_ALIAS ${name} because it conflicts with the new host name ${new}."
+  hasnt "${d}/sbox.conf" "SBOX_WEB_ALIAS"
+  [[ "$(site_names "${d}")" == "${new}" ]] || fail "rename to ${new}: server_name $(site_names "${d}")"
+  [[ "$(grep -c '^    - domain: ' "${d}/authelia/configuration.yml")" == 1 ]] || fail "rename to ${new}: cookies"
+  has "${d}/dash/config.toml" "allowed_hosts = [\"${new}\"]"
+done
+ok "hostname set keeps a sibling alias and clears one equal to, above or below the new name"
+
+d=$(new_dir aliasclear)
+run "${d}" -- hostname alias cdn.example.com
+((rc == 0)) || fail "alias clear setup: $(out "${d}")"
+: >"${d}/log"
+run "${d}" -- hostname alias --clear
+((rc == 0)) || fail "alias --clear: rc ${rc}: $(out "${d}")"
+hasnt "${d}/sbox.conf" "SBOX_WEB_ALIAS"
+grep -qx 'SBOX_WEB_HOST=old.example.com' "${d}/sbox.conf" || fail "alias --clear: SBOX_WEB_HOST"
+[[ "$(site_names "${d}")" == old.example.com ]] || fail "alias --clear: server_name $(site_names "${d}")"
+hasnt "${d}/authelia/configuration.yml" "cdn.example.com"
+[[ "$(grep -c '^    - domain: ' "${d}/authelia/configuration.yml")" == 1 ]] || fail "alias --clear: cookies"
+grep -qx '      - "old.example.com"' "${d}/authelia/configuration.yml" || fail "alias --clear: access_control"
+has "${d}/dash/config.toml" 'allowed_hosts = ["old.example.com"]'
+has "${d}/log" "systemctl reload-or-restart nginx.service"
+has "${d}/log" "systemctl restart authelia.service"
+has "${d}/out" "Removed the secondary web hostname cdn.example.com."
+before=$(snapshot "${d}")
+: >"${d}/log"
+run "${d}" -- hostname alias --clear
+((rc == 0)) || fail "second --clear: rc ${rc}"
+has "${d}/out" "No secondary web hostname is set."
+[[ "$(snapshot "${d}")" == "${before}" && ! -s "${d}/log" ]] || fail "second --clear did something: $(cat "${d}/log")"
+ok "alias --clear restores the single-name configs; a second one is a no-op"
 
 # --- sbox-le-install.sh's arguments (the real script; usage checks only) -------------------
 le_rc() { # $1 expected rc; the rest the arguments

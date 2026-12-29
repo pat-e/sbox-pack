@@ -454,6 +454,37 @@ sbox_conf_set() {
   mv -f "${tmp}" "${file}"
 }
 
+# sbox_conf_unset <key> [file]: drop the KEY= line(s), rewritten like
+# sbox_conf_set does it (atomic, same mode and owner, never through a link).
+sbox_conf_unset() {
+  local key=$1 file=${2:-${SBOX_CONF}}
+  [[ "${key}" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "refusing config key ${key}"
+  if sbox_dry_run; then
+    log "Would remove ${key} from ${file}."
+    return 0
+  fi
+  [[ ! -L "${file}" ]] || die "refusing to rewrite ${file}: it is a symlink"
+  [[ -f "${file}" ]] || return 0
+  local tmp line found=0
+  tmp=$(mktemp "$(dirname "${file}")/.tmp.XXXXXX")
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ "${line}" == "${key}="* ]]; then
+      found=1
+      continue
+    fi
+    printf '%s\n' "${line}" >>"${tmp}"
+  done <"${file}"
+  if ((found == 0)); then
+    rm -f -- "${tmp}"
+    return 0
+  fi
+  chmod --reference="${file}" "${tmp}"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    chown --reference="${file}" "${tmp}"
+  fi
+  mv -f "${tmp}" "${file}"
+}
+
 master_user() {
   local name
   if ! name=$(sbox_conf_get SBOX_MASTER); then

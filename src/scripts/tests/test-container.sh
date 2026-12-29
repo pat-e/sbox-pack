@@ -434,6 +434,28 @@ install -m 0440 -o authelia -g authelia /root/auconf.keep /etc/authelia/configur
 rm -f /root/sec.keep /root/jwks.keep /root/auconf.keep /tmp/mig35.out
 ok "migration 0035: old secrets kept, OIDC secrets and key made once, config valid, idempotent; migration 0049: only qui's client added, idempotent"
 
+# Migration 0050 on a server with Authelia's default buffers, then a secondary
+# web hostname: Authelia's and nginx's own checks accept both configurations.
+au=/etc/authelia/configuration.yml
+avalid() { runuser -u authelia -- authelia validate-config --config $au >/dev/null 2>&1; }
+buffers() { grep -qx '    read: 16384' $au && grep -qx '    write: 16384' $au; }
+buffers || fail "configuration.yml lacks the 16384-byte buffers"
+cp -a $au /root/auconf.keep
+sed -i -E '/^  buffers:$/,+2d' $au
+if buffers; then fail "test setup: the buffers are still there"; fi
+bash /opt/sbox-pack/scripts/migrations/0050-authelia-buffers.sh </dev/null >/tmp/mig50.out 2>&1 || { tail -n 20 /tmp/mig50.out; fail "migration 0050"; }
+buffers && avalid || fail "migration 0050 did not restore the buffers in a valid configuration"
+sbox hostname alias cdn.example.com >/tmp/alias.out 2>&1 || { tail -n 20 /tmp/alias.out; fail "sbox hostname alias"; }
+grep -qx '    - domain: "cdn.example.com"' $au && avalid || fail "authelia validate-config with a secondary web hostname"
+grep -qx "    server_name $host cdn.example.com;" /etc/nginx/sites-available/sbox.conf && nginx -t 2>/dev/null || fail "nginx with a secondary web hostname"
+grep -qx "allowed_hosts = \[\"$host\", \"cdn.example.com\"\]" /etc/sbox-dash/config.toml || fail "dashboard allowed_hosts with a secondary web hostname"
+sbox hostname alias --clear >/tmp/alias.out 2>&1 || { tail -n 20 /tmp/alias.out; fail "sbox hostname alias --clear"; }
+if grep -rqF cdn.example.com $au /etc/nginx/sites-available/sbox.conf /etc/sbox-dash/config.toml /etc/sbox-pack/sbox.conf; then fail "sbox hostname alias --clear left the name behind"; fi
+avalid && nginx -t 2>/dev/null || fail "configurations after sbox hostname alias --clear"
+cmp -s $au /root/auconf.keep || fail "configuration.yml after --clear differs from before the alias"
+rm -f /root/auconf.keep /tmp/mig50.out /tmp/alias.out
+ok "migration 0050: 16 KB Authelia buffers; secondary web hostname set and cleared, valid for Authelia and nginx"
+
 # Every app location in the repo, loaded together (as with every app
 # installed): nginx -t, then each one's auth as its comment states it.
 # Nothing listens behind them, so a location without auth answers 502 (or its

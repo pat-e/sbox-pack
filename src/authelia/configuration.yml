@@ -11,6 +11,12 @@ theme: auto
 
 server:
   address: "tcp://127.0.0.1:9091/authelia"
+  # Request headers must fit here. The default 4096 bytes is too small for a
+  # long proxied URL plus cookies (qui's SSE stream, sent on by nginx's
+  # auth_request): Authelia answers 431 and nginx turns that into a 500.
+  buffers:
+    read: 16384
+    write: 16384
   endpoints:
     authz:
       auth-request:
@@ -46,7 +52,8 @@ authentication_backend:
 access_control:
   default_policy: deny
   rules:
-    - domain: "@HOST@"
+    - domain:
+@ACCESS_DOMAINS@
       policy: "@POLICY@"
       subject:
         - "group:admins"
@@ -58,10 +65,10 @@ session:
   inactivity: "1h"
   expiration: "12h"
   remember_me: "30d"
+  # One entry per web host name: the primary one and, when set, the secondary
+  # one (sudo sbox hostname alias). Each has its own login session.
   cookies:
-    - domain: "@HOST@"
-      authelia_url: "https://@HOST@/authelia"
-      default_redirection_url: "https://@HOST@/panel/"
+@SESSION_COOKIES@
 
 # OpenID Connect provider (single sign-on for apps that have their own login,
 # currently SFTPGo and qui). Clients get their secret as a PBKDF2 digest here; the

@@ -15,7 +15,9 @@
 # email), vsftpd's certificate, the dashboard's allowed_hosts, SFTPGo's and
 # qui's OpenID Connect settings, the WireGuard endpoint and ~/rtorrent-door.txt.
 # `sbox hostname` shows them side by side; `sudo sbox hostname set <host>`
-# renames all of them in one run (a server moved to another name). Lives in
+# renames all of them in one run (a server moved to another name).
+# `sudo sbox hostname alias <host>` adds one secondary web host name
+# (SBOX_WEB_ALIAS) that nginx, Authelia and the dashboard serve too. Lives in
 # this library so servers get it with sbox update, without a new core file.
 # ---------------------------------------------------------------------------
 
@@ -344,7 +346,7 @@ _sbox_cert_describe() {
 # the caller may not read is reported as such (sudo shows everything).
 sbox_hostname_status() {
   local -a drift=()
-  local os fqdn own sbox_host web expect_short env_file env_host auth_host_env
+  local os fqdn own sbox_host web expect_short env_file env_host auth_host_env raw_alias web_alias
   _row() { printf '  %-26s %s\n' "$1" "$2"; }
   _bad() {
     drift+=("$1")
@@ -355,6 +357,8 @@ sbox_hostname_status() {
   own=$(sbox_hosts_own_line)
   sbox_host=$(sbox_conf_get SBOX_HOSTNAME 2>/dev/null || true)
   web=$(sbox_conf_get SBOX_WEB_HOST 2>/dev/null || true)
+  raw_alias=$(sbox_conf_get SBOX_WEB_ALIAS 2>/dev/null || true)
+  web_alias=$(sbox_web_alias "$(sbox_web_host)")
 
   printf 'Operating system\n'
   _row "static host name:" "${os:-(unknown)}"
@@ -367,6 +371,10 @@ sbox_hostname_status() {
   printf '\nsbox-pack settings (%s)\n' "${SBOX_CONF}"
   _row "SBOX_HOSTNAME:" "${sbox_host:-(not set)}"
   _row "SBOX_WEB_HOST:" "${web:-(not set)}"
+  [[ -z "${raw_alias}" ]] || _row "SBOX_WEB_ALIAS:" "${raw_alias}"
+  if [[ -n "${raw_alias}" && -z "${web_alias}" ]]; then
+    _bad "SBOX_WEB_ALIAS ${raw_alias} overlaps the web host $(sbox_web_host) and is ignored (sudo sbox hostname alias --clear)."
+  fi
   if [[ -n "${sbox_host}" && -n "${os}" && "${os,,}" != "${sbox_host,,}" ]]; then
     _bad "OS host name ${os} differs from SBOX_HOSTNAME ${sbox_host}."
   fi
@@ -424,11 +432,12 @@ sbox_hostname_status() {
     printf '\nWeb and TLS\n'
     local site="${SBOX_NGINX_DIR}/sites-available/sbox.conf" server_name="" name dir used
     if [[ -r "${site}" ]]; then
-      server_name=$(awk '$1 == "server_name" && $2 != "_;" { sub(/;$/, "", $2); print $2; exit }' "${site}")
+      server_name=$(awk '$1 == "server_name" && $2 != "_;" { $1 = ""; sub(/^ +/, ""); sub(/;[[:space:]]*$/, ""); print; exit }' "${site}")
     fi
     _row "nginx server_name:" "${server_name:-(not found in ${site})}"
-    if [[ -n "${server_name}" && "${server_name}" != "${web}" ]]; then
-      _bad "nginx serves ${server_name}, but SBOX_WEB_HOST is ${web}."
+    local expect_sn="${web}${web_alias:+ ${web_alias}}"
+    if [[ -n "${server_name}" && "${server_name}" != "${expect_sn}" ]]; then
+      _bad "nginx serves ${server_name}, expected ${expect_sn} (SBOX_WEB_HOST${web_alias:+ and SBOX_WEB_ALIAS})."
     fi
     _row "certificate:" "${web}: $(_sbox_cert_describe "${web}")"
     if [[ -d "${SBOX_NGINX_SSL}" ]]; then
@@ -444,14 +453,24 @@ sbox_hostname_status() {
     fi
     if [[ -f "${SBOX_AUTHELIA_CONF}" ]]; then
       if [[ -r "${SBOX_AUTHELIA_CONF}" ]]; then
-        local a_url a_issuer want
+        local a_urls a_url a_issuer want
         want=$(sbox_authelia_host "${web}")
-        a_url=$(sed -n 's/^[[:space:]]*authelia_url:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "${SBOX_AUTHELIA_CONF}" | head -n 1)
+        # One portal per cookie domain; the primary host's comes first.
+        a_urls=$(sed -n 's/^[[:space:]]*authelia_url:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "${SBOX_AUTHELIA_CONF}")
+        a_url=${a_urls%%$'\n'*}
         a_issuer=$(sed -n 's/^[[:space:]]*issuer:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "${SBOX_AUTHELIA_CONF}" | head -n 1)
         _row "Authelia portal:" "${a_url:-(not found)}"
         _row "Authelia TOTP issuer:" "${a_issuer:-(not found)}"
-        if [[ "${a_url}" != "https://${want}/authelia" ]]; then
+        if ! grep -qxF "https://${want}/authelia" <<<"${a_urls}"; then
           _bad "Authelia's cookie domain/portal is ${a_url:-unset}, expected https://${want}/authelia."
+        fi
+        if [[ -n "${web_alias}" ]]; then
+          if grep -qxF "https://${web_alias}/authelia" <<<"${a_urls}"; then
+            _row "Authelia alias portal:" "https://${web_alias}/authelia"
+          else
+            _row "Authelia alias portal:" "(not found)"
+            _bad "Authelia has no cookie domain/portal for the secondary host name ${web_alias}."
+          fi
         fi
       else
         _row "Authelia:" "(run with sudo to read ${SBOX_AUTHELIA_CONF})"
@@ -462,8 +481,9 @@ sbox_hostname_status() {
         local allowed
         allowed=$(sed -n 's/^allowed_hosts = \[\(.*\)\]$/\1/p' "${SBOX_DASH_CONFIG}" | tr -d '"')
         _row "dashboard allowed_hosts:" "${allowed:-(not found)}"
-        if [[ "${allowed}" != "${web}" ]]; then
-          _bad "the dashboard accepts ${allowed:-nothing}, not ${web}."
+        local expect_allowed="${web}${web_alias:+, ${web_alias}}"
+        if [[ "${allowed}" != "${expect_allowed}" ]]; then
+          _bad "the dashboard accepts ${allowed:-nothing}, not ${expect_allowed}."
         fi
       else
         _row "dashboard allowed_hosts:" "(cannot read ${SBOX_DASH_CONFIG})"
@@ -614,6 +634,17 @@ sbox_hostname_set() {
     sbox_conf_set SBOX_WEB_HOST "${new_host}"
   fi
   done_items+=("${SBOX_CONF}: SBOX_HOSTNAME, SBOX_WEB_HOST")
+  # A secondary web host name stays, unless the new name makes it a duplicate
+  # or a parent/child of the primary one (Authelia would reject that).
+  local web_alias
+  web_alias=$(sbox_conf_get SBOX_WEB_ALIAS 2>/dev/null || true)
+  if [[ -n "${web_alias}" ]] &&
+    { sbox_authelia_domains_overlap "${web_alias}" "${new_host}" ||
+      sbox_authelia_domains_overlap "${web_alias}" "$(sbox_authelia_host "${new_host}")"; }; then
+    sbox_conf_unset SBOX_WEB_ALIAS
+    log "Cleared SBOX_WEB_ALIAS ${web_alias} because it conflicts with the new host name ${new_host}."
+    done_items+=("${SBOX_CONF}: SBOX_WEB_ALIAS ${web_alias} cleared (it conflicts with ${new_host})")
+  fi
 
   # --- 5. ~/docker/.env (containers' host name) --------------------------------
   local env_file="" docker_on=0 app uses st
@@ -830,4 +861,90 @@ _sbox_hostname_old_cert() {
   if [[ -x "$(sbox_root)/scripts/sbox-health" ]] && ! sbox_dry_run; then
     "$(sbox_root)/scripts/sbox-health" >/dev/null 2>&1 || true
   fi
+}
+
+# What depends on SBOX_WEB_ALIAS, rendered again for the web host.
+_sbox_hostname_alias_apply() {
+  local web=$1
+  sbox_nginx_render_site "${web}"
+  sbox_nginx_reload
+  if [[ -f "${SBOX_AUTHELIA_CONF}" ]]; then
+    sbox_authelia_render_config "${web}"
+    sbox_systemctl restart authelia.service
+    if sbox_systemd_running && ! sbox_dry_run; then
+      _sbox_wait_url "http://127.0.0.1:9091/authelia/api/health" 30 || warn "Authelia did not answer on its health URL within 30 s (see: journalctl -u authelia)."
+    fi
+  fi
+  sbox_dash_refresh
+}
+
+# sbox hostname alias [<host> | --clear]: show, set or remove the secondary web
+# host name, e.g. a CDN name next to a primary name that stays DNS-only for
+# SSH, FTP and WireGuard. Only nginx's server_name, Authelia's domains and the
+# dashboard's allowed_hosts follow it; the certificate and everything else
+# stay on SBOX_WEB_HOST. Showing is read-only and needs no root.
+sbox_hostname_alias() {
+  local arg=${1:-} web current name label
+  local -a labels=()
+  current=$(sbox_conf_get SBOX_WEB_ALIAS 2>/dev/null || true)
+  web=$(sbox_web_host)
+
+  if [[ -z "${arg}" ]]; then
+    if [[ -z "${current}" ]]; then
+      printf 'No secondary web hostname is set.\n'
+    else
+      printf 'Secondary web hostname (SBOX_WEB_ALIAS): %s\n' "${current}"
+      if [[ -z "$(sbox_web_alias "${web}")" ]]; then
+        printf 'It is ignored: it overlaps the web host %s.\n' "${web}"
+      fi
+    fi
+    return 0
+  fi
+
+  if [[ "${arg}" == --clear ]]; then
+    sbox_require_root "sbox hostname alias --clear"
+    sbox_marker_installed nginx || die "sbox hostname alias needs the nginx app (sudo sbox install nginx). Nothing was changed."
+    if [[ -z "${current}" ]]; then
+      log "No secondary web hostname is set."
+      return 0
+    fi
+    sbox_conf_unset SBOX_WEB_ALIAS
+    _sbox_hostname_alias_apply "${web}"
+    if sbox_dry_run; then
+      log "Dry run: nothing was changed."
+    else
+      log "Removed the secondary web hostname ${current}. The server answers as ${web}."
+    fi
+    return 0
+  fi
+
+  # Every check before anything changes.
+  sbox_require_root "sbox hostname alias"
+  name=${arg,,}
+  if sbox_is_ip_address "${name}"; then
+    usage_error "${name} is an IP address; the secondary web hostname must be a name."
+  fi
+  sbox_hostname_ok "${name}" || usage_error "${name} is not a valid host name (letters, digits, hyphens; labels separated by single dots)."
+  IFS=. read -r -a labels <<<"${name}"
+  for label in "${labels[@]}"; do
+    [[ "${label}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || usage_error "${name}: label '${label}' is not valid (1-63 letters, digits or hyphens, not starting or ending with a hyphen)."
+  done
+  [[ "${name}" == *.* ]] || usage_error "${name} has no dot; Authelia needs one in a cookie domain."
+  sbox_marker_installed nginx || die "sbox hostname alias needs the nginx app (sudo sbox install nginx). Nothing was changed."
+  if sbox_authelia_domains_overlap "${name}" "${web}" ||
+    sbox_authelia_domains_overlap "${name}" "$(sbox_authelia_host "${web}")"; then
+    usage_error "${name} conflicts with the web host ${web}: Authelia's cookie domains cannot be the same name or a parent/child pair. Use a sibling name (cdn.example.com next to www.example.com) or another domain."
+  fi
+
+  sbox_conf_set SBOX_WEB_ALIAS "${name}"
+  _sbox_hostname_alias_apply "${web}"
+  if sbox_dry_run; then
+    log "Dry run: nothing was changed."
+    return 0
+  fi
+  printf '\nSecondary web hostname: %s\n' "${name}"
+  printf '  - Active on both https://%s/ and https://%s/. Authelia keeps a separate login session per host name; an existing TOTP works on both; the dashboard accepts both.\n' "${web}" "${name}"
+  printf "  - The TLS certificate stays %s's (enough for Cloudflare SSL/TLS mode Full; Full (Strict) needs a certificate that covers %s).\n" "${web}" "${name}"
+  printf '  - OpenID Connect apps (SFTPGo WebClient, qui) send the sign-in to %s; SFTPGo public share links (/sftpgo/web/client/pubshares/...) work directly on %s.\n' "${web}" "${name}"
+  printf '  - Remove it any time with: sudo sbox hostname alias --clear\n'
 }

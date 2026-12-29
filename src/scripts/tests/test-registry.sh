@@ -273,6 +273,36 @@ if ( sbox_conf_set C 3 "${work}/link.env" >/dev/null 2>&1 ); then
 fi
 ok "config file modes"
 
+printf '%s\n' '# keep me' 'A=1' 'DROP=x' 'DROPPED=y' >"${work}/unset.env"
+chmod 0600 "${work}/unset.env"
+sbox_conf_unset DROP "${work}/unset.env"
+[[ "$(cat "${work}/unset.env")" == $'# keep me\nA=1\nDROPPED=y' ]] || fail "sbox_conf_unset: $(cat "${work}/unset.env")"
+[[ "$(stat -c %a "${work}/unset.env")" == 600 ]] || fail "sbox_conf_unset changed the file mode"
+sbox_conf_unset DROP "${work}/unset.env"
+sbox_conf_unset DROP "${work}/no-such.env"
+[[ ! -e "${work}/no-such.env" ]] || fail "sbox_conf_unset created a file"
+SBOX_DRY_RUN=1 sbox_conf_unset A "${work}/unset.env" >/dev/null 2>&1
+grep -qx 'A=1' "${work}/unset.env" || fail "sbox_conf_unset changed a file in a dry run"
+ln -s "${work}/unset.env" "${work}/unset-link.env"
+if ( sbox_conf_unset A "${work}/unset-link.env" >/dev/null 2>&1 ); then
+  fail "sbox_conf_unset rewrote a symlink"
+fi
+if ( sbox_conf_unset 'A.*' "${work}/unset.env" >/dev/null 2>&1 ); then
+  fail "sbox_conf_unset accepted a bad key"
+fi
+if compgen -G "${work}/.tmp.*" >/dev/null; then fail "sbox_conf_unset left a temporary file"; fi
+ok "config key removal"
+
+for pair in "example.com Example.COM" "www.example.com example.com" "example.com a.b.example.com"; do
+  read -r a b <<<"${pair}"
+  sbox_authelia_domains_overlap "${a}" "${b}" || fail "${a} and ${b} must overlap"
+done
+for pair in "cdn.example.com www.example.com" "badexample.com example.com" "example.com example.net"; do
+  read -r a b <<<"${pair}"
+  if sbox_authelia_domains_overlap "${a}" "${b}"; then fail "${a} and ${b} must not overlap"; fi
+done
+ok "Authelia cookie domain overlap"
+
 mkdir -p "${work}/apt/sources.list.d"
 cat >"${work}/apt/sources.list.d/debian.sources" <<'EOF'
 Types: deb

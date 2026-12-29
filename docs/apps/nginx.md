@@ -8,9 +8,9 @@ The `nginx` app owns the server's single site and bare-metal **Authelia** authen
 | `nginx/snippets/*.conf` | `/etc/nginx/snippets/` | TLS params, proxy headers, Authelia `auth_request` (`auth.conf`), Authelia portal & authz target (`authelia-location.conf`), ACME challenge, speedtest headers, optional website proxy |
 | `nginx/conf.d/*.conf` | `/etc/nginx/conf.d/` | `http`-level maps, rate-limit zones, Cloudflare real-IP restoration (`sbox-cloudflare.conf`), speedtest upload sink |
 | `nginx/apps/<app>.conf` | `/etc/nginx/apps/<app>.conf` | Per-app `location` blocks included by the 443 server (`nginx/templates/` holds version-specific variants installed in their place, e.g. `sabnzbd-5.2.conf`) |
-| `authelia/configuration.yml` | `/etc/authelia/configuration.yml` (`0440 authelia:authelia`) | Bare-metal Authelia config (`127.0.0.1:9091`, subpath `/authelia`, `one_factor` or `two_factor` policy, 30d Remember Me) |
+| `authelia/configuration.yml` | `/etc/authelia/configuration.yml` (`0440 authelia:authelia`) | Bare-metal Authelia config (`127.0.0.1:9091`, subpath `/authelia`, 16 KB read/write header buffers, `one_factor` or `two_factor` policy, 30d Remember Me) |
 
-Debian's `default` site is disabled (its file stays in `sites-available/`). TLS certificates are read from `/etc/nginx/ssl/<host>/{fullchain,key}.pem` (a self-signed placeholder until Let's Encrypt runs; the deploy hook `/etc/letsencrypt/renewal-hooks/deploy/sbox-deploy` copies renewed certs here and reloads nginx).
+Debian's `default` site is disabled (its file stays in `sites-available/`). TLS certificates are read from `/etc/nginx/ssl/<host>/{fullchain,key}.pem` (a self-signed placeholder until Let's Encrypt runs; the deploy hook `/etc/letsencrypt/renewal-hooks/deploy/sbox-deploy` copies renewed certs here and reloads nginx). To serve the same site and Authelia login on a second hostname (for example, a Cloudflare-proxied CDN name alongside a DNS-only primary hostname), use `sudo sbox hostname alias <host>` — see [Secondary web hostname](../guide.md#secondary-web-hostname-cdn--cloudflare-proxy).
 
 ## Authelia authentication and exceptions
 
