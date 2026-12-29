@@ -197,18 +197,20 @@ Manual follow-ups printed at the end: Syncthing's existing device name (`Actions
 If you want to keep your primary hostname DNS-only (so SSH, FTP, WireGuard, and direct traffic keep hitting the server IP) while also reaching the web apps through a proxied CDN hostname (such as Cloudflare), register one secondary web hostname with `sbox hostname alias`:
 
 ```bash
-sbox hostname alias                            # show the current secondary hostname (if any)
-sudo sbox hostname alias cdn.example.com       # serve web apps, Authelia, and the dashboard on both names
+sbox hostname alias                                      # show the current secondary hostname (if any)
+sudo sbox hostname alias cdn.example.com                 # configure both names and add the alias to Let's Encrypt
+sudo sbox hostname alias --nossl cdn.example.com         # configure both names, keep the primary certificate as-is
 sudo sbox hostname alias cdn.example.com --dry-run
-sudo sbox hostname alias --clear               # remove the secondary hostname
+sudo sbox hostname alias --clear                         # remove the alias (and drop it from Let's Encrypt)
+sudo sbox hostname alias --clear --nossl                 # remove the alias without touching the certificate
 ```
 
-`sudo sbox hostname alias <host>` saves `SBOX_WEB_ALIAS` in `/etc/sbox-pack/sbox.conf` and updates nginx (`server_name`), Authelia (`access_control` and a second `session.cookies` entry), and the dashboard (`allowed_hosts`) so both `https://<primary>/` and `https://<alias>/` work side by side. `sbox hostname` checks both names for drift, and `sudo sbox hostname set <new-host>` keeps a non-overlapping alias (or clears it if the new primary name conflicts with it).
+`sudo sbox hostname alias <host>` saves `SBOX_WEB_ALIAS` in `/etc/sbox-pack/sbox.conf` and updates nginx (`server_name`), Authelia (`access_control` and a second `session.cookies` entry), and the dashboard (`allowed_hosts`) so both `https://<primary>/` and `https://<alias>/` work side by side. `sbox hostname` checks both names for drift (and reports whether the certificate covers the alias), and `sudo sbox hostname set <new-host>` keeps a non-overlapping alias (or clears it if the new primary name conflicts with it).
 
 Notes and constraints:
 - **Domain rules:** `<host>` must contain a dot and cannot be the same domain, a parent domain, or a subdomain of the primary web host (Authelia rejects overlapping cookie domains; a sibling name like `cdn.example.com` next to `box.example.com` or a different domain works).
 - **Sessions & 2FA:** Authelia keeps a separate browser login session per hostname; your existing password and TOTP authenticator entry work on both.
-- **TLS certificate:** nginx keeps using the primary hostname's certificate. Behind Cloudflare, that works with SSL/TLS mode **Full** (**Full (Strict)** requires a certificate that covers the alias hostname as well).
+- **Let's Encrypt certificate:** when the primary hostname already has a Let's Encrypt certificate, `sudo sbox hostname alias <host>` expands that same certificate (`--cert-name <primary>`) via HTTP-01 to cover both names (so direct access and Cloudflare SSL/TLS **Full (Strict)** work), and `--clear` shrinks it back to the primary name only. If HTTP-01 validation fails (for example, Cloudflare *Always Use HTTPS* or *Bot Fight Mode* blocking `/.well-known/acme-challenge/`), the alias still stays active on the primary hostname's certificate (sufficient for Cloudflare SSL/TLS **Full**) and exits `1` so you can retry later. Pass `--nossl` (or `--no-ssl`) to skip Let's Encrypt completely; note that `--clear --nossl` leaves the removed name in the certificate until you refresh it with `sudo sbox install letsencrypt` (or `sudo /opt/sbox-pack/letsencrypt/sbox-le-install.sh --no-alias` if an alias cannot pass HTTP-01).
 - **OpenID Connect apps:** SFTPGo's WebClient and `qui` redirect OIDC sign-in to the primary hostname. SFTPGo public share links (`/sftpgo/web/client/pubshares/...`) bypass Authelia and stream directly over the secondary hostname (handy for `mpv` / VLC when direct ISP routing is congested).
 
 ### Backing up and migrating Docker apps

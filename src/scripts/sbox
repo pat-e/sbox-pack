@@ -237,11 +237,17 @@ all the same, with a self-signed certificate), 2 usage.
 
 Optional (advanced): one secondary web hostname, e.g. a CDN name, serving the
 web apps, the login and the dashboard next to the primary one:
-       sbox hostname alias                              show it
-       sudo sbox hostname alias <host> [--dry-run]      set it
-       sudo sbox hostname alias --clear [--dry-run]     remove it
+       sbox hostname alias                                      show it
+       sudo sbox hostname alias [--nossl] <host> [--dry-run]    set it
+       sudo sbox hostname alias --clear [--nossl] [--dry-run]   remove it
 <host> needs a dot and must not be a parent or subdomain of the primary name.
-The certificate stays the primary name's.
+When the primary name has a Let's Encrypt certificate, setting the alias adds
+<host> to that certificate and --clear takes it out again. For this, <host>
+must reach this server on port 80 (directly or through a CDN). If Let's
+Encrypt fails, the alias is set or removed all the same (exit 1).
+--nossl            do not touch the certificate (--no-ssl is the same). The
+                   primary name's certificate is enough for Cloudflare SSL/TLS
+                   mode Full, not for Full (Strict).
 EOF
 }
 
@@ -424,7 +430,7 @@ cmd_hostname() {
       ;;
     alias)
       shift
-      local target=""
+      local target="" ssl_mode=ssl
       while (($#)); do
         case "$1" in
           -h | --help)
@@ -432,6 +438,7 @@ cmd_hostname() {
             return 0
             ;;
           --dry-run) export SBOX_DRY_RUN=1 ;;
+          --nossl | --no-ssl) ssl_mode=nossl ;;
           --clear)
             [[ -z "${target}" ]] || usage_error "sbox hostname alias takes one host name or --clear"
             target=--clear
@@ -445,7 +452,8 @@ cmd_hostname() {
         esac
         shift
       done
-      sbox_hostname_alias "${target}"
+      [[ "${ssl_mode}" == ssl || -n "${target}" ]] || usage_error "--nossl needs a host name or --clear"
+      sbox_hostname_alias "${target}" "${ssl_mode}"
       ;;
     *) usage_error "unknown hostname command: ${sub} (expected: status, set or alias)" ;;
   esac

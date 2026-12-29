@@ -10,8 +10,14 @@
 #
 # What it does:
 #   1. copies fullchain.pem and privkey.pem to
-#      /etc/nginx/ssl/<first domain>/{fullchain,key}.pem (atomic; key 0600).
+#      /etc/nginx/ssl/<host>/{fullchain,key}.pem (atomic; key 0600).
 #      nginx and vsftpd read only these copies, never /etc/letsencrypt/live.
+#      <host> is the lineage's name (the folder in /etc/letsencrypt/live):
+#      sbox-le-install.sh always passes --cert-name <host>. It is not taken
+#      from RENEWED_DOMAINS, because a certificate with a secondary name
+#      (SAN) may list that one first (certbot sorts the names), which would
+#      copy the renewed certificate to a folder nothing reads. Only when the
+#      lineage name is not a host name, the first domain is used.
 #   2. nginx -t, then reloads nginx (running connections are not dropped)
 #   3. restarts vsftpd if it runs. vsftpd loads the certificate once, at
 #      start, and hands that copy to every new session: neither a reload
@@ -39,8 +45,10 @@ fi
 lineage=${RENEWED_LINEAGE:-}
 domains=${RENEWED_DOMAINS:-}
 [[ -n "${lineage}" && -d "${lineage}" ]] || die "RENEWED_LINEAGE is not a directory. certbot sets it; see the header of this file."
-host=${domains%% *}
-[[ "${host}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "RENEWED_DOMAINS does not start with a host name: '${domains}'"
+host_re='^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+host=$(basename "${lineage%/}")
+[[ "${host}" =~ ${host_re} ]] || host=${domains%% *}
+[[ "${host}" =~ ${host_re} ]] || die "no host name: neither the name of ${lineage} nor RENEWED_DOMAINS ('${domains}') gives one"
 [[ -f "${lineage}/fullchain.pem" && -f "${lineage}/privkey.pem" ]] || die "${lineage} has no fullchain.pem/privkey.pem"
 
 ssl_dir=${SBOX_SSL_DIR:-/etc/nginx/ssl}

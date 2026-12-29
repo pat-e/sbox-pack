@@ -12,7 +12,9 @@
 # "<state> <hostname>" files), whiptail. The tree is a copy of src/ with
 # stubs for sbox-health, sbox-docker-status and sbox-le-install.sh.
 # openssl and python3 are the real ones. sbox_hosts_update is tested on its
-# own on several /etc/hosts shapes.
+# own on several /etc/hosts shapes. The real sbox-le-install.sh is run for its
+# arguments and dry run, the real certbot deploy hook (sbox-deploy) for the
+# folder it copies to.
 #
 # No root, no network. Exit codes: 0 ok, 1 a test failed.
 
@@ -120,8 +122,14 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
   -subj "/CN=Test CA" -keyout "${certs}/ca.key" -out "${certs}/ca.pem" >/dev/null 2>&1
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=old.example.com" \
   -keyout "${certs}/le-key.pem" -out "${certs}/le.csr" >/dev/null 2>&1
-openssl x509 -req -in "${certs}/le.csr" -CA "${certs}/ca.pem" -CAkey "${certs}/ca.key" -CAcreateserial \
-  -days 30 -out "${certs}/le-fullchain.pem" >/dev/null 2>&1
+le_sign() { # $1 output file, $2 subjectAltName
+  printf 'subjectAltName=%s\n' "$2" >"${certs}/san.ext"
+  openssl x509 -req -in "${certs}/le.csr" -CA "${certs}/ca.pem" -CAkey "${certs}/ca.key" -CAcreateserial \
+    -days 30 -extfile "${certs}/san.ext" -out "$1" >/dev/null 2>&1
+}
+le_sign "${certs}/le-fullchain.pem" DNS:old.example.com
+le_sign "${certs}/le-san-fullchain.pem" DNS:old.example.com,DNS:cdn.example.com
+le_sign "${certs}/le-lookalike.pem" DNS:old.example.com,DNS:cdn.example.com.evil.example.org
 # Authelia's OpenID signing key: generated here, so no key material sits in
 # this file (check.sh's secret scan).
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${certs}/jwks.pem" >/dev/null 2>&1
@@ -218,10 +226,11 @@ run "${d}" -- hostname --help
 ((rc == 0)) || fail "hostname --help: rc ${rc}"
 has "${d}/out" "Usage: sbox hostname [status]"
 has "${d}/out" "--remove-old-cert"
-has "${d}/out" "sudo sbox hostname alias <host> [--dry-run]"
+has "${d}/out" "sudo sbox hostname alias [--nossl] <host> [--dry-run]"
 run "${d}" -- hostname alias --help
 ((rc == 0)) || fail "hostname alias --help: rc ${rc}"
-has "${d}/out" "sudo sbox hostname alias --clear [--dry-run]"
+has "${d}/out" "sudo sbox hostname alias --clear [--nossl] [--dry-run]"
+has "${d}/out" "--no-ssl is the same"
 run "${d}" -- hostname set --help
 ((rc == 0)) || fail "hostname set --help: rc ${rc}"
 has "${d}/out" "sudo sbox hostname set <new-host>"
@@ -479,10 +488,10 @@ hasnt "${d}/log" "sbox-le-install" "ask: answered No"
 ok "without a flag a terminal is asked about Let's Encrypt"
 
 # --- the old Let's Encrypt certificate -----------------------------------------------------------
-le_old() { # an old Let's Encrypt certificate (CA-signed copy + renewal file)
+le_old() { # $1 scenario: an old Let's Encrypt certificate (CA-signed copy + renewal file); $2 the certificate
   rm -rf "$1/nginx/ssl/old.example.com"
   mkdir -p "$1/nginx/ssl/old.example.com" "$1/le/renewal"
-  cp "${certs}/le-fullchain.pem" "$1/nginx/ssl/old.example.com/fullchain.pem"
+  cp "${2:-${certs}/le-fullchain.pem}" "$1/nginx/ssl/old.example.com/fullchain.pem"
   cp "${certs}/le-key.pem" "$1/nginx/ssl/old.example.com/key.pem"
   touch "$1/le/renewal/old.example.com.conf"
 }
@@ -715,7 +724,178 @@ has "${d}/out" "No secondary web hostname is set."
 [[ "$(snapshot "${d}")" == "${before}" && ! -s "${d}/log" ]] || fail "second --clear did something: $(cat "${d}/log")"
 ok "alias --clear restores the single-name configs; a second one is a no-op"
 
-# --- sbox-le-install.sh's arguments (the real script; usage checks only) -------------------
+# --- the alias and the Let's Encrypt certificate (SAN) ------------------------------------
+# The stub LE installer logs its arguments; LE_FAIL=1 makes it fail.
+san_case() { # $1 name, $2 certificate (default: the web host's name only)
+  local d
+  d=$(new_dir "$1")
+  le_old "${d}" "${2:-}"
+  printf '%s\n' "${d}"
+}
+with_alias() { # $1 name, $2 certificate: a server whose alias is already set
+  local d
+  d=$(san_case "$1" "${2:-}")
+  run "${d}" -- hostname alias cdn.example.com --nossl
+  ((rc == 0)) || fail "$1 setup: rc ${rc}: $(out "${d}")"
+  : >"${d}/log"
+  printf '%s\n' "${d}"
+}
+san=${certs}/le-san-fullchain.pem
+
+d=$(san_case sanset)
+run "${d}" -- hostname alias CDN.example.com
+((rc == 0)) || fail "alias with LE: rc ${rc}: $(out "${d}")"
+grep -qx "sbox-le-install --hostname old.example.com --alias cdn.example.com" "${d}/log" || fail "alias with LE: $(cat "${d}/log")"
+both_names "${d}" old.example.com cdn.example.com
+has "${d}/out" "The Let's Encrypt certificate covers both old.example.com and cdn.example.com"
+has "${d}/out" "Full (Strict)"
+ok "alias: a Let's Encrypt certificate gets the alias (sbox-le-install --alias)"
+
+for args in "--nossl cdn.example.com" "cdn.example.com --nossl" "cdn.example.com --no-ssl"; do
+  d=$(san_case "nossl-${args// /-}")
+  read -r -a words <<<"${args}"
+  run "${d}" -- hostname alias "${words[@]}"
+  ((rc == 0)) || fail "alias ${args}: rc ${rc}: $(out "${d}")"
+  hasnt "${d}/log" "sbox-le-install" "alias ${args}"
+  both_names "${d}" old.example.com cdn.example.com
+  has "${d}/out" "--nossl: the certificate of old.example.com stays as it is"
+done
+ok "alias: --nossl (any order, also --no-ssl) leaves the certificate alone"
+
+d=$(san_case sancovered "${san}")
+run "${d}" -- hostname alias cdn.example.com
+((rc == 0)) || fail "alias covered: rc ${rc}: $(out "${d}")"
+hasnt "${d}/log" "sbox-le-install" "the certificate already covers the alias"
+has "${d}/out" "already covers cdn.example.com"
+has "${d}/out" "covers both old.example.com and cdn.example.com"
+ok "alias: no certbot run when the certificate already covers the name"
+
+d=$(san_case sanlookalike "${certs}/le-lookalike.pem")
+run "${d}" -- hostname alias cdn.example.com
+((rc == 0)) || fail "alias lookalike: rc ${rc}: $(out "${d}")"
+has "${d}/log" "sbox-le-install --hostname old.example.com --alias cdn.example.com"
+for case in "0 cdn.example.com.evil.example.org" "0 CDN.Example.com.Evil.example.org" "0 old.example.com" \
+  "1 cdn.example.com" "1 example.com" "1 evil.example.org"; do
+  read -r want name <<<"${case}"
+  got=0
+  SBOX_LOG="" bash -c 'source "$1"; _sbox_cert_has_san "$2" "$3"' sh "${ROOT}/scripts/lib/common.sh" \
+    "${certs}/le-lookalike.pem" "${name}" || got=$?
+  ((got == want)) || fail "_sbox_cert_has_san ${name}: ${got}, expected ${want}"
+done
+ok "alias: only the whole DNS entry counts as covered"
+
+d=$(san_case sanfail)
+run "${d}" LE_FAIL=1 -- hostname alias cdn.example.com
+((rc == 1)) || fail "alias with failing LE: rc ${rc}, expected 1: $(out "${d}")"
+has "${d}/log" "sbox-le-install --hostname old.example.com --alias cdn.example.com"
+grep -qx 'SBOX_WEB_ALIAS=cdn.example.com' "${d}/sbox.conf" || fail "alias with failing LE: not set"
+both_names "${d}" old.example.com cdn.example.com
+has "${d}/out" "The alias cdn.example.com IS active with the existing certificate of old.example.com"
+has "${d}/out" "sudo sbox hostname alias cdn.example.com"
+has "${d}/out" "sudo sbox install letsencrypt"
+has "${d}/out" "Secondary web hostname: cdn.example.com"
+ok "alias: a failed Let's Encrypt keeps the alias, warns and exits 1"
+
+d=$(san_case sandry)
+before=$(snapshot "${d}")
+run "${d}" -- hostname alias --dry-run cdn.example.com
+((rc == 0)) || fail "alias LE dry run: rc ${rc}: $(out "${d}")"
+[[ "$(snapshot "${d}")" == "${before}" ]] || fail "the alias LE dry run changed files"
+has "${d}/out" "Would run: sbox-le-install.sh --hostname old.example.com --alias cdn.example.com"
+has "${d}/out" "Dry run: nothing was changed."
+hasnt "${d}/log" "sbox-le-install" "alias dry run"
+ok "alias: --dry-run names the certificate step and changes nothing"
+
+d=$(new_dir sannole)
+run "${d}" -- hostname alias cdn.example.com
+((rc == 0)) || fail "alias without LE: rc ${rc}: $(out "${d}")"
+hasnt "${d}/log" "sbox-le-install" "no Let's Encrypt certificate"
+has "${d}/out" "No Let's Encrypt certificate is installed for old.example.com yet; run sudo sbox install letsencrypt"
+run "${d}" -- hostname
+has "${d}/out" "old.example.com: self-signed placeholder, expires"
+hasnt "${d}/out" ", covers " "a placeholder gets no coverage note"
+ok "alias: without a Let's Encrypt certificate certbot is not run"
+
+d=$(with_alias sanstatus)
+run "${d}" -- hostname
+((rc == 0)) || fail "status, cert without the alias: rc ${rc}: $(out "${d}")"
+grep -Eq "certificate: +old.example.com: .*, covers old.example.com only$" "${d}/out" || fail "status: coverage only: $(out "${d}")"
+hasnt "${d}/out" "  ! " "a certificate without the alias is not drift"
+d=$(with_alias sanstatusboth "${san}")
+run "${d}" -- hostname
+grep -Eq "certificate: +old.example.com: .*, covers old.example.com and cdn.example.com$" "${d}/out" || fail "status: coverage both: $(out "${d}")"
+ok "status: says whether the certificate covers the alias, as information"
+
+d=$(with_alias sanclear "${san}")
+before=$(snapshot "${d}")
+run "${d}" -- hostname alias --clear --dry-run
+((rc == 0)) || fail "alias --clear LE dry run: rc ${rc}: $(out "${d}")"
+[[ "$(snapshot "${d}")" == "${before}" ]] || fail "the alias --clear LE dry run changed files"
+has "${d}/out" "Would run: sbox-le-install.sh --hostname old.example.com --no-alias"
+hasnt "${d}/log" "sbox-le-install" "alias --clear dry run"
+run "${d}" -- hostname alias --clear
+((rc == 0)) || fail "alias --clear with LE: rc ${rc}: $(out "${d}")"
+grep -qx "sbox-le-install --hostname old.example.com --no-alias" "${d}/log" || fail "alias --clear: $(cat "${d}/log")"
+hasnt "${d}/sbox.conf" "SBOX_WEB_ALIAS"
+has "${d}/out" "Removed the secondary web hostname cdn.example.com."
+ok "alias --clear: takes the name out of the certificate (sbox-le-install --no-alias)"
+
+for args in "--clear --nossl" "--nossl --clear" "--clear --no-ssl"; do
+  d=$(with_alias "clear-${args// /-}" "${san}")
+  read -r -a words <<<"${args}"
+  run "${d}" -- hostname alias "${words[@]}"
+  ((rc == 0)) || fail "alias ${args}: rc ${rc}: $(out "${d}")"
+  hasnt "${d}/log" "sbox-le-install" "alias ${args}"
+  hasnt "${d}/sbox.conf" "SBOX_WEB_ALIAS"
+done
+d=$(with_alias clearuncovered)
+run "${d}" -- hostname alias --clear
+((rc == 0)) || fail "alias --clear, cert without it: rc ${rc}: $(out "${d}")"
+hasnt "${d}/log" "sbox-le-install" "the certificate does not cover the alias"
+hasnt "${d}/sbox.conf" "SBOX_WEB_ALIAS"
+ok "alias --clear: no certbot run with --nossl or when the certificate lacks the name"
+
+d=$(with_alias clearfail "${san}")
+run "${d}" LE_FAIL=1 -- hostname alias --clear
+((rc == 1)) || fail "alias --clear with failing LE: rc ${rc}, expected 1: $(out "${d}")"
+hasnt "${d}/sbox.conf" "SBOX_WEB_ALIAS"
+[[ "$(site_names "${d}")" == old.example.com ]] || fail "alias --clear with failing LE: server_name $(site_names "${d}")"
+has "${d}/out" "The secondary web hostname cdn.example.com WAS removed"
+has "${d}/out" "sudo sbox install letsencrypt"
+ok "alias --clear: a failed certificate refresh warns and exits 1, the alias is gone"
+
+d=$(san_case nosslalone)
+before=$(snapshot "${d}")
+expect_rc 2 hostname alias --nossl
+has "${d}/out" "--nossl needs a host name or --clear"
+expect_rc 2 hostname alias --no-ssl
+expect_rc 2 hostname alias --nossl --dry-run
+[[ "$(snapshot "${d}")" == "${before}" && ! -s "${d}/log" ]] || fail "--nossl alone did something: $(cat "${d}/log")"
+ok "alias: --nossl without a host or --clear is a usage error"
+
+# --- the certbot deploy hook with two names (the real script) ------------------------------
+d=$(new_dir deploy)
+lineage="${d}/live/old.example.com"
+mkdir -p "${lineage}" "${d}/live/_other"
+for dir in "${lineage}" "${d}/live/_other"; do
+  cp "${san}" "${dir}/fullchain.pem"
+  cp "${certs}/le-key.pem" "${dir}/privkey.pem"
+done
+deploy() { # $1 lineage, $2 RENEWED_DOMAINS
+  env -i PATH="${bin}:/usr/bin:/bin" STUB_LOG="${d}/log" RENEWED_LINEAGE="$1" RENEWED_DOMAINS="$2" \
+    SBOX_SSL_DIR="${d}/ssl" SBOX_RUN_STATE="${d}/run" bash "${ROOT}/letsencrypt/sbox-deploy" >"${d}/out" 2>&1 ||
+    fail "sbox-deploy: $(out "${d}")"
+}
+# certbot sorts the names, so the alias can come first.
+deploy "${lineage}/" "cdn.example.com old.example.com"
+cmp -s "${san}" "${d}/ssl/old.example.com/fullchain.pem" || fail "sbox-deploy: not in ssl/old.example.com: $(out "${d}")"
+[[ ! -e "${d}/ssl/cdn.example.com" ]] || fail "sbox-deploy: copied to the alias's folder"
+has "${d}/run/cert.json" '"host": "old.example.com"'
+deploy "${d}/live/_other" "cdn.example.com old.example.com"
+[[ -f "${d}/ssl/cdn.example.com/fullchain.pem" ]] || fail "sbox-deploy: no fallback to the first domain: $(out "${d}")"
+ok "sbox-deploy: the folder is named after the lineage, not the first domain"
+
+# --- sbox-le-install.sh (the real script; arguments and dry runs) --------------------------
 le_rc() { # $1 expected rc; the rest the arguments
   local want=$1 got=0
   shift
@@ -729,6 +909,55 @@ le_rc 2 --email
 le_rc 2 --bogus
 le_rc 2 --status extra
 le_rc 2 --test extra
-ok "sbox-le-install.sh: --help, --hostname/--email need a value, --status/--test stand alone"
+grep -qF -- "--alias HOST | --no-alias" <(env -i PATH=/usr/bin:/bin SBOX_ROOT="${ROOT}" SBOX_LOG="" bash "${ROOT}/letsencrypt/sbox-le-install.sh" --help) ||
+  fail "sbox-le-install.sh --help does not name --alias and --no-alias"
+le_rc 2 --alias
+le_rc 2 --alias ""
+le_rc 2 --alias cdn.example.com --no-alias
+grep -qF "exclude each other" "${work}/le.out" || fail "--alias with --no-alias: $(cat "${work}/le.out")"
+le_rc 2 --no-alias --alias cdn.example.com
+ok "sbox-le-install.sh: --help, --hostname/--email/--alias need a value, --alias/--no-alias exclude each other, --status/--test stand alone"
+
+# Dry runs with their own getent: names under .invalid do not resolve.
+lebin="${work}/lebin"
+mkdir -p "${lebin}"
+cp "${bin}/id" "${lebin}/id"
+# shellcheck disable=SC2016 # the stub body runs later
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ "$1" == ahosts ]]; then [[ "$2" != *.invalid.example.com ]] || exit 2; echo "192.0.2.9 STREAM"; exit 0; fi' \
+  'exec /usr/bin/getent "$@"' >"${lebin}/getent"
+chmod 0755 "${lebin}/getent"
+d=$(new_dir ledry)
+le_old "${d}"
+le_dry() { # $1 expected rc; the rest the arguments
+  local want=$1 got=0
+  shift
+  env -i PATH="${lebin}:/usr/bin:/bin" SBOX_ROOT="${ROOT}" SBOX_LOG="" SBOX_CONF="${d}/sbox.conf" SBOX_NGINX_DIR="${d}/nginx" \
+    SBOX_LE_DIR="${d}/le" SBOX_NONINTERACTIVE=1 bash "${ROOT}/letsencrypt/sbox-le-install.sh" --dry-run "$@" >"${d}/out" 2>&1 || got=$?
+  ((got == want)) || fail "sbox-le-install.sh --dry-run $*: rc ${got}, expected ${want}: $(out "${d}")"
+}
+both="certificate for old.example.com and cdn.example.com ("
+only="certificate for old.example.com (webroot"
+le_dry 0 --hostname old.example.com
+has "${d}/out" "${only}"
+le_dry 0 --hostname old.example.com --alias CDN.example.com
+has "${d}/out" "${both}"
+has "${d}/out" "cdn.example.com resolves to 192.0.2.9"
+printf 'SBOX_WEB_ALIAS=cdn.example.com\n' >>"${d}/sbox.conf"
+le_dry 0 --hostname old.example.com
+has "${d}/out" "${both}"
+le_dry 0 --hostname old.example.com --no-alias
+has "${d}/out" "${only}"
+hasnt "${d}/out" "cdn.example.com"
+sed -i 's/^SBOX_WEB_ALIAS=.*/SBOX_WEB_ALIAS=cdn.example.x1/' "${d}/sbox.conf"
+le_dry 0 --hostname old.example.com
+has "${d}/out" "cdn.example.x1 is not a public DNS name"
+has "${d}/out" "${only}"
+le_dry 1 --hostname old.example.com --alias 192.0.2.10
+has "${d}/out" "192.0.2.10 is not a public DNS name"
+le_dry 1 --hostname old.example.com --alias www.old.example.com
+has "${d}/out" "a parent or a subdomain"
+le_dry 1 --hostname old.example.com --alias cdn.invalid.example.com
+has "${d}/out" "cdn.invalid.example.com does not resolve in DNS"
+ok "sbox-le-install.sh: the alias comes from --alias, --no-alias or SBOX_WEB_ALIAS and is checked before any change"
 
 printf 'hostname tests passed\n'

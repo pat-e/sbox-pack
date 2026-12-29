@@ -17,7 +17,8 @@
 # `sbox hostname` shows them side by side; `sudo sbox hostname set <host>`
 # renames all of them in one run (a server moved to another name).
 # `sudo sbox hostname alias <host>` adds one secondary web host name
-# (SBOX_WEB_ALIAS) that nginx, Authelia and the dashboard serve too. Lives in
+# (SBOX_WEB_ALIAS) that nginx, Authelia and the dashboard serve too, and adds
+# it to the web host's Let's Encrypt certificate (SAN). Lives in
 # this library so servers get it with sbox update, without a new core file.
 # ---------------------------------------------------------------------------
 
@@ -341,6 +342,18 @@ _sbox_cert_describe() {
   printf '%s, expires %s\n' "${kind}" "${end:-?}"
 }
 
+# 0 when the certificate file names <domain> in its subjectAltName: the whole
+# DNS entry, ignoring case.
+_sbox_cert_has_san() {
+  local cert=$1 domain=${2,,} san
+  [[ -f "${cert}" ]] || return 1
+  san=$(openssl x509 -noout -ext subjectAltName -in "${cert}" 2>/dev/null) || return 1
+  # openssl prints "DNS:a, DNS:b" on an indented line: with every blank and
+  # line end turned into a comma, each entry stands between two commas.
+  san=",${san//[[:space:]]/,},"
+  [[ "${san,,}" == *",dns:${domain},"* ]]
+}
+
 # sbox hostname [status]: every host-dependent setting side by side, with
 # "!" in front of a setting that does not match the rest. Read-only; a file
 # the caller may not read is reported as such (sudo shows everything).
@@ -439,7 +452,16 @@ sbox_hostname_status() {
     if [[ -n "${server_name}" && "${server_name}" != "${expect_sn}" ]]; then
       _bad "nginx serves ${server_name}, expected ${expect_sn} (SBOX_WEB_HOST${web_alias:+ and SBOX_WEB_ALIAS})."
     fi
-    _row "certificate:" "${web}: $(_sbox_cert_describe "${web}")"
+    local web_cert="${SBOX_NGINX_SSL}/${web}/fullchain.pem" covers=""
+    # Information only, not drift: sbox hostname alias --nossl is a choice.
+    if [[ -n "${web_alias}" && -f "${web_cert}" ]] && ! sbox_cert_selfsigned "${web_cert}"; then
+      if _sbox_cert_has_san "${web_cert}" "${web_alias}"; then
+        covers=", covers ${web} and ${web_alias}"
+      else
+        covers=", covers ${web} only"
+      fi
+    fi
+    _row "certificate:" "${web}: $(_sbox_cert_describe "${web}")${covers}"
     if [[ -d "${SBOX_NGINX_SSL}" ]]; then
       for dir in "${SBOX_NGINX_SSL}"/*/; do
         [[ -d "${dir}" ]] || continue
@@ -878,13 +900,17 @@ _sbox_hostname_alias_apply() {
   sbox_dash_refresh
 }
 
-# sbox hostname alias [<host> | --clear]: show, set or remove the secondary web
-# host name, e.g. a CDN name next to a primary name that stays DNS-only for
-# SSH, FTP and WireGuard. Only nginx's server_name, Authelia's domains and the
-# dashboard's allowed_hosts follow it; the certificate and everything else
-# stay on SBOX_WEB_HOST. Showing is read-only and needs no root.
+# sbox hostname alias [<host> | --clear] [ssl|nossl]: show, set or remove the
+# secondary web host name, e.g. a CDN name next to a primary name that stays
+# DNS-only for SSH, FTP and WireGuard. nginx's server_name, Authelia's domains
+# and the dashboard's allowed_hosts follow it. With ssl (the default) and a
+# Let's Encrypt certificate for SBOX_WEB_HOST, that certificate gets the name
+# as a second one, or loses it on --clear; nossl leaves the certificate as it
+# is. Everything else stays on SBOX_WEB_HOST. The alias is applied before
+# certbot runs and stays when certbot fails (exit 1 then). Showing is
+# read-only and needs no root.
 sbox_hostname_alias() {
-  local arg=${1:-} web current name label
+  local arg=${1:-} ssl_mode=${2:-ssl} web current name label cert le_failed=0 tls_note
   local -a labels=()
   current=$(sbox_conf_get SBOX_WEB_ALIAS 2>/dev/null || true)
   web=$(sbox_web_host)
@@ -910,11 +936,27 @@ sbox_hostname_alias() {
     fi
     sbox_conf_unset SBOX_WEB_ALIAS
     _sbox_hostname_alias_apply "${web}"
+    # A certificate that keeps the removed name fails to renew once that name
+    # no longer reaches this server.
+    if [[ "${ssl_mode}" == ssl ]] && sbox_letsencrypt_installed "${web}" && sbox_public_hostname_ok "${web}" &&
+      _sbox_cert_has_san "${SBOX_NGINX_SSL}/${web}/fullchain.pem" "${current}"; then
+      if sbox_dry_run; then
+        log "Would run: sbox-le-install.sh --hostname ${web} --no-alias"
+      else
+        sbox_fetch letsencrypt/sbox-le-install.sh
+        sbox_fetch letsencrypt/sbox-deploy
+        if ! bash "$(sbox_root)/letsencrypt/sbox-le-install.sh" --hostname "${web}" --no-alias; then
+          le_failed=1
+          warn "The secondary web hostname ${current} WAS removed, but refreshing the Let's Encrypt certificate of ${web} to drop ${current} failed. Retry with: sudo sbox install letsencrypt"
+        fi
+      fi
+    fi
     if sbox_dry_run; then
       log "Dry run: nothing was changed."
     else
       log "Removed the secondary web hostname ${current}. The server answers as ${web}."
     fi
+    ((le_failed == 0)) || return 1
     return 0
   fi
 
@@ -938,13 +980,40 @@ sbox_hostname_alias() {
 
   sbox_conf_set SBOX_WEB_ALIAS "${name}"
   _sbox_hostname_alias_apply "${web}"
+
+  cert="${SBOX_NGINX_SSL}/${web}/fullchain.pem"
+  tls_note="The TLS certificate stays ${web}'s (enough for Cloudflare SSL/TLS mode Full; Full (Strict) needs a certificate that covers ${name})."
+  if [[ "${ssl_mode}" == nossl ]]; then
+    tls_note="--nossl: the certificate of ${web} stays as it is (enough for Cloudflare SSL/TLS mode Full)."
+  elif ! sbox_letsencrypt_installed "${web}"; then
+    tls_note="No Let's Encrypt certificate is installed for ${web} yet; run sudo sbox install letsencrypt later to cover both names."
+  elif ! sbox_public_hostname_ok "${web}" || ! sbox_public_hostname_ok "${name}"; then
+    tls_note="${tls_note} Let's Encrypt only issues for public DNS names."
+  else
+    tls_note="The Let's Encrypt certificate covers both ${web} and ${name} (works directly and with Cloudflare SSL/TLS mode Full (Strict))."
+    if _sbox_cert_has_san "${cert}" "${name}"; then
+      log "The Let's Encrypt certificate of ${web} already covers ${name}."
+    elif sbox_dry_run; then
+      log "Would run: sbox-le-install.sh --hostname ${web} --alias ${name}"
+    else
+      sbox_fetch letsencrypt/sbox-le-install.sh
+      sbox_fetch letsencrypt/sbox-deploy
+      if ! bash "$(sbox_root)/letsencrypt/sbox-le-install.sh" --hostname "${web}" --alias "${name}"; then
+        le_failed=1
+        tls_note="Let's Encrypt failed: the TLS certificate is still the one of ${web} (see the warning above)."
+        warn "The alias ${name} IS active with the existing certificate of ${web} (enough for Cloudflare SSL/TLS mode Full), but Let's Encrypt could not validate it (HTTP-01 on ${name}: check its DNS record, and Cloudflare's Always Use HTTPS and Bot Fight Mode). Retry with: sudo sbox hostname alias ${name} (or sudo sbox install letsencrypt)."
+      fi
+    fi
+  fi
+
   if sbox_dry_run; then
     log "Dry run: nothing was changed."
     return 0
   fi
   printf '\nSecondary web hostname: %s\n' "${name}"
   printf '  - Active on both https://%s/ and https://%s/. Authelia keeps a separate login session per host name; an existing TOTP works on both; the dashboard accepts both.\n' "${web}" "${name}"
-  printf "  - The TLS certificate stays %s's (enough for Cloudflare SSL/TLS mode Full; Full (Strict) needs a certificate that covers %s).\n" "${web}" "${name}"
+  printf '  - %s\n' "${tls_note}"
   printf '  - OpenID Connect apps (SFTPGo WebClient, qui) send the sign-in to %s; SFTPGo public share links (/sftpgo/web/client/pubshares/...) work directly on %s.\n' "${web}" "${name}"
   printf '  - Remove it any time with: sudo sbox hostname alias --clear\n'
+  ((le_failed == 0))
 }
