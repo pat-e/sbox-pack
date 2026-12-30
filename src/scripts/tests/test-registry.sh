@@ -1182,4 +1182,87 @@ ok "read-ahead: rotational devices above 256 KiB only"
 ) || exit 1
 ok "recommendations.txt: rTorrent settings and leftover swap, empty when nothing is to do"
 
+# Hardware facts for settings sized to the server (common.sh).
+(
+  unset SBOX_STORAGE_TYPE SBOX_LINK_SPEED_MBPS
+  [[ "$(SBOX_STORAGE_TYPE=ssd sbox_path_storage_type /nowhere)" == ssd ]] || fail "storage type override ssd"
+  [[ "$(SBOX_STORAGE_TYPE=hdd sbox_path_storage_type /)" == hdd ]] || fail "storage type override hdd"
+  # Stub df and lsblk: DF_DEV is the filesystem's source, ROTA lsblk's answer.
+  df() {
+    printf '%s\n' "${@: -1}" >"${work}/df-path"
+    printf 'Filesystem\n%s\n' "${DF_DEV}"
+  }
+  lsblk() { [[ -z "${ROTA}" ]] || printf '%s\n' "${ROTA}"; }
+  mkdir -p "${work}/hw/torrents"
+  DF_DEV=/dev/sbox-test
+  for case in "0:ssd" " 0\n 0:ssd" "1:hdd" "0\n1:hdd" ":hdd"; do
+    ROTA=$(printf '%b' "${case%:*}")
+    got=$(sbox_path_storage_type "${work}/hw/torrents")
+    [[ "${got}" == "${case##*:}" ]] || fail "storage type for ROTA='${case%:*}': ${got}"
+  done
+  ROTA=0
+  [[ "$(sbox_path_storage_type "${work}/hw/torrents/not/there/yet")" == ssd ]] || fail "storage type of a missing path"
+  [[ "$(cat "${work}/df-path")" == "${work}/hw/torrents" ]] || fail "storage type: df asked about $(cat "${work}/df-path")"
+  DF_DEV=overlay
+  [[ "$(sbox_path_storage_type "${work}/hw")" == hdd ]] || fail "storage type of an overlay filesystem"
+
+  [[ "$(SBOX_LINK_SPEED_MBPS=2500 sbox_link_speed_mbps)" == 2500 ]] || fail "link speed override"
+  export SBOX_SYS_NET="${work}/sys-net"
+  mkdir -p "${SBOX_SYS_NET}/eth9"
+  sbox_default_iface() { printf '%s\n' "${IFACE}"; }
+  IFACE=eth9
+  for case in "10000:10000" "-1:1000" "0:1000" ":1000" "junk:1000"; do
+    printf '%s\n' "${case%:*}" >"${SBOX_SYS_NET}/eth9/speed"
+    got=$(sbox_link_speed_mbps)
+    [[ "${got}" == "${case##*:}" ]] || fail "link speed for '${case%:*}': ${got}"
+  done
+  rm "${SBOX_SYS_NET}/eth9/speed"
+  [[ "$(sbox_link_speed_mbps)" == 1000 ]] || fail "link speed without a speed file"
+  IFACE=""
+  [[ "$(sbox_link_speed_mbps)" == 1000 ]] || fail "link speed without a default route"
+
+  printf 'MemTotal:       32000000 kB\nMemFree: 1 kB\n' >"${work}/hw/meminfo"
+  [[ "$(SBOX_PROC_MEMINFO="${work}/hw/meminfo" sbox_mem_total_mib)" == 31250 ]] || fail "RAM in MiB"
+  [[ "$(SBOX_PROC_MEMINFO=/dev/null sbox_mem_total_mib)" == 8192 ]] || fail "RAM from an empty meminfo"
+  [[ "$(SBOX_PROC_MEMINFO="${work}/hw/none" sbox_mem_total_mib)" == 8192 ]] || fail "RAM without meminfo"
+) || exit 1
+ok "hardware facts: storage type (hdd when unsure), link speed (1000 when unknown), RAM"
+
+for line in '#net.core.netdev_max_backlog = 1000' 'net.core.netdev_max_backlog = 16384'; do
+  grep -qx "${line}" "${ROOT}/sysctl/61-sbox-net-buffers.conf" || fail "61-sbox-net-buffers.conf lacks '${line}'"
+done
+ok "socket buffer sysctl file: netdev_max_backlog with Debian's default above it"
+
+# ~/recommendations.txt: qBittorrent (applogin.py qbittorrent-recommend).
+(
+  export SBOX_PROC_MEMINFO=/dev/null SBOX_VM_CONF="${work}/no-vm.conf"
+  export SBOX_STORAGE_TYPE=hdd SBOX_LINK_SPEED_MBPS=10000
+  SBOX_MARKERS="${work}/qbt-markers"
+  qdir="${work}/qbt-home/docker/qbittorrent/qBittorrent"
+  mkdir -p "${SBOX_MARKERS}" "${qdir}"
+  conf="${qdir}/qBittorrent.conf"
+  render() { sbox_recommendations_render "$(id -un)" "${work}/qbt-home" sbox.example.com; }
+  printf '%s\n' '[BitTorrent]' 'Session\CoalesceReadWrite=false' 'Session\MaxConnections=-1' \
+    'Session\MaxConnectionsPerTorrent=-1' 'Session\MaxUploads=-1' 'Session\MaxUploadsPerTorrent=-1' >"${conf}"
+  [[ -z "$(render)" ]] || fail "recommendations: qBittorrent reported without its marker"
+  touch "${SBOX_MARKERS}/qbittorrent"
+  cp "${conf}" "${work}/qbt.before"
+  out=$(render)
+  for want in "1. qBittorrent: ~/docker/qbittorrent/qBittorrent/qBittorrent.conf" 'Session\DiskCacheSize=1024' \
+    'Session\CoalesceReadWrite=true' 'Session\DiskQueueSize=67108864' 'Session\MaxUploads=180' \
+    "docker compose stop qbittorrent" "docker compose start qbittorrent"; do
+    [[ "${out}" == *"${want}"* ]] || fail "recommendations (old qBittorrent settings) miss '${want}': ${out}"
+  done
+  cmp -s "${conf}" "${work}/qbt.before" || fail "recommendations changed qBittorrent.conf"
+  [[ "$(SBOX_STORAGE_TYPE=ssd render)" != *MaxConnections* ]] || fail "recommendations: connection limits asked for on SSD"
+  python3 -I "${ROOT}/scripts/lib/applogin.py" qbittorrent-seeding "${conf}" --storage hdd --link-mbps 10000 --mem-mib 8192
+  out=$(render)
+  [[ -z "${out}" ]] || fail "recommendations for a new install's qBittorrent settings: ${out}"
+  # A check that fails is not "nothing to do".
+  # shellcheck disable=SC2329 # called by sbox_recommendations_render
+  sbox_root() { printf '%s\n' "${work}/no-tree"; }
+  if render >/dev/null 2>&1; then fail "recommendations: a failed qBittorrent check counts as clean"; fi
+) || exit 1
+ok "recommendations.txt: qBittorrent settings, read only, empty for tuned ones"
+
 printf 'registry tests passed\n'

@@ -892,7 +892,7 @@ sbox_net_buffers() {
   # user's); the values that matter are read back below.
   sysctl --system >/dev/null 2>&1 || true
   cur=$(sysctl -n net.core.rmem_max 2>/dev/null) || cur="?"
-  log "Socket buffers: net.core.rmem_max=${cur}, net.ipv4.tcp_rmem=$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null | tr -s '[:space:]' ' '), net.core.default_qdisc=$(sysctl -n net.core.default_qdisc 2>/dev/null)."
+  log "Socket buffers: net.core.rmem_max=${cur}, net.ipv4.tcp_rmem=$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null | tr -s '[:space:]' ' '), net.core.default_qdisc=$(sysctl -n net.core.default_qdisc 2>/dev/null), net.core.netdev_max_backlog=$(sysctl -n net.core.netdev_max_backlog 2>/dev/null)."
   sbox_qdisc_fq
 }
 
@@ -1507,10 +1507,15 @@ sbox_app_login() {
       printf '%s\n' "${pw}" | _sbox_applogin qbittorrent-conf "${conf}" "${user}"
       _sbox_applogin qbittorrent-savepath "${conf}" "$(sbox_master_home)/torrents/qbittorrent"
       # A new qBittorrent (install/qbittorrent.sh sets SBOX_QBT_NEW=1):
-      # Saltbox's seeding settings, queueing off (applogin.py QBT_SEEDING).
+      # seeding settings sized for this server's RAM, the disks under its
+      # downloads and its link speed (applogin.py qbittorrent_seeding_profile).
       if [[ "${SBOX_QBT_NEW:-0}" == 1 ]]; then
-        _sbox_applogin qbittorrent-seeding "${conf}"
-        sbox_note "qBittorrent: seeding settings set (Torrent Queueing off, no limit on connections and upload slots, files preallocated). Change them in qBittorrent as you like; sbox-pack sets them only on a new install."
+        local mem storage link
+        mem=$(sbox_mem_total_mib)
+        storage=$(sbox_path_storage_type "$(sbox_master_home)/torrents/qbittorrent")
+        link=$(sbox_link_speed_mbps)
+        _sbox_applogin qbittorrent-seeding "${conf}" --mem-mib "${mem}" --storage "${storage}" --link-mbps "${link}"
+        sbox_note "qBittorrent: seeding settings set, sized for this server (${mem} MiB RAM, ${storage^^}, ${link} Mbit/s): Torrent Queueing off, its own disk cache instead of the system's, connection and upload slot limits, files preallocated. Change them in qBittorrent as you like; sbox-pack sets them only on a new install."
       fi
       sbox_compose start qbittorrent
       pw=""

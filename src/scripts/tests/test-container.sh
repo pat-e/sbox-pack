@@ -274,6 +274,7 @@ done
 rm -f /etc/ssh/sshd_config.d/10-sbox.conf /etc/ssh/sshd_config.d/50-cloud-init.conf
 grep -qx 'net.ipv4.tcp_congestion_control = bbr' /etc/sysctl.d/60-sbox-tcp-bbr.conf || fail "the BBR sysctl file is missing"
 grep -qx 'net.core.default_qdisc = fq' /etc/sysctl.d/61-sbox-net-buffers.conf && grep -qx 'net.ipv4.tcp_rmem = 4096 131072 16777216' /etc/sysctl.d/61-sbox-net-buffers.conf &&
+  grep -qx 'net.core.netdev_max_backlog = 16384' /etc/sysctl.d/61-sbox-net-buffers.conf &&
   ! grep -q '^net.ipv4.tcp_mem' /etc/sysctl.d/61-sbox-net-buffers.conf || fail "the socket buffer sysctl file"
 grep -q 'TCP congestion control' /tmp/err || fail "no message about TCP congestion control"
 grep -qx 'net.ipv4.ip_local_reserved_ports = 40000-40100,42181,50000-50020,51000' /etc/sysctl.d/62-sbox-reserved-ports.conf || fail "the reserved ports sysctl file"
@@ -1200,6 +1201,11 @@ rm -f /etc/sysctl.d/63-sbox-vm.conf /etc/udev/rules.d/69-sbox-readahead.rules
 bash /opt/sbox-pack/scripts/migrations/0051-vm-hdd-tuning.sh >/tmp/m51.out 2>&1 || { cat /tmp/m51.out; fail "migration 0051"; }
 [ -f /etc/sysctl.d/63-sbox-vm.conf ] && [ -f /etc/udev/rules.d/69-sbox-readahead.rules ] || fail "migration 0051 did not install its files"
 bash /opt/sbox-pack/scripts/migrations/0051-vm-hdd-tuning.sh >/dev/null 2>&1 || fail "migration 0051 is not idempotent"
+# Migration 0052: an existing server's older socket buffer file is replaced.
+sed '/netdev_max_backlog/d' /opt/sbox-pack/sysctl/61-sbox-net-buffers.conf >/etc/sysctl.d/61-sbox-net-buffers.conf
+bash /opt/sbox-pack/scripts/migrations/0052-net-backlog.sh >/tmp/m52.out 2>&1 || { cat /tmp/m52.out; fail "migration 0052"; }
+cmp -s /opt/sbox-pack/sysctl/61-sbox-net-buffers.conf /etc/sysctl.d/61-sbox-net-buffers.conf || fail "migration 0052 did not install the socket buffer file"
+bash /opt/sbox-pack/scripts/migrations/0052-net-backlog.sh >/dev/null 2>&1 || fail "migration 0052 is not idempotent"
 # Migration 0020: an existing server gets the current cross-site map (add-ons
 # allowed). The copy from before is simulated by dropping those lines.
 grep -v 'extension://' /etc/nginx/conf.d/sbox-rutorrent.conf >/tmp/rut-old.conf && cp /tmp/rut-old.conf /etc/nginx/conf.d/sbox-rutorrent.conf

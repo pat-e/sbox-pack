@@ -2035,6 +2035,75 @@ sbox_default_iface() {
        END { if (dev != "") print dev }' "${1:-/proc/net/route}" 2>/dev/null || true
 }
 
+# ---------------------------------------------------------------------------
+# Read-only facts about this server's hardware, for settings sized to it
+# (qBittorrent's first-run settings and ~/recommendations.txt).
+# ---------------------------------------------------------------------------
+
+# hdd or ssd: what stores PATH (or its nearest existing parent). hdd when any
+# backing device is rotational, and also when that cannot be told (overlay,
+# network or virtual filesystem, unreadable): the careful answer.
+# SBOX_STORAGE_TYPE=hdd|ssd overrides.
+sbox_path_storage_type() {
+  local path=$1 dev rota="" sys
+  case "${SBOX_STORAGE_TYPE:-}" in
+    hdd | ssd)
+      printf '%s\n' "${SBOX_STORAGE_TYPE}"
+      return 0
+      ;;
+  esac
+  while [[ ! -e "${path}" && "${path}" == */* && "${path}" != / ]]; do
+    path=${path%/*}
+    path=${path:-/}
+  done
+  dev=$(df --output=source -- "${path}" 2>/dev/null | tail -n 1) || dev=""
+  if [[ "${dev}" == /dev/* ]]; then
+    # -s lists the device and everything under it (RAID members, LVM, dm).
+    rota=$(lsblk -sno ROTA "${dev}" 2>/dev/null | tr -d '[:blank:]') || rota=""
+    if [[ -z "${rota}" ]]; then
+      # A partition has no queue/ of its own; its disk's directory is above.
+      sys="/sys/class/block/$(basename -- "$(readlink -f -- "${dev}")")"
+      [[ -r "${sys}/queue/rotational" ]] || sys="${sys}/.."
+      { read -r rota <"${sys}/queue/rotational"; } 2>/dev/null || rota=""
+    fi
+  fi
+  if grep -qx 1 <<<"${rota}"; then
+    printf 'hdd\n'
+  elif grep -qx 0 <<<"${rota}"; then
+    printf 'ssd\n'
+  else
+    printf 'hdd\n'
+  fi
+}
+
+# Link speed in Mbit/s of the default route's interface; 1000 when there is
+# none or it reports none (virtual NIC, container: -1 or unreadable).
+# SBOX_LINK_SPEED_MBPS overrides.
+sbox_link_speed_mbps() {
+  local dev speed=""
+  if [[ "${SBOX_LINK_SPEED_MBPS:-}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "${SBOX_LINK_SPEED_MBPS}"
+    return 0
+  fi
+  dev=$(sbox_default_iface)
+  if [[ -n "${dev}" ]]; then
+    { read -r speed <"${SBOX_SYS_NET:-/sys/class/net}/${dev}/speed"; } 2>/dev/null || speed=""
+  fi
+  [[ "${speed}" =~ ^[1-9][0-9]*$ ]] || speed=1000
+  printf '%s\n' "${speed}"
+}
+
+# RAM in MiB (MemTotal); 8192 when it cannot be read.
+sbox_mem_total_mib() {
+  local kb=""
+  kb=$(awk '$1 == "MemTotal:" { print $2; exit }' "${SBOX_PROC_MEMINFO:-/proc/meminfo}" 2>/dev/null) || kb=""
+  if [[ "${kb}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "$((kb / 1024))"
+  else
+    printf '8192\n'
+  fi
+}
+
 # Kernel drivetemp module for SATA drive temperatures in lm-sensors (`sensors`)
 # and glances (cli-tools app, migration 0040; see cli-tools/drivetemp.conf).
 # Only installs the modules-load.d drop-in when the running kernel ships

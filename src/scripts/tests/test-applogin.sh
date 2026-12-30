@@ -58,6 +58,8 @@ export DEBIAN_FRONTEND=noninteractive
 pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
 umask 077; printf '%s\n' "${pw}" >/root/pw; printf 'not-the-password\n' >/root/badpw; umask 022
 printf '%s\n' 'SBOX_MASTER=seed' 'SBOX_APPS=nginx,docker' 'SBOX_SSH_PORT=2222' 'SBOX_TZ=Etc/UTC' >/root/answers
+# Settings sized to the server must not depend on the machine running this.
+export SBOX_STORAGE_TYPE=hdd SBOX_LINK_SPEED_MBPS=1000
 bash /src/install.sh --local --answers /root/answers --password-stdin </root/pw >/tmp/install.out 2>&1 || { tail -n 30 /tmp/install.out; fail "install nginx, docker"; }
 # No systemd here: start the daemon the docker app installed.
 (containerd >/tmp/containerd.log 2>&1 &)
@@ -266,24 +268,30 @@ grep -A10 '^\[WebUI\]' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.con
 grep -qx 'Session\\DefaultSavePath=/home/seed/torrents/qbittorrent' /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's save path: $(grep -i savepath /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
 curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath | grep -qx '/home/seed/torrents/qbittorrent' || fail "qBittorrent reports another default save path: $(curl -s http://127.0.0.1:10767/api/v2/app/defaultSavePath)"
 # qBittorrent: linuxserver.io's libtorrent 1.2 build, and a new install gets
-# the seeding settings (applogin.py QBT_SEEDING): queueing off, no limits on
-# connections and upload slots, ... A reinstall over the config keeps the
-# user's own values.
+# the seeding settings (applogin.py qbittorrent_seeding_profile): queueing off,
+# its own disk cache, connection and upload slot limits, ... sized here for a
+# hard disk and a 1 Gbit/s link (set below). A reinstall over the config keeps
+# the user's own values.
 qconf=/home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf
 qp() { curl -s http://127.0.0.1:10767/api/v2/app/preferences | python3 -c 'import json, sys; p = json.load(sys.stdin); print(" ".join(f"{k}={p[k]}" for k in sys.argv[1:]))' "$@"; }
-want="queueing_enabled=False max_connec=-1 max_connec_per_torrent=-1 max_uploads=-1 max_uploads_per_torrent=-1 file_pool_size=5000 async_io_threads=4 send_buffer_watermark=10240 preallocate_all=True upnp=False"
+# disk_io_*_mode 0: DisableOSCache.
+want="queueing_enabled=False max_connec=500 max_connec_per_torrent=100 max_uploads=60 max_uploads_per_torrent=15 file_pool_size=5000 async_io_threads=4 disk_queue_size=16777216 disk_cache_ttl=300 disk_io_read_mode=0 disk_io_write_mode=0 enable_coalesce_read_write=True send_buffer_watermark=5120 connection_speed=50 preallocate_all=True upnp=False"
 # shellcheck disable=SC2086 # the preference names, one word each
 got=$(qp $(sed 's/=[^ ]*//g' <<<"${want}"))
 [ "${got}" = "${want}" ] || fail "qBittorrent's seeding settings after the install: ${got}"
 curl -s http://127.0.0.1:10767/api/v2/app/buildInfo | python3 -c 'import json, sys; b = json.load(sys.stdin); sys.exit(0 if b["libtorrent"].startswith("1.2.") else 1)' ||
   fail "qBittorrent does not run libtorrent 1.2: $(curl -s http://127.0.0.1:10767/api/v2/app/buildInfo)"
-grep -q 'qBittorrent: seeding settings set' /home/seed/install_log.txt || fail "no note about qBittorrent's seeding settings"
+grep -q 'qBittorrent: seeding settings set, sized for this server (.*HDD, 1000 Mbit/s)' /home/seed/install_log.txt || fail "no note about qBittorrent's seeding settings"
+# The cache size depends on the RAM of the machine that runs this test.
+cache=$(bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; python3 -I -c "import sys; sys.path.insert(0, \"/opt/sbox-pack/scripts/lib\"); import applogin; print(applogin.qbittorrent_cache_mib(int(sys.argv[1]), 1000))" "$(sbox_mem_total_mib)"')
+[ "$(qp disk_cache)" = "disk_cache=${cache}" ] || fail "qBittorrent's disk cache: $(qp disk_cache), not ${cache}"
+[ ! -e /home/seed/recommendations.txt ] || ! grep -q qBittorrent /home/seed/recommendations.txt || fail "a new qBittorrent gets recommendations: $(cat /home/seed/recommendations.txt)"
 curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":true,"max_connec":300}' http://127.0.0.1:10767/api/v2/app/setPreferences
 docker restart qbittorrent >/dev/null
 sbox install qbittorrent --reinstall </dev/null >/tmp/qreinst.out 2>&1 || { tail -n 20 /tmp/qreinst.out; fail "sbox install qbittorrent --reinstall"; }
 for i in $(seq 30); do got=$(qp queueing_enabled max_connec 2>/dev/null) && [ -n "${got}" ] && break; sleep 1; done
 [ "${got}" = "queueing_enabled=True max_connec=300" ] && ! grep -q 'seeding settings set' /tmp/qreinst.out || fail "a reinstall changed the user's qBittorrent settings: ${got}"
-curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_connec":-1}' http://127.0.0.1:10767/api/v2/app/setPreferences
+curl -s -o /dev/null --data-urlencode 'json={"queueing_enabled":false,"max_connec":500}' http://127.0.0.1:10767/api/v2/app/setPreferences
 # Syncthing's first setup: no "no password" warning, new folders under ~/sync.
 st=/home/seed/docker/syncthing/config.xml
 grep -q '<insecureAdminAccess>true</insecureAdminAccess>' "${st}" || fail "syncthing: no insecureAdminAccess after the first setup"

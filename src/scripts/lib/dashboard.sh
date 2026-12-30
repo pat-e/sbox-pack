@@ -472,6 +472,24 @@ _sbox_recommend_rtorrent() {
   printf '   Then: cd ~/docker && docker compose restart rtorrent\n'
 }
 
+# The recommendation for $2 (a qBittorrent.conf of master user $1, whose home
+# is $3), without its number; nothing when the file needs no change. The same
+# hardware profile as a new install's settings (applogin.py, read only). As
+# root it runs as the master, so a link in their home cannot make root read
+# another file.
+_sbox_recommend_qbittorrent() {
+  local user=$1 conf=$2 home=$3
+  local -a run=(python3 -I "$(sbox_root)/scripts/lib/applogin.py" qbittorrent-recommend "${conf}"
+    --mem-mib "$(sbox_mem_total_mib)"
+    --storage "$(sbox_path_storage_type "${home}/torrents/qbittorrent")"
+    --link-mbps "$(sbox_link_speed_mbps)")
+  if [[ "$(id -u)" -eq 0 ]]; then
+    runuser -u "${user}" -- "${run[@]}"
+  else
+    "${run[@]}"
+  fi
+}
+
 # Swap that is still in use although the VM tuning is installed: a lower
 # swappiness does not bring pages back by itself.
 _sbox_recommend_swap() {
@@ -497,11 +515,18 @@ _sbox_recommend_swap() {
 # $1 master user, $2 their home, $3 web host. Prints the whole file, or
 # nothing when there is nothing to recommend. Only reads.
 sbox_recommendations_render() {
-  local home=$2 host=$3 rc item h n=0
+  local user=$1 home=$2 host=$3 rc conf item h n=0
   local -a items=()
   rc="${home}/docker/rtorrent/data/rtorrent/.rtorrent.rc"
   if sbox_marker_installed rtorrent && [[ -f "${rc}" && -r "${rc}" ]]; then
     item=$(_sbox_recommend_rtorrent "${rc}")
+    [[ -z "${item}" ]] || items+=("${item}")
+  fi
+  conf="${home}/docker/qbittorrent/qBittorrent/qBittorrent.conf"
+  if sbox_marker_installed qbittorrent && [[ -f "${conf}" && -r "${conf}" ]]; then
+    # A failed check must not look like "nothing to do": the caller keeps the
+    # old file then.
+    item=$(_sbox_recommend_qbittorrent "${user}" "${conf}" "${home}") || return 1
     [[ -z "${item}" ]] || items+=("${item}")
   fi
   item=$(_sbox_recommend_swap)

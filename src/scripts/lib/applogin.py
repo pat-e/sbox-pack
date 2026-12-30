@@ -15,9 +15,14 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       PATH/incomplete) unless the user set
                                       other paths; --check: exit 0 when a
                                       change is due, 3 when not
-  qbittorrent-seeding CONF            seeding settings for a new qBittorrent
-                                      (QBT_SEEDING: queueing off, no limits on
-                                      connections and upload slots, ...)
+  qbittorrent-seeding CONF [--mem-mib N] [--storage hdd|ssd] [--link-mbps N]
+                                      seeding settings for a new qBittorrent,
+                                      sized for N MiB of RAM, the disk type and
+                                      the link speed (defaults 8192, hdd, 1000)
+  qbittorrent-recommend CONF [--mem-mib N] [--storage hdd|ssd] [--link-mbps N]
+                                      read only: print what is worth changing
+                                      in an existing qBittorrent.conf for
+                                      ~/recommendations.txt (nothing when fine)
   sftpgo-loaddata JSON USER           write a temporary SFTPGo loaddata JSON
                                       for USER (random password nobody
                                       knows: the sign-in is OpenID Connect) so
@@ -256,25 +261,23 @@ def qbittorrent_save_path(text: str, path: str) -> tuple[str, bool]:
     return "\n".join(out) + "\n", True
 
 
-# Seeding settings for a new qBittorrent install, matching Saltbox's defaults:
-# Torrent Queueing off (the upstream image caps active torrents at 5), no limit
-# on connections or upload slots, large file pool and send buffers, more
-# connection attempts per second, file preallocation, no UPnP/NAT-PMP. Leaves
-# uTP enabled (UDP peer port is open) and automatic torrent management off.
-QBT_SEEDING = {
+# Seeding settings for a new qBittorrent install. Common to every server:
+# Torrent Queueing off (the upstream image caps active torrents at 5), a large
+# file pool, file preallocation, no UPnP/NAT-PMP. uTP stays enabled (the UDP
+# peer port is open) and automatic torrent management off.
+#
+# DisableOSCache with an explicit DiskCacheSize is for libtorrent 1.2 only
+# (the :libtorrentv1 image sbox-pack ships): it has its own disk cache, and the
+# kernel's page cache on top would hold every piece twice. libtorrent 2 has no
+# cache of its own, so there the OS cache would have to stay enabled.
+QBT_SEEDING_COMMON = {
     "[BitTorrent]": {
         "Session\\QueueingSystemEnabled": "false",
-        "Session\\MaxConnections": "-1",
-        "Session\\MaxConnectionsPerTorrent": "-1",
-        "Session\\MaxUploads": "-1",
-        "Session\\MaxUploadsPerTorrent": "-1",
         "Session\\FilePoolSize": "5000",
-        "Session\\ConnectionSpeed": "100",
-        "Session\\AsyncIOThreadsCount": "4",
-        "Session\\CoalesceReadWrite": "false",
-        "Session\\SendBufferLowWatermark": "1024",
-        "Session\\SendBufferWatermark": "10240",
-        "Session\\SendBufferWatermarkFactor": "250",
+        "Session\\CoalesceReadWrite": "true",
+        "Session\\DiskIOReadMode": "DisableOSCache",
+        "Session\\DiskIOWriteMode": "DisableOSCache",
+        "Session\\DiskCacheTTL": "300",
         "Session\\SocketBacklogSize": "1000",
         "Session\\MultiConnectionsPerIp": "true",
         "Session\\PieceExtentAffinity": "true",
@@ -284,13 +287,57 @@ QBT_SEEDING = {
     "[Network]": {"PortForwardingEnabled": "false"},
 }
 
+# The keys that depend on (fast link, SSD), in the order of QBT_TIER_KEYS. A
+# hard disk gets few connections and upload slots, so busy swarms do not make
+# it seek all the time.
+QBT_TIER_KEYS = ("DiskQueueSize", "AsyncIOThreadsCount", "SendBufferLowWatermark",
+                 "SendBufferWatermark", "SendBufferWatermarkFactor", "MaxConnections",
+                 "MaxConnectionsPerTorrent", "MaxUploads", "MaxUploadsPerTorrent", "ConnectionSpeed")
+QBT_TIERS = {
+    (False, False): (16777216, 4, 512, 5120, 150, 500, 100, 60, 15, 50),
+    (False, True): (33554432, 8, 512, 5120, 150, 1000, 200, 100, 25, 50),
+    (True, False): (67108864, 4, 1024, 10240, 250, 1000, 200, 180, 40, 100),
+    (True, True): (134217728, 8, 1024, 10240, 250, 2000, 300, 300, 100, 150),
+}
+QBT_FAST_LINK_MBPS = 2500
 
-def qbittorrent_seeding(text: str) -> str:
-    """QBT_SEEDING into qBittorrent.conf; every other line stays.
+
+def qbittorrent_cache_mib(mem_mib: int, link_mbps: int) -> int:
+    """libtorrent's disk cache in MiB, by RAM (MemTotal is a little under the
+    nominal size); only a fast link gets more than 1 GiB."""
+    fast = link_mbps >= QBT_FAST_LINK_MBPS
+    if mem_mib >= 28000:
+        return 4096 if fast else 1024
+    if mem_mib >= 14000:
+        return 2048 if fast else 1024
+    if mem_mib >= 7000:
+        return 1024
+    if mem_mib >= 3500:
+        return 512
+    if mem_mib >= 1800:
+        return 256
+    return 128
+
+
+def qbittorrent_seeding_profile(mem_mib: int = 8192, storage: str = "hdd",
+                                link_mbps: int = 1000) -> dict[str, dict[str, str]]:
+    """The settings for a server with this RAM, disk type and link speed."""
+    profile = {section: dict(keys) for section, keys in QBT_SEEDING_COMMON.items()}
+    session = profile["[BitTorrent]"]
+    session["Session\\DiskCacheSize"] = str(qbittorrent_cache_mib(mem_mib, link_mbps))
+    tier = QBT_TIERS[(link_mbps >= QBT_FAST_LINK_MBPS, storage == "ssd")]
+    for key, value in zip(QBT_TIER_KEYS, tier, strict=True):
+        session[f"Session\\{key}"] = str(value)
+    return profile
+
+
+def qbittorrent_seeding(text: str, mem_mib: int = 8192, storage: str = "hdd", link_mbps: int = 1000) -> str:
+    """qbittorrent_seeding_profile() into qBittorrent.conf; every other line stays.
 
     Only for a new qBittorrent (install/qbittorrent.sh decides): qBittorrent
     writes these keys with its defaults at its first stop, so a key that is
     there says nothing about the user's choice. Run while it is stopped."""
+    profile = qbittorrent_seeding_profile(mem_mib, storage, link_mbps)
     lines = text.splitlines()
     out: list[str] = []
     sec = None
@@ -300,17 +347,73 @@ def qbittorrent_seeding(text: str) -> str:
         if st.startswith("[") and st.endswith("]"):
             sec = st
             out.append(line)
-            if sec in QBT_SEEDING and sec not in done:
-                out.extend(f"{k}={v}" for k, v in QBT_SEEDING[sec].items())
+            if sec in profile and sec not in done:
+                out.extend(f"{k}={v}" for k, v in profile[sec].items())
                 done.add(sec)
             continue
-        if sec in QBT_SEEDING and "=" in st and st.split("=", 1)[0] in QBT_SEEDING[sec]:
+        if sec in profile and "=" in st and st.split("=", 1)[0] in profile[sec]:
             continue
         out.append(line)
-    for sec, keys in QBT_SEEDING.items():
+    for sec, keys in profile.items():
         if sec not in done:
             out.extend(["", sec, *(f"{k}={v}" for k, v in keys.items())])
     return "\n".join(out) + "\n"
+
+
+def _qbt_int(value: str | None) -> int | None:
+    if value is None or not re.fullmatch(r"-?[0-9]+", value.strip()):
+        return None
+    return int(value)
+
+
+def qbittorrent_recommend(text: str, mem_mib: int = 8192, storage: str = "hdd", link_mbps: int = 1000) -> str:
+    """The qBittorrent entry of ~/recommendations.txt (without its number) for
+    a qBittorrent.conf, or "" when nothing is worth changing. Only settings
+    that cost a lot are named; other values are the user's choice."""
+    current: dict[str, str] = {}
+    section = None
+    for line in text.splitlines():
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            section = st
+        elif section == "[BitTorrent]" and "=" in st:
+            key, value = st.split("=", 1)
+            current[key.removeprefix("Session\\")] = value
+    wanted = {k.removeprefix("Session\\"): v
+              for k, v in qbittorrent_seeding_profile(mem_mib, storage, link_mbps)["[BitTorrent]"].items()}
+
+    def point(keys: list[str], why: str) -> str:
+        lines = ["Set in [BitTorrent]:", *(f"Session\\{k}={wanted[k]}" for k in keys), *why.split("\n")]
+        return "   - " + "\n     ".join(lines)
+
+    points: list[str] = []
+    cache = _qbt_int(current.get("DiskCacheSize"))
+    if (current.get("DiskIOReadMode") != "DisableOSCache" or current.get("DiskIOWriteMode") != "DisableOSCache"
+            or cache is None or cache <= 0):
+        points.append(point(["DiskIOReadMode", "DiskIOWriteMode", "DiskCacheSize", "DiskCacheTTL"],
+                            "With libtorrent 1.2 (:libtorrentv1) pieces are otherwise cached twice,\n"
+                            "by qBittorrent and by the system, which pushes the server into swap."))
+    if current.get("CoalesceReadWrite", "").lower() != "true":
+        points.append(point(["CoalesceReadWrite"], "Small reads and writes are joined into fewer, larger ones."))
+    queue = _qbt_int(current.get("DiskQueueSize"))
+    if queue is None or queue < 16 * 1024 * 1024:
+        points.append(point(["DiskQueueSize"],
+                            "Room for data waiting to be written; a small queue slows downloads."))
+    if storage == "hdd":
+        unlimited = [k for k in ("MaxConnections", "MaxConnectionsPerTorrent", "MaxUploads", "MaxUploadsPerTorrent")
+                     if _qbt_int(current.get(k)) == -1]
+        if unlimited:
+            points.append(point(unlimited, "Without a limit, busy swarms keep hard disks seeking all the time."))
+    if not points:
+        return ""
+    return "\n".join([
+        "qBittorrent: ~/docker/qbittorrent/qBittorrent/qBittorrent.conf",
+        *points,
+        "   Change these in qBittorrent's WebUI (Tools > Options > Connection / Advanced),",
+        "   or stop it first (cd ~/docker && docker compose stop qbittorrent), edit",
+        "   qBittorrent.conf and start it again (docker compose start qbittorrent):",
+        "   qBittorrent overwrites qBittorrent.conf when it stops.",
+    ])
 
 
 def syncthing_setup(text: str, home: str, first: bool = False) -> tuple[str, bool]:
@@ -925,6 +1028,22 @@ def _nzbget_options(rest: list[str]) -> tuple[int | None, bool] | None:
     return None
 
 
+def _qbt_hardware(rest: list[str]) -> dict[str, Any] | None:
+    """[--mem-mib N] [--storage hdd|ssd] [--link-mbps N] as keyword arguments
+    of qbittorrent_seeding_profile; None for anything else."""
+    options: dict[str, Any] = {}
+    if len(rest) % 2:
+        return None
+    for flag, value in zip(rest[::2], rest[1::2]):
+        if flag == "--storage" and value in ("hdd", "ssd"):
+            options["storage"] = value
+        elif flag in ("--mem-mib", "--link-mbps") and re.fullmatch(r"[1-9][0-9]*", value):
+            options["mem_mib" if flag == "--mem-mib" else "link_mbps"] = int(value)
+        else:
+            return None
+    return options
+
+
 def _extension_names(names: list[str]) -> bool:
     """True for one or more names that are safe as a folder of ScriptDir."""
     return bool(names) and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name) for name in names)
@@ -947,9 +1066,13 @@ def main(argv: list[str]) -> int:
             return 0 if changed else 3
         if changed:
             write_atomic(conf, new_text)
-    elif cmd == "qbittorrent-seeding" and len(args) == 1:
+    elif cmd == "qbittorrent-seeding" and args and (hardware := _qbt_hardware(args[1:])) is not None:
         conf = Path(args[0])
-        write_atomic(conf, qbittorrent_seeding(conf.read_text(encoding="utf-8")))
+        write_atomic(conf, qbittorrent_seeding(conf.read_text(encoding="utf-8"), **hardware))
+    elif cmd == "qbittorrent-recommend" and args and (hardware := _qbt_hardware(args[1:])) is not None:
+        text = qbittorrent_recommend(Path(args[0]).read_text(encoding="utf-8", errors="replace"), **hardware)
+        if text:
+            print(text)
     elif cmd == "sftpgo-loaddata" and len(args) == 2:
         write_atomic(Path(args[0]), sftpgo_loaddata(args[1]))
     elif cmd == "sftpgo-login" and len(args) == 2:
