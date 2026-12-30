@@ -2,6 +2,8 @@
 
 Installer and manager for fresh **Debian 13 (amd64)** seedbox and media servers. A whiptail TUI and the `sbox` CLI set up Docker web apps in a single Compose stack behind native **nginx + Authelia (1FA/2FA TOTP) + Let's Encrypt**, with **nftables**, **fail2ban**, **vsftpd**, **WireGuard**, and a lightweight server dashboard.
 
+![sbox-pack dashboard](docs/dashboard.png)
+
 ## Install
 
 On a freshly installed Debian 13 host, from a root shell:
