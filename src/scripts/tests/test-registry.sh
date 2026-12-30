@@ -1068,4 +1068,118 @@ for port in ${SBOX_RESERVED_PORTS}; do
 done
 ok "reserved ports"
 
+# Base app: the VM sysctl file and the read-ahead rule are shipped with base.
+for line in 'vm.swappiness = 1' 'vm.dirty_background_bytes = 67108864' 'vm.dirty_bytes = 268435456' \
+  '#vm.swappiness = 60' '#vm.dirty_background_ratio = 10' '#vm.dirty_ratio = 20'; do
+  grep -qxF "${line}" "${ROOT}/sysctl/63-sbox-vm.conf" || fail "63-sbox-vm.conf lacks '${line}'"
+done
+base_files=",$(sed -n 's/^base|.*|//p' "${ROOT}/scripts/apps.conf"),"
+for f in sysctl/63-sbox-vm.conf udev/69-sbox-readahead.rules; do
+  [[ "${base_files}" == *",${f},"* && -f "${ROOT}/${f}" ]] || fail "apps.conf: base does not ship ${f}"
+done
+if command -v udevadm >/dev/null 2>&1 && udevadm verify --help >/dev/null 2>&1; then
+  udevadm verify "${ROOT}/udev/69-sbox-readahead.rules" >/dev/null 2>&1 || fail "udevadm verify rejects the read-ahead rule"
+fi
+ok "base ships the VM sysctl file and the read-ahead rule"
+
+# sbox_hdd_readahead on a fake /sys/block: only rotational devices above 256
+# KiB are lowered; loop devices are skipped. No systemd, so no udevadm.
+(
+  export SBOX_SYS_BLOCK="${work}/sys-block" SBOX_SYSTEMD_DIR="${work}/no-systemd"
+  blockdev_fake() {
+    mkdir -p "${SBOX_SYS_BLOCK}/$1/queue"
+    printf '%s\n' "$2" >"${SBOX_SYS_BLOCK}/$1/queue/rotational"
+    printf '%s\n' "$3" >"${SBOX_SYS_BLOCK}/$1/queue/read_ahead_kb"
+  }
+  ra() { cat "${SBOX_SYS_BLOCK}/$1/queue/read_ahead_kb"; }
+  blockdev_fake md4 1 4096
+  blockdev_fake md3 1 128
+  blockdev_fake sda 1 128
+  blockdev_fake nvme0n1 0 4096
+  blockdev_fake loop0 1 4096
+  sbox_install_file() { printf '%s %s %s\n' "$@" >>"${work}/ra-installed"; }
+  sbox_hdd_readahead >"${work}/ra.out" 2>&1
+  [[ "$(ra md4) $(ra md3) $(ra sda) $(ra nvme0n1) $(ra loop0)" == "256 128 128 4096 4096" ]] ||
+    fail "read-ahead: md4=$(ra md4) md3=$(ra md3) sda=$(ra sda) nvme0n1=$(ra nvme0n1) loop0=$(ra loop0)"
+  grep -q 'md4: read_ahead_kb 4096 -> 256 KiB' "${work}/ra.out" || fail "read-ahead log: $(cat "${work}/ra.out")"
+  [[ "$(grep -c 'read_ahead_kb .* ->' "${work}/ra.out")" == 1 ]] || fail "read-ahead: more than md4 was changed"
+  grep -qx "${ROOT}/udev/69-sbox-readahead.rules /etc/udev/rules.d/69-sbox-readahead.rules 0644" "${work}/ra-installed" || fail "read-ahead: rule not installed"
+) || exit 1
+ok "read-ahead: rotational devices above 256 KiB only"
+
+# ~/recommendations.txt: every branch, from a scratch home and meminfo.
+(
+  export SBOX_PROC_MEMINFO="${work}/meminfo" SBOX_VM_CONF="${work}/63-sbox-vm.conf"
+  SBOX_MARKERS="${work}/rec-markers"
+  mkdir -p "${SBOX_MARKERS}" "${work}/rec-home/docker/rtorrent/data/rtorrent"
+  touch "${SBOX_MARKERS}/rtorrent" "${SBOX_VM_CONF}"
+  rc="${work}/rec-home/docker/rtorrent/data/rtorrent/.rtorrent.rc"
+  meminfo() { printf '%s:  %s kB\n' MemTotal 8000000 MemAvailable "$1" SwapTotal 1000000 SwapFree "$2" >"${SBOX_PROC_MEMINFO}"; }
+  render() { sbox_recommendations_render alice "${work}/rec-home" sbox.example.com; }
+  clean_rc() {
+    printf '%s\n' '# system.file.allocate.set = 0' '#trackers.use_udp.set = yes' \
+      '  #protocol.encryption.set = allow_incoming,try_outgoing,enable_retry' \
+      'protocol.encryption.set = handshake_prefer,stream_allow' 'pieces.memory.max.set = 1024M' \
+      'system.file.allocate.set=1  # inline comment'
+  }
+
+  meminfo 4000000 1000000
+  clean_rc >"${rc}"
+  out=$(render)
+  [[ -z "${out}" ]] || fail "recommendations for a clean server: ${out}"
+  # 64 MiB of swap is still fine.
+  meminfo 4000000 $((1000000 - 65536))
+  [[ -z "$(render)" ]] || fail "recommendations: 64 MiB of swap reported"
+
+  meminfo 4000000 1000000
+  printf '%s\n' 'trackers.use_udp.set = yes' 'protocol.encryption.set = allow_incoming, try_outgoing, require_RC4' \
+    '  pieces.memory.max.set  =  1999M' >"${rc}"
+  out=$(render)
+  for want in "sbox-pack: recommended manual adjustments" "Host:    sbox.example.com" "1. rTorrent:" \
+    "system.file.allocate.set = 1" "pieces.memory.max.set = 1024M   (now: 1999M)" "trackers.use_udp.set" \
+    "protocol.encryption.set = handshake_prefer,stream_allow" "cd ~/docker && docker compose restart rtorrent"; do
+    [[ "${out}" == *"${want}"* ]] || fail "recommendations (legacy .rtorrent.rc) miss '${want}': ${out}"
+  done
+  [[ "${out}" != *"Swap:"* && "${out}" != *$'\n2. '* ]] || fail "recommendations: a swap item without swap use"
+
+  clean_rc | sed 's/1024M/2G/' >"${rc}"
+  out=$(render)
+  [[ "${out}" == *"(now: 2G)"* && "${out}" != *"allocate"* && "${out}" != *trackers* && "${out}" != *encryption* ]] || fail "recommendations (2G only): ${out}"
+  for value in 1024MB 1G 512m 1024MiB nonsense 99999999999999999999G; do
+    clean_rc | sed "s/1024M/${value}/" >"${rc}"
+    [[ -z "$(render)" ]] || fail "recommendations: pieces.memory.max.set = ${value} reported"
+  done
+  for value in 4096M '1025 MB' 2GiB; do
+    clean_rc | sed "s/1024M/${value}/" >"${rc}"
+    [[ "$(render)" == *"(now: ${value})"* ]] || fail "recommendations: pieces.memory.max.set = ${value} not reported"
+  done
+
+  clean_rc | grep -v '^system.file.allocate' >"${rc}"
+  out=$(render)
+  [[ "${out}" == *"system.file.allocate.set = 1"* && "${out}" != *pieces* && "${out}" != *trackers* && "${out}" != *encryption* ]] || fail "recommendations (allocate missing): ${out}"
+  for value in yes TRUE; do
+    { clean_rc && printf 'system.file.allocate.set = %s\n' "${value}"; } >"${rc}"
+    [[ -z "$(render)" ]] || fail "recommendations: allocate = ${value} reported"
+  done
+  { clean_rc && printf 'system.file.allocate.set = 0\n'; } >"${rc}"
+  [[ "$(render)" == *"system.file.allocate.set = 1"* ]] || fail "recommendations: the last assignment (0) is ignored"
+
+  # Swap in use, enough RAM to take it back: swapoff is offered.
+  clean_rc >"${rc}"
+  meminfo 4000000 800000
+  out=$(render)
+  [[ "${out}" == *"1. Swap: 195 MiB is still in use"* && "${out}" == *"sudo swapoff -a && sudo swapon -a"* ]] || fail "recommendations (swap, RAM to spare): ${out}"
+  # Tight RAM: a reboot, never swapoff.
+  meminfo 300000 800000
+  out=$(render)
+  [[ "${out}" == *"Reboot when convenient"* && "${out}" != *swapoff* ]] || fail "recommendations (swap, tight RAM): ${out}"
+  # Both items are numbered; without the rtorrent app or the tuning, neither.
+  : >"${rc}"
+  out=$(render)
+  [[ "${out}" == *"1. rTorrent:"* && "${out}" == *$'\n2. Swap:'* ]] || fail "recommendations: numbering: ${out}"
+  rm "${SBOX_MARKERS}/rtorrent" "${SBOX_VM_CONF}"
+  [[ -z "$(render)" ]] || fail "recommendations without the rtorrent app and the VM tuning"
+) || exit 1
+ok "recommendations.txt: rTorrent settings and leftover swap, empty when nothing is to do"
+
 printf 'registry tests passed\n'

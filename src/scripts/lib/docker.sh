@@ -809,6 +809,71 @@ sbox_reserved_ports() {
   fi
 }
 
+# Virtual memory for hard disks: swappiness and fixed dirty limits (base app,
+# migration 0051; see sysctl/63-sbox-vm.conf). Applied via systemd-sysctl for
+# these keys only, so a later user file still wins. The two *_ratio keys are
+# listed as well: sbox-pack's file does not set them, but a later file of the
+# user's that does must replace our *_bytes now, as it will at boot.
+SBOX_VM_CONF="${SBOX_VM_CONF:-/etc/sysctl.d/63-sbox-vm.conf}"
+
+sbox_vm_tuning() {
+  local key
+  local -a prefixes=()
+  sbox_install_file "$(sbox_root)/sysctl/63-sbox-vm.conf" "${SBOX_VM_CONF}" 0644
+  sbox_dry_run && return 0
+  if ! sbox_systemd_running; then
+    log "No systemd (a container?): ${SBOX_VM_CONF} takes effect at the next boot; containers cannot change the host's vm.* values."
+    return 0
+  fi
+  if [[ -x /usr/lib/systemd/systemd-sysctl ]]; then
+    for key in swappiness dirty_background_ratio dirty_background_bytes dirty_ratio dirty_bytes; do
+      prefixes+=("--prefix=vm.${key}")
+    done
+    /usr/lib/systemd/systemd-sysctl "${prefixes[@]}" 2>/dev/null || true
+  else
+    sysctl --system >/dev/null 2>&1 || true
+  fi
+  log "Virtual memory: vm.swappiness=$(sysctl -n vm.swappiness 2>/dev/null), vm.dirty_background_bytes=$(sysctl -n vm.dirty_background_bytes 2>/dev/null), vm.dirty_bytes=$(sysctl -n vm.dirty_bytes 2>/dev/null)."
+}
+
+# Read-ahead of hard disks and MD arrays on them, at most 256 KiB (base app,
+# migration 0051; see udev/69-sbox-readahead.rules). The rule covers boot and
+# devices added later. Devices that are up now are written directly: a
+# `udevadm trigger` would replay change events on mounted RAID arrays.
+SBOX_READAHEAD_CONF="${SBOX_READAHEAD_CONF:-/etc/udev/rules.d/69-sbox-readahead.rules}"
+SBOX_READAHEAD_CAP_KB=256
+
+sbox_hdd_readahead() {
+  local dir dev rot ra
+  sbox_install_file "$(sbox_root)/udev/69-sbox-readahead.rules" "${SBOX_READAHEAD_CONF}" 0644
+  sbox_dry_run && return 0
+  if ! sbox_systemd_running && [[ -z "${SBOX_SYS_BLOCK:-}" ]]; then
+    log "No systemd (a container?): ${SBOX_READAHEAD_CONF} takes effect at the next boot; the running values are left alone."
+    return 0
+  fi
+  if sbox_systemd_running && command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules 2>/dev/null || true
+  fi
+  for dir in "${SBOX_SYS_BLOCK:-/sys/block}"/*; do
+    dev=${dir##*/}
+    case "${dev}" in
+      loop* | ram* | sr* | zram*) continue ;;
+    esac
+    rot=""
+    ra=""
+    { read -r rot <"${dir}/queue/rotational"; } 2>/dev/null || continue
+    { read -r ra <"${dir}/queue/read_ahead_kb"; } 2>/dev/null || continue
+    [[ "${rot}" == 1 && "${ra}" =~ ^[1-9][0-9]*$ ]] || continue
+    ((ra > SBOX_READAHEAD_CAP_KB)) || continue
+    [[ -w "${dir}/queue/read_ahead_kb" ]] || continue
+    if { printf '%s\n' "${SBOX_READAHEAD_CAP_KB}" >"${dir}/queue/read_ahead_kb"; } 2>/dev/null; then
+      log "${dev}: read_ahead_kb ${ra} -> ${SBOX_READAHEAD_CAP_KB} KiB"
+    else
+      warn "${dev}: could not lower read_ahead_kb (${ra} KiB)"
+    fi
+  done
+}
+
 # Socket buffers and fq (base app, migration 0026; see
 # sysctl/61-sbox-net-buffers.conf). Applied via `sysctl --system` on systemd
 # hosts so later user files still win; skipped in containers since net.core.*

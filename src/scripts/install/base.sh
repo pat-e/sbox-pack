@@ -23,6 +23,12 @@
 #   - sbox-pack's ports inside the ephemeral range are reserved, so outgoing
 #     connections never take them: /etc/sysctl.d/62-sbox-reserved-ports.conf,
 #     set right away.
+#   - virtual memory for hard disks (swappiness 1, dirty data written from
+#     64 MiB on, at most 256 MiB): /etc/sysctl.d/63-sbox-vm.conf, set right
+#     away.
+#   - read-ahead of rotational disks and RAID arrays at most 256 KiB:
+#     /etc/udev/rules.d/69-sbox-readahead.rules; udevd reads it at boot, and
+#     disks that are up now are set right away.
 #   - SSH: asks for the port and renders /etc/ssh/sshd_config.d/10-sbox.conf
 #     (Port, AllowUsers <master>, DenyGroups ftponly, PermitRootLogin no,
 #     X11Forwarding no) into /etc/sbox-pack/pending/. sbox_finish applies it
@@ -117,6 +123,8 @@ fi
 sbox_tcp_bbr
 sbox_net_buffers
 sbox_reserved_ports
+sbox_vm_tuning
+sbox_hdd_readahead
 
 # --- health timer ---------------------------------------------------------
 sbox_install_file "${SBOX_ROOT}/systemd/sbox-health.service" /etc/systemd/system/sbox-health.service 0644

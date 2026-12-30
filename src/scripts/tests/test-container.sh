@@ -169,6 +169,9 @@ run_in_container bridge <<'INNER'
 set -u
 fail() { printf 'FAIL: %s\n' "$*"; exit 1; }
 ok() { printf 'ok: %s\n' "$*"; }
+# A container's /proc/meminfo shows the host's swap; ~/recommendations.txt
+# must not depend on the machine that runs this test.
+export SBOX_PROC_MEMINFO=/dev/null
 
 # A random test password, only ever in this shell, a 0600 file and stdin.
 pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
@@ -274,7 +277,10 @@ grep -qx 'net.core.default_qdisc = fq' /etc/sysctl.d/61-sbox-net-buffers.conf &&
   ! grep -q '^net.ipv4.tcp_mem' /etc/sysctl.d/61-sbox-net-buffers.conf || fail "the socket buffer sysctl file"
 grep -q 'TCP congestion control' /tmp/err || fail "no message about TCP congestion control"
 grep -qx 'net.ipv4.ip_local_reserved_ports = 40000-40100,42181,50000-50020,51000' /etc/sysctl.d/62-sbox-reserved-ports.conf || fail "the reserved ports sysctl file"
-ok "base: alerts, smartd.conf, health units, BBR, socket buffer and reserved ports sysctl files; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
+grep -qx 'vm.swappiness = 1' /etc/sysctl.d/63-sbox-vm.conf && grep -qx 'vm.dirty_bytes = 268435456' /etc/sysctl.d/63-sbox-vm.conf || fail "the VM sysctl file"
+cmp -s /opt/sbox-pack/udev/69-sbox-readahead.rules /etc/udev/rules.d/69-sbox-readahead.rules || fail "the read-ahead udev rule"
+[ ! -e /home/seed/recommendations.txt ] || fail "a fresh install has ~/recommendations.txt: $(cat /home/seed/recommendations.txt)"
+ok "base: alerts, smartd.conf, health units, BBR, socket buffer, reserved ports and VM sysctl files, read-ahead rule; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
 
 /opt/sbox-pack/scripts/sbox-health || fail "sbox-health failed"
 python3 -c 'import json; d = json.load(open("/run/sbox-pack/health.json")); assert d["version"] == 1 and d["disks"], d' || fail "health.json is not a snapshot"
@@ -1164,6 +1170,24 @@ grep -q '^COMPOSE_PROFILES=.*rtorrent' /home/seed/docker/.env || fail "rtorrent 
 grep -A2 '^\[\[links\]\]' /etc/sbox-dash/config.toml | grep -qx 'path = "/rutorrent/"' || fail "the dashboard has no ruTorrent link after install: $(grep -A3 links /etc/sbox-dash/config.toml)"
 rc=/home/seed/docker/rtorrent/data/rtorrent/.rtorrent.rc
 grep -qx 'directory.default.set = /home/seed/torrents/rtorrent/' $rc && grep -qx 'dht.mode.set = auto' $rc && grep -qx 'protocol.pex.set = no' $rc && grep -qx 'throttle.min_peers.normal.set = 1' $rc && grep -qx 'throttle.max_peers.seed.set = -1' $rc && grep -qx 'throttle.max_downloads.global.set = 0' $rc && grep -qx 'system.file.allocate.set = 1' $rc && grep -qx 'pieces.hash.on_completion.set = no' $rc && grep -qx '#pieces.hash.on_completion.set = yes' $rc && grep -qx 'protocol.encryption.set = handshake_prefer,stream_allow' $rc && grep -qx '#protocol.encryption.set = allow_incoming,try_outgoing,enable_retry' $rc && grep -qx '#throttle.max_peers.normal.set = 100' $rc && grep -qx '#protocol.pex.set = yes' $rc && grep -qx '#trackers.use_udp.set = yes' $rc && ! grep -q '^trackers.use_udp' $rc && grep -Eqx 'pieces.memory.max.set = [0-9]+M' $rc || fail ".rtorrent.rc seed: $(cat $rc)"
+pieces=$(sed -n 's/^pieces\.memory\.max\.set = \([0-9]*\)M$/\1/p' $rc)
+[ "${pieces:-0}" -ge 256 ] && [ "$pieces" -le 1024 ] || fail "pieces.memory.max.set is ${pieces:-missing} M, not 256-1024"
+[ ! -e /home/seed/recommendations.txt ] || fail "the fresh rTorrent seed gets recommendations: $(cat /home/seed/recommendations.txt)"
+# A setting of the user's brings ~/recommendations.txt (0600, theirs); it goes
+# again once the file is in order, and a file sbox-pack did not write stays.
+rec=/home/seed/recommendations.txt
+recw() { bash -c 'SBOX_ROOT=/opt/sbox-pack; source $SBOX_ROOT/scripts/lib/common.sh; sbox_recommendations_write' >/tmp/rec.out 2>&1 || { cat /tmp/rec.out; fail "sbox_recommendations_write"; }; }
+cp -p $rc /tmp/rc.seed
+printf '%s\n' 'pieces.memory.max.set = 2000M' >>$rc
+recw
+grep -q '(now: 2000M)' $rec && [ "$(stat -c '%a %U' $rec)" = "600 seed" ] || fail "~/recommendations.txt: $(ls -l $rec; cat /tmp/rec.out)"
+cat /tmp/rc.seed >$rc
+recw
+[ ! -e $rec ] || fail "~/recommendations.txt stays although nothing is left to do"
+echo mine >$rec
+recw
+[ "$(cat $rec)" = mine ] || fail "a user's own ~/recommendations.txt was removed"
+rm -f $rec /tmp/rc.seed
 grep -q "^\$topDirectory = '/home/seed/torrents/';" /home/seed/docker/rtorrent/data/rutorrent/conf/users/seed/config.php || fail "ruTorrent user config"
 [ "$(stat -c '%a %U' /home/seed/docker/rtorrent/data/rtorrent/.rtorrent.rc /home/seed/torrents/rtorrent /home/seed/rwatch | sort -u | paste -sd,)" = "600 seed,750 seed" ] || fail "rtorrent files/dirs: $(stat -c '%a %U %n' $rc /home/seed/torrents/rtorrent /home/seed/rwatch)"
 [ ! -s /home/seed/docker/rtorrent/passwd/rutorrent.htpasswd ] && [ "$(stat -c '%a %U' /home/seed/docker/rtorrent/passwd/rutorrent.htpasswd)" = "600 seed" ] || fail "rutorrent.htpasswd should be 0 bytes 0600 (Authelia guards /rutorrent/)"
@@ -1171,6 +1195,11 @@ for f in rpc webdav; do
   cmp -s /etc/htpasswd.d/htpasswd.seed /home/seed/docker/rtorrent/passwd/$f.htpasswd && [ "$(stat -c '%a %U' /home/seed/docker/rtorrent/passwd/$f.htpasswd)" = "600 seed" ] || fail "$f.htpasswd is not a 0600 copy of the login"
 done
 [ -f /etc/nginx/conf.d/sbox-rutorrent.conf ] && [ -f /etc/nginx/apps/rtorrent.conf ] && nginx -t 2>/dev/null || fail "rtorrent nginx files"
+# Migration 0051: an existing server without the two files gets them.
+rm -f /etc/sysctl.d/63-sbox-vm.conf /etc/udev/rules.d/69-sbox-readahead.rules
+bash /opt/sbox-pack/scripts/migrations/0051-vm-hdd-tuning.sh >/tmp/m51.out 2>&1 || { cat /tmp/m51.out; fail "migration 0051"; }
+[ -f /etc/sysctl.d/63-sbox-vm.conf ] && [ -f /etc/udev/rules.d/69-sbox-readahead.rules ] || fail "migration 0051 did not install its files"
+bash /opt/sbox-pack/scripts/migrations/0051-vm-hdd-tuning.sh >/dev/null 2>&1 || fail "migration 0051 is not idempotent"
 # Migration 0020: an existing server gets the current cross-site map (add-ons
 # allowed). The copy from before is simulated by dropping those lines.
 grep -v 'extension://' /etc/nginx/conf.d/sbox-rutorrent.conf >/tmp/rut-old.conf && cp /tmp/rut-old.conf /etc/nginx/conf.d/sbox-rutorrent.conf

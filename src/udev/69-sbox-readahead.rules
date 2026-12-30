@@ -1,0 +1,18 @@
+# /etc/udev/rules.d/69-sbox-readahead.rules, installed by sbox-pack's base app.
+# udevd reads it when a block device appears (at boot, or a disk or array
+# added later) and when it changes.
+#
+# Read-ahead on hard disks, at most 256 KiB. Linux MD raises it on RAID0, 5, 6
+# and 10 arrays to 2048-4096 KiB, which suits one large sequential copy. A
+# seedbox reads small torrent pieces from many places at once, and with mmap()
+# each of those reads pulls in that much more data that nobody asked for:
+# wasted disk time and page cache.
+#
+# Only rotational devices (queue/rotational = 1) above 256 KiB are changed. A
+# single hard disk or a RAID1 array has the kernel's 128 KiB and stays as it
+# is, and SSDs and NVMe drives report rotational = 0.
+#
+# The number 69 runs it after Debian's md rules (63-md-raid-arrays.rules,
+# 64-md-raid-assembly.rules), so the array is assembled when its value is
+# read, and before your own 99-*.rules, which win.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL!="loop*|ram*|sr*|zram*", ATTR{queue/rotational}=="1", TEST=="queue/read_ahead_kb", PROGRAM="/bin/sh -c 'read -r ra < /sys%p/queue/read_ahead_kb && [ \"$$ra\" -gt 256 ]'", ATTR{queue/read_ahead_kb}="256"

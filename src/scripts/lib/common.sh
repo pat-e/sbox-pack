@@ -2508,6 +2508,7 @@ sbox_finish() {
   sbox_rtorrent_passwd_refresh
   sbox_dash_refresh
   sbox_guide_write
+  sbox_recommendations_write
 }
 
 # ---------------------------------------------------------------------------

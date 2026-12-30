@@ -13,7 +13,7 @@ sbox-pack/
     ├── dashboard/       Python dashboard server, UI, login form, sample data, unit tests
     ├── docker/          Compose fragments (compose.d/), seeds, daemon.json, .env.example
     ├── nginx/           site config, snippets, conf.d maps/zones, per-app locations
-    ├── nftables/, fail2ban/, vsftpd/, ssh/, wireguard/, letsencrypt/, mdadm/, systemd/, sysctl/, vnstat/
+    ├── nftables/, fail2ban/, vsftpd/, ssh/, wireguard/, letsencrypt/, mdadm/, systemd/, sysctl/, udev/, vnstat/
     └── bootstrap/, cli-tools/, health/, rclone/, speedtest/
 ```
 

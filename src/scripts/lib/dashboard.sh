@@ -389,6 +389,177 @@ sbox_rollback_write() {
 }
 
 # ---------------------------------------------------------------------------
+# ~/recommendations.txt: settings sbox-pack leaves to the user, because the
+# files belong to them (an app's config) or because applying them interrupts
+# the server (emptying swap). sbox_finish checks the live server on every run
+# and rewrites the file, or removes it once nothing is left.
+# ---------------------------------------------------------------------------
+
+SBOX_RECOMMENDATIONS_NAME="recommendations.txt"
+# Its first line; only a file starting with it is ever removed.
+SBOX_RECOMMENDATIONS_TITLE="sbox-pack: recommended manual adjustments"
+SBOX_PROC_MEMINFO="${SBOX_PROC_MEMINFO:-/proc/meminfo}"
+
+# Every value an .rtorrent.rc assigns to a key, in file order (the last one is
+# in effect). Comments, spaces around "=" and quotes are dropped.
+_sbox_rtorrent_rc_values() {
+  awk -v key="$2" '
+    /^[[:space:]]*#/ { next }
+    {
+      sub(/#.*/, "")
+      eq = index($0, "=")
+      if (!eq) next
+      k = substr($0, 1, eq - 1)
+      v = substr($0, eq + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+      gsub(/^[[:space:]"]+|[[:space:]";]+$/, "", v)
+      if (k == key) print v
+    }
+  ' "$1"
+}
+
+# The recommendation for $1 (an .rtorrent.rc), without its number; nothing
+# when the file needs no change.
+_sbox_recommend_rtorrent() {
+  local rc=$1 value mib word obsolete_crypto=0
+  local -a points=()
+
+  value=$(_sbox_rtorrent_rc_values "${rc}" system.file.allocate.set | tail -n 1)
+  case "${value,,}" in
+    1 | yes | true) ;;
+    *)
+      points+=("Set: system.file.allocate.set = 1
+     A torrent's full size is reserved when it starts (fallocate, instant):
+     less fragmentation on hard disks, and no stalls while space is allocated
+     piece by piece.")
+      ;;
+  esac
+
+  # Only a number with an M or G unit is judged (and shown); anything else
+  # stays as the user wrote it.
+  value=$(_sbox_rtorrent_rc_values "${rc}" pieces.memory.max.set | tail -n 1)
+  if [[ "${value,,}" =~ ^([0-9]{1,9})[[:space:]]*([mg])(b|ib)?$ ]]; then
+    mib=$((10#${BASH_REMATCH[1]}))
+    if [[ "${BASH_REMATCH[2]}" == g ]]; then
+      mib=$((mib * 1024))
+    fi
+    if ((mib > 1024)); then
+      points+=("Set: pieces.memory.max.set = 1024M   (now: ${value})
+     The most rTorrent maps into memory for pieces (mmap). A lower ceiling
+     leaves more room for the other containers.")
+    fi
+  fi
+
+  if [[ -n "$(_sbox_rtorrent_rc_values "${rc}" trackers.use_udp.set)" ]]; then
+    points+=("Comment out (put # in front): trackers.use_udp.set
+     rTorrent 0.16 removed it and always uses UDP trackers.")
+  fi
+
+  while IFS= read -r word; do
+    case "${word,,}" in
+      allow_incoming | try_outgoing | enable_retry | require_rc4 | prefer_plaintext) obsolete_crypto=1 ;;
+    esac
+  done < <(_sbox_rtorrent_rc_values "${rc}" protocol.encryption.set | tr ',' '\n' | tr -d '[:blank:]\r')
+  if ((obsolete_crypto)); then
+    points+=("Set: protocol.encryption.set = handshake_prefer,stream_allow
+     The old keywords (allow_incoming, try_outgoing, ...) are deprecated in
+     rTorrent 0.16.")
+  fi
+
+  ((${#points[@]})) || return 0
+  printf 'rTorrent: ~/docker/rtorrent/data/rtorrent/.rtorrent.rc\n'
+  printf '   - %s\n' "${points[@]}"
+  printf '   Then: cd ~/docker && docker compose restart rtorrent\n'
+}
+
+# Swap that is still in use although the VM tuning is installed: a lower
+# swappiness does not bring pages back by itself.
+_sbox_recommend_swap() {
+  local total free avail used
+  [[ -f "${SBOX_VM_CONF}" && -r "${SBOX_PROC_MEMINFO}" ]] || return 0
+  total=$(awk '$1 == "SwapTotal:" { print $2 }' "${SBOX_PROC_MEMINFO}")
+  free=$(awk '$1 == "SwapFree:" { print $2 }' "${SBOX_PROC_MEMINFO}")
+  avail=$(awk '$1 == "MemAvailable:" { print $2 }' "${SBOX_PROC_MEMINFO}")
+  [[ "${total}" =~ ^[0-9]+$ && "${free}" =~ ^[0-9]+$ && "${avail}" =~ ^[0-9]+$ ]] || return 0
+  used=$((total - free))
+  ((used > 65536)) || return 0
+  printf 'Swap: %s MiB is still in use, although vm.swappiness = 1 is configured\n' "$((used / 1024))"
+  printf '   (%s). What was swapped out earlier stays there until it is needed.\n' "${SBOX_VM_CONF}"
+  if ((avail > used + 262144)); then
+    printf '   There is enough free RAM to take it back now, once:\n'
+    printf '   sudo swapoff -a && sudo swapon -a     (or reboot)\n'
+  else
+    printf '   Reboot when convenient: there is not enough free RAM to empty the swap\n'
+    printf '   while the server runs.\n'
+  fi
+}
+
+# $1 master user, $2 their home, $3 web host. Prints the whole file, or
+# nothing when there is nothing to recommend. Only reads.
+sbox_recommendations_render() {
+  local home=$2 host=$3 rc item h n=0
+  local -a items=()
+  rc="${home}/docker/rtorrent/data/rtorrent/.rtorrent.rc"
+  if sbox_marker_installed rtorrent && [[ -f "${rc}" && -r "${rc}" ]]; then
+    item=$(_sbox_recommend_rtorrent "${rc}")
+    [[ -z "${item}" ]] || items+=("${item}")
+  fi
+  item=$(_sbox_recommend_swap)
+  [[ -z "${item}" ]] || items+=("${item}")
+  ((${#items[@]})) || return 0
+
+  h=${SBOX_RECOMMENDATIONS_TITLE}
+  printf '%s\n%s\n' "${h}" "${h//?/=}"
+  cat <<EOF
+Host:    ${host}
+Updated: $(date '+%Y-%m-%d %H:%M %Z')
+
+sbox-pack never edits your app configs in place, so these are left to you.
+Apply them later if you like, or delete this file. The next sudo sbox update
+checks again: it rewrites this file while something remains, and removes it
+once everything is in place.
+EOF
+  for item in "${items[@]}"; do
+    n=$((n + 1))
+    printf '\n%s. %s\n' "${n}" "${item}"
+  done
+}
+
+# Writes or removes ~/recommendations.txt, as the master user (like the guide:
+# a planted link cannot make root touch anything else), 0600, in one move.
+sbox_recommendations_write() {
+  local user home f out first=""
+  if [[ "$(id -u)" -ne 0 ]] || sbox_dry_run; then
+    return 0
+  fi
+  user=$(sbox_conf_get SBOX_MASTER 2>/dev/null) || return 0
+  sbox_username_valid "${user}" || return 0
+  home=$(getent passwd "${user}" | cut -d: -f6)
+  [[ -n "${home}" && -d "${home}" ]] || return 0
+  f="${home}/${SBOX_RECOMMENDATIONS_NAME}"
+  if ! out=$(sbox_recommendations_render "${user}" "${home}" "$(sbox_web_host)"); then
+    warn "could not check for recommendations; ~/${SBOX_RECOMMENDATIONS_NAME} is left as it is"
+    return 0
+  fi
+  if [[ -n "${out}" ]]; then
+    # $1 is expanded by that inner sh, not here.
+    # shellcheck disable=SC2016
+    if printf '%s\n' "${out}" |
+      runuser -u "${user}" -- sh -c 'umask 077; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' sh "${f}" 2>/dev/null; then
+      sbox_note "Optional manual adjustments for this server: ~/${SBOX_RECOMMENDATIONS_NAME}"
+    else
+      warn "could not write ~/${SBOX_RECOMMENDATIONS_NAME}"
+    fi
+  elif [[ -e "${f}" || -L "${f}" ]]; then
+    # The name is a common one: a file sbox-pack did not write stays.
+    first=$(runuser -u "${user}" -- head -n 1 -- "${f}" 2>/dev/null) || first=""
+    if [[ "${first}" == "${SBOX_RECOMMENDATIONS_TITLE}" ]]; then
+      runuser -u "${user}" -- rm -f -- "${f}" 2>/dev/null || true
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # Dashboard (dashboard app). /etc/sbox-dash/config.toml and
 # /etc/sudoers.d/sbox-dash are generated from the installed apps, so the
 # service buttons (and the sudo rule behind them) cover exactly the units

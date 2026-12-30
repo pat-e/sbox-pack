@@ -47,11 +47,12 @@ home=$(sbox_master_home)
 dir=$(sbox_docker_dir)
 log "rtorrent app: rTorrent + ruTorrent (crazymax/rtorrent-rutorrent) in ~/docker."
 
-# rTorrent's piece cache: an eighth of the RAM, 256 MiB to 4 GiB.
+# rTorrent's piece cache (mmap() ceiling): an eighth of the RAM, 256 MiB to
+# 1 GiB, so it leaves room for the other containers on a server with much RAM.
 kb=$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)
 pieces=$((kb / 1024 / 8))
 ((pieces >= 256)) || pieces=256
-((pieces <= 4096)) || pieces=4096
+((pieces <= 1024)) || pieces=1024
 
 for d in "${home}/torrents" "${home}/torrents/rtorrent" "${home}/rwatch" \
   "${dir}/rtorrent" "${dir}/rtorrent/data" "${dir}/rtorrent/data/rtorrent" "${dir}/rtorrent/data/rutorrent" \

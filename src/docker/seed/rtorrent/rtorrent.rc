@@ -84,7 +84,7 @@ pieces.hash.on_completion.set = no
 # This may also be set using ulimit -m where 3/4 will be allocated to file chunks
 #pieces.memory.max.set = 1GB
 # sbox-pack: an eighth of this server's RAM when the file was written
-# (256 MiB to 4 GiB).
+# (256 MiB to 1 GiB).
 pieces.memory.max.set = @PIECES_MEM@M
 
 # sbox-pack (not in the image's file): reserve a torrent's full size on the
