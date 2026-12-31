@@ -1083,6 +1083,32 @@ fi
 [[ -x "${ROOT}/scripts/migrations/0053-vm-swappiness-zero.sh" ]] || fail "migration 0053 is missing or not executable"
 ok "base ships the VM sysctl file and the read-ahead rule"
 
+# glances hides Docker's interfaces, not the real ones. glances 4.3 takes each
+# comma-separated part of hide= as a regexp that must match the whole name,
+# ignoring case (plugins/plugin/model.py, is_hide).
+grep -qxF '#hide=docker.*,lo' "${ROOT}/cli-tools/glances.conf" || fail "glances.conf lacks Debian's hide= as a comment"
+hide=$(sed -n '/^\[network\]$/,/^\[ip\]$/s/^hide=//p' "${ROOT}/cli-tools/glances.conf")
+[[ "${hide}" == 'docker.*,lo,veth.*,br-.*' ]] || fail "glances.conf [network] hide=${hide}"
+glances_hides() {
+  local part
+  local -a parts=()
+  IFS=, read -ra parts <<<"${hide}"
+  for part in "${parts[@]}"; do
+    [[ "$1" =~ ^(${part})$ ]] && return 0
+  done
+  return 1
+}
+for dev in docker0 lo veth3ce23df br-a2df9da442c6 br-default br-flaresolverr br-syncthing; do
+  glances_hides "${dev}" || fail "glances would show ${dev}"
+done
+for dev in enp1s0f0 eth0 ens3 wg1000; do
+  if glances_hides "${dev}"; then fail "glances would hide ${dev}"; fi
+done
+for m in 0054-glances-hide-docker-ifaces.sh 0055-docker-bridge-names.sh; do
+  [[ -x "${ROOT}/scripts/migrations/${m}" ]] || fail "migration ${m} is missing or not executable"
+done
+ok "glances hides docker0, veth*, br-* and lo; real interfaces and WireGuard stay"
+
 # sbox_hdd_readahead on a fake /sys/block: only rotational devices above 256
 # KiB are lowered; loop devices are skipped. No systemd, so no udevadm.
 (

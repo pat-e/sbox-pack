@@ -106,7 +106,7 @@ Pass `--answers <file>` (or environment variables) for non-interactive runs. The
 | `wireguard` | WireGuard exit node + peer management (`sbox wg`) | Native |
 | `dashboard` | Web panel at `/panel/` (stats, services, containers, alerts, traffic) | Native |
 | `openspeedtest` | Static browser speed test at `/speedtest/` | Native |
-| `cli-tools` | `glances`, `btop`, `htop`, `fastfetch`, `tmux`, `eza`, `pwsh` | Native |
+| `cli-tools` | `glances` (hides Docker `veth*`/`br-*` in `NETWORK`, keeping host NICs & WireGuard visible), `btop`, `htop`, `fastfetch`, `tmux`, `eza`, `pwsh` | Native |
 | `rclone` | Latest upstream GitHub `.deb` release + FUSE `user_allow_other` | Native |
 | `sonarr`, `prowlarr`, `sabnzbd`, `qbittorrent`, `qui`, `syncthing`, `flaresolverr`, `sftpgo`, `filezilla`, `jdownloader` | Seedbox and media web apps | Docker |
 | `nzbget` | Lightweight C++ Usenet client (`nzbgetcom/nzbget`) at `/nzbget/` *(optional, off by default; coexists with SABnzbd)* | Docker |

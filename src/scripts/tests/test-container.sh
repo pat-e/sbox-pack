@@ -1069,6 +1069,23 @@ cp -p /home/seed/.bashrc /tmp/bashrc.before
 if grep -q 'sbox-pack cli-tools\|^[[:space:]]*alias ll=' /home/seed/.bashrc; then fail "remove left the block"; fi
 grep -q 'HISTCONTROL' /home/seed/.bashrc || fail "removing the block touched the rest of ~/.bashrc"
 cp -p /tmp/bashrc.before /home/seed/.bashrc
+# glances' own matching of hide= with the installed config, and migration 0054:
+# an existing server's file without the Docker interfaces gets them.
+python3 -c '
+import sys
+from glances.config import Config
+from glances.plugins.network import PluginModel
+p = PluginModel(config=Config("/etc/glances/glances.conf"))
+bad = [d for d in ("docker0", "lo", "veth3ce23df", "br-a2df9da442c6", "br-default") if p.is_display(d)]
+bad += [d for d in ("enp1s0f0", "eth0", "ens3", "wg1000") if not p.is_display(d)]
+sys.exit(f"glances shows or hides wrongly: {bad}" if bad else 0)
+' || fail "glances' network list"
+sed 's/^hide=docker\.\*,lo,veth.*$/hide=docker.*,lo/' /opt/sbox-pack/cli-tools/glances.conf >/etc/glances/glances.conf
+rm -f /tmp/rb54
+SBOX_ROLLBACK_EXTRA=/tmp/rb54 bash /opt/sbox-pack/scripts/migrations/0054-glances-hide-docker-ifaces.sh >/tmp/m54.out 2>&1 || { cat /tmp/m54.out; fail "migration 0054"; }
+cmp -s /opt/sbox-pack/cli-tools/glances.conf /etc/glances/glances.conf && [ "$(stat -c %a /etc/glances/glances.conf)" = 644 ] || fail "migration 0054 did not install glances.conf"
+grep -q 'migrations/0054-glances-hide-docker-ifaces.sh' /tmp/rb54 || fail "migration 0054's undo steps: $(cat /tmp/rb54 2>&1)"
+bash /opt/sbox-pack/scripts/migrations/0054-glances-hide-docker-ifaces.sh >/tmp/m54.out 2>&1 && grep -q 'Unchanged: /etc/glances/glances.conf' /tmp/m54.out || { cat /tmp/m54.out; fail "migration 0054 is not idempotent"; }
 ok "cli-tools: glances (containers list deps, no Debian Docker package, runs), btop, htop, fastfetch, tmux (+ ~/.config/tmux/tmux.conf), eza, pwsh, sensors; ll (eza) and fastfetch at SSH login only in ~/.bashrc, replaced in place, removable"
 
 # rclone app: the newest GitHub release, not Debian's 1.60.

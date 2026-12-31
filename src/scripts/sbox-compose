@@ -79,7 +79,8 @@ fragment_body() {
 
 # The networks the fragments' services name (networks: as a list, one name
 # per line), each once. A service without networks: is on
-# "default" only.
+# "default" only. A name may have 12 characters: its bridge is br-<name>, and
+# Linux allows 15 for an interface name.
 fragment_networks() {
   awk '
     function indent(s) { match(s, /^ */); return RLENGTH }
@@ -92,6 +93,10 @@ fragment_networks() {
       sub(/[[:space:]]*(#.*)?$/, "", name)
       if (name !~ /^[a-z][a-z0-9-]*$/) {
         printf "sbox-pack: error: %s:%d: a network name, one per line, please\n", FILENAME, FNR > "/dev/stderr"
+        exit 1
+      }
+      if (length(name) > 12) {
+        printf "sbox-pack: error: %s:%d: network name %s is too long (at most 12 characters: its bridge br-%s must fit in 15)\n", FILENAME, FNR, name, name > "/dev/stderr"
         exit 1
       }
       seen[name] = 1
@@ -126,18 +131,17 @@ render() {
   local -a named=() nets=()
   local net
   sbox_capture_lines named fragment_networks "${frags[@]}"
-  # "default" first; with IPv6 always (every service without networks: is on it).
-  if sbox_docker_ipv6 || [[ " ${named[*]} " == *" default "* ]]; then
-    nets=(default)
-  fi
+  # "default" first, and always: every service without networks: is on it
+  # (also one from docker-compose.override.yml).
+  nets=(default)
   for net in "${named[@]}"; do
     [[ "${net}" == default ]] || nets+=("${net}")
   done
-  ((${#nets[@]})) || return 0
   printf '%s\n' \
     "# The networks the services name (docs/apps/network.md): \"default\" is the" \
     "# shared one, the others keep apps apart (Docker lets a container reach" \
-    "# only the containers on its own networks)."
+    "# only the containers on its own networks). Each one's Linux interface is" \
+    "# br-<network>, not Docker's random br-<12 hex digits>."
   if sbox_docker_ipv6; then
     printf '%s\n' \
       "# SBOX_DOCKER_IPV6=yes (/etc/sbox-pack/sbox.conf): each has IPv6 as well" \
@@ -145,11 +149,11 @@ render() {
   fi
   printf '%s\n' "networks:"
   for net in "${nets[@]}"; do
+    printf '  %s:\n' "${net}"
     if sbox_docker_ipv6; then
-      printf '  %s:\n    enable_ipv6: true\n' "${net}"
-    else
-      printf '  %s: {}\n' "${net}"
+      printf '    enable_ipv6: true\n'
     fi
+    printf '    driver_opts:\n      com.docker.network.bridge.name: br-%s\n' "${net}"
   done
 }
 

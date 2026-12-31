@@ -743,7 +743,7 @@ done
 grep -q 'every container was restarted once' /tmp/v6.out || { cat /tmp/v6.out; fail "no note about the restart"; }
 gw=$(SBOX_ROOT=/opt/sbox-pack bash -c 'source /opt/sbox-pack/scripts/lib/common.sh; sbox_docker_gateway') && [ -n "${gw##*:*}" ] || fail "sbox_docker_gateway with IPv6: ${gw:-none}"
 grep -qx "AuthSubnetWhitelist=${gw}/32" /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf || fail "qBittorrent's bypass is not ${gw}/32: $(grep AuthSubnetWhitelist= /home/seed/docker/qbittorrent/qBittorrent/qBittorrent.conf)"
-bash /opt/sbox-pack/scripts/migrations/0014-docker-ipv6.sh </dev/null >/tmp/v6.out 2>&1 && ! grep -q 'switches IPv6' /tmp/v6.out || { cat /tmp/v6.out; fail "a second run switched again"; }
+bash /opt/sbox-pack/scripts/migrations/0014-docker-ipv6.sh </dev/null >/tmp/v6.out 2>&1 && ! grep -q 'The Docker networks change' /tmp/v6.out || { cat /tmp/v6.out; fail "a second run switched again"; }
 docker start syncthing >/dev/null
 wait_apps
 check_access
@@ -755,6 +755,26 @@ done
 wait_apps
 check_access
 ok "IPv6: off without a public address; SBOX_DOCKER_IPV6=yes re-creates the network with IPv6 (stopped apps stay stopped, IPv4 gateway and qBittorrent bypass kept, logins work), a re-run changes nothing, no switches it off"
+
+# Named bridges (migration 0055): a server from before has networks without a
+# bridge name (br-<12 hex>). It gets br-<network>; a stopped app stays stopped.
+bridge() { docker network inspect "sbox_$1" -f '{{index .Options "com.docker.network.bridge.name"}}'; }
+nets4="default syncthing browser flaresolverr"
+for n in ${nets4}; do [ "$(bridge "$n")" = "br-$n" ] || fail "sbox_$n is not on br-$n: $(bridge "$n")"; done
+sed -i '/^    driver_opts:$/,+1d' /home/seed/docker/docker-compose.yml
+(cd /home/seed/docker && su seed -s /bin/sh -c 'docker compose up --no-start --force-recreate && docker compose start') >/tmp/br.out 2>&1 || { tail -n 20 /tmp/br.out; fail "set up networks without bridge names"; }
+for n in ${nets4}; do [[ "$(bridge "$n")" != br-* ]] || fail "test setup: sbox_$n still has a bridge name"; done
+docker stop syncthing >/dev/null
+rm -f /tmp/rb55
+SBOX_ROLLBACK_EXTRA=/tmp/rb55 bash /opt/sbox-pack/scripts/migrations/0055-docker-bridge-names.sh </dev/null >/tmp/br.out 2>&1 || { tail -n 20 /tmp/br.out; fail "migration 0055"; }
+for n in ${nets4}; do [ "$(bridge "$n")" = "br-$n" ] && [ -e "/sys/class/net/br-$n" ] || { tail -n 20 /tmp/br.out; fail "sbox_$n did not get br-$n"; }; done
+[ "$(docker inspect -f '{{.State.Running}}' syncthing)" = false ] || fail "migration 0055 started a stopped app"
+grep -q 'migrations/0055-docker-bridge-names.sh' /tmp/rb55 || fail "migration 0055's undo steps: $(cat /tmp/rb55 2>&1)"
+bash /opt/sbox-pack/scripts/migrations/0055-docker-bridge-names.sh </dev/null >/tmp/br.out 2>&1 && ! grep -q 'The Docker networks change' /tmp/br.out || { cat /tmp/br.out; fail "migration 0055 is not idempotent"; }
+docker start syncthing >/dev/null
+wait_apps
+check_access
+ok "Docker bridges: br-<network>; migration 0055 renames an older server's br-<12 hex> ones, stopped apps stay stopped, logins work, a re-run changes nothing"
 
 # Docker update, one app at a time: only an app with a new image is stopped,
 # saved as ~/backup/docker/<app>-before-update.7z and started on the new

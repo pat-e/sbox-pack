@@ -200,6 +200,10 @@ sbox_compose() {
   (cd "${dir}" && runuser -u "${user}" -- docker compose "$@")
 }
 
+# The Compose project's name (the name: line sbox-compose writes); Docker's
+# labels carry it. A variable so the tests can use a scratch project.
+SBOX_COMPOSE_PROJECT="${SBOX_COMPOSE_PROJECT:-sbox}"
+
 # The project's services whose container exists but does not run, one per
 # line: stopped by the user (exited), or re-created while stopped and not
 # started since (created; Compose's `ps --status exited` misses those).
@@ -207,7 +211,7 @@ sbox_compose() {
 # docker-compose.override.yml without a container_name counts as well.
 _sbox_docker_stopped_services() {
   local out
-  out=$(docker ps -a --filter label=com.docker.compose.project=sbox \
+  out=$(docker ps -a --filter "label=com.docker.compose.project=${SBOX_COMPOSE_PROJECT}" \
     --filter label=com.docker.compose.oneoff=False \
     --format '{{.Label "com.docker.compose.service"}} {{.State}}') ||
     die "could not ask Docker which containers are stopped."
@@ -976,38 +980,100 @@ sbox_ipv6_keep_ra() {
 # not running (a fresh install before its first start).
 sbox_docker_networks() {
   local out
-  out=$(docker network ls --filter label=com.docker.compose.project=sbox --format '{{.Name}}' 2>/dev/null) || return 0
+  out=$(docker network ls --filter "label=com.docker.compose.project=${SBOX_COMPOSE_PROJECT}" --format '{{.Name}}' 2>/dev/null) || return 0
   [[ -z "${out}" ]] || sort <<<"${out}"
 }
 
-# The Compose networks follow SBOX_DOCKER_IPV6. Compose re-creates a network
-# whose settings changed, but only when the command covers every service on
-# it. So `up --no-start` for the whole project switches the networks (it stops
-# the running containers and starts none), then the apps that ran are started;
-# apps that were stopped never start. Compose also takes a stopped container
-# off the old network without connecting it to the new one, so those are
-# re-created, or a later `docker compose start` would run them without any
-# network. qBittorrent's login bypass follows the IPv4 gateway if it moved.
+# "<Docker network name> <IPv6 true|false> <bridge name or ->" per network the
+# compose file declares (docker-compose.override.yml merged in; external ones
+# are not the project's to create). "-": no bridge name asked for.
+_sbox_compose_network_settings() {
+  _sbox_compose_config_json | python3 -I -c '
+import json, sys
+raw = sys.stdin.read()
+cfg = json.loads(raw) if raw.strip() else {}
+for key, net in sorted((cfg.get("networks") or {}).items()):
+    net = net or {}
+    if net.get("external"):
+        continue
+    ipv6 = "true" if str(net.get("enable_ipv6", "")).lower() == "true" else "false"
+    bridge = (net.get("driver_opts") or {}).get("com.docker.network.bridge.name") or "-"
+    print(net.get("name", f"sbox_{key}"), ipv6, bridge)
+'
+}
+
+# Compare the existing network of a settings line ($1) with it. Prints what
+# differs: "ipv6", "bridge", both or nothing. Status 1: no such network.
+_sbox_docker_network_differs() {
+  local net v6 bridge have have_v6 have_bridge
+  read -r net v6 bridge <<<"$1"
+  have=$(docker network inspect "${net}" -f '{{.EnableIPv6}} {{index .Options "com.docker.network.bridge.name"}}' 2>/dev/null) || return 1
+  read -r have_v6 have_bridge <<<"${have}"
+  local -a what=()
+  if [[ "${have_v6}" != "${v6}" ]]; then what+=(ipv6); fi
+  if [[ "${bridge}" != - && "${have_bridge}" != "${bridge}" ]]; then what+=(bridge); fi
+  printf '%s\n' "${what[*]}"
+}
+
+# The Compose networks follow the compose file: IPv6 (SBOX_DOCKER_IPV6) and the
+# bridge name (br-<network>). Run after sbox-compose install.
+#
+# Docker cannot change either on an existing network, so a differing one is
+# removed and created again. Compose alone is not enough for that: it keeps a
+# network that carries no config hash, and it stops the apps and then fails
+# when a container of yours is attached. So: stop the apps, detach other
+# containers, remove the networks, then `up --no-start --force-recreate`
+# (creates networks and containers, starts none; unlike `down` it keeps each
+# container's anonymous volumes), start the apps that ran and attach the other
+# containers again. Apps that were stopped never start; their containers are
+# new ones on the new network. qBittorrent's login bypass follows the IPv4
+# gateway if it moved. Bind-mounted data is not touched.
 # No network yet: the first `up` creates it right.
 sbox_docker_network_sync() {
-  local want=false onoff=off have gw_old gw_new net differ=0 svc rc=0
-  local -a stopped=() stopped_enabled=() nets=() services=() to_start=()
-  if sbox_docker_ipv6; then
-    want=true onoff=on
-  fi
+  local gw_old gw_new net name project svc oneoff line what rc=0 v6=0 br=0 onoff=off change
+  local -a stopped=() stopped_enabled=() nets=() services=() to_start=() settings=()
+  local -a differ=() attached=() others=() images=() missing=() wrong=()
   sbox_capture_lines nets sbox_docker_networks
-  for net in "${nets[@]}"; do
-    have=$(docker network inspect "${net}" -f '{{.EnableIPv6}}' 2>/dev/null) || continue
-    [[ "${have}" == "${want}" ]] || differ=1
-  done
-  ((differ)) || return 0
+  ((${#nets[@]})) || return 0
   if [[ -z "$(sbox_compose_profiles_get)" ]]; then
-    log "No Docker app is enabled; the next one re-creates the networks with IPv6 ${onoff}."
+    # Nothing to restart, and the compose file names no network to compare
+    # with: drop the unused ones, the next app creates them as they should be.
+    sbox_docker_networks_prune
     return 0
   fi
-  log "The Docker networks switch IPv6 ${onoff}: every running container restarts once; stopped ones stay stopped."
-  sbox_dry_run && return 0
   _sbox_compose_config_cache_clear
+  _sbox_compose_config_prime
+  [[ -n "${_SBOX_COMPOSE_CONFIG_JSON}" ]] ||
+    die "docker compose config failed in $(sbox_docker_dir), so the Docker networks were not checked. Run it there to see why."
+  sbox_capture_lines settings _sbox_compose_network_settings
+  for line in "${settings[@]}"; do
+    net=${line%% *}
+    [[ " ${nets[*]} " == *" ${net} "* ]] || continue
+    what=$(_sbox_docker_network_differs "${line}") || continue
+    [[ -n "${what}" ]] || continue
+    differ+=("${net}")
+    [[ " ${what} " != *" ipv6 "* ]] || v6=1
+    [[ " ${what} " != *" bridge "* ]] || br=1
+  done
+  ((${#differ[@]})) || return 0
+  if sbox_docker_ipv6; then onoff=on; fi
+  if ((v6 && br)); then
+    change="IPv6 ${onoff}, bridges named br-<network>"
+  elif ((v6)); then
+    change="IPv6 ${onoff}"
+  else
+    change="bridges named br-<network>"
+  fi
+  log "The Docker networks change (${change}): every running container restarts once; stopped ones stay stopped."
+  sbox_dry_run && return 0
+
+  # Everything that can fail without harm comes first: nothing is stopped yet.
+  sbox_capture_lines images _sbox_compose_images
+  for line in "${images[@]}"; do
+    docker image inspect "${line#* }" >/dev/null 2>&1 || missing+=("${line%% *}")
+  done
+  ((${#missing[@]} == 0)) || sbox_compose pull "${missing[@]}" ||
+    die "could not download the images of ${missing[*]}; the Docker networks were left as they are. Run sudo sbox update again later."
   gw_old=$(sbox_docker_gateway) || gw_old=""
   sbox_capture_lines stopped _sbox_docker_stopped_services
   sbox_capture_lines services sbox_compose_query config --services
@@ -1018,23 +1084,56 @@ sbox_docker_network_sync() {
       to_start+=("${svc}")
     fi
   done
-  # A failure half-way must not leave the apps that ran down.
-  sbox_compose up --no-start || rc=$?
-  ((${#to_start[@]} == 0)) || sbox_compose up -d --no-deps "${to_start[@]}" || rc=$?
-  ((rc == 0)) || die "docker compose could not switch the Docker networks (see above)."
-  ((${#stopped_enabled[@]} == 0)) || sbox_compose up --no-start --no-deps --force-recreate "${stopped_enabled[@]}"
-  sbox_docker_networks_prune
-  sbox_capture_lines nets sbox_docker_networks
-  for net in "${nets[@]}"; do
-    have=$(docker network inspect "${net}" -f '{{.EnableIPv6}}' 2>/dev/null) || have=""
-    [[ "${have}" == "${want}" ]] || die "the Docker network ${net} did not switch IPv6 (EnableIPv6=${have:-?})."
+  # Containers on these networks that `up` below does not re-create: your own
+  # ones, or of a service that is not enabled.
+  for net in "${differ[@]}"; do
+    sbox_capture_lines attached docker ps -a --filter "network=${net}" \
+      --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.oneoff"}}'
+    for line in "${attached[@]}"; do
+      IFS='|' read -r name project svc oneoff <<<"${line}"
+      if [[ "${project}" == "${SBOX_COMPOSE_PROJECT}" && "${oneoff}" != True && " ${services[*]} " == *" ${svc} "* ]]; then
+        continue
+      fi
+      others+=("${net} ${name}")
+    done
   done
+
+  # From here on a failure must not leave the apps that ran down: go on, and
+  # report it at the end.
+  sbox_compose stop || rc=1
+  for line in "${others[@]}"; do
+    log "${line#* }: detached from ${line%% *} while the network is re-created."
+    docker network disconnect -f "${line%% *}" "${line#* }" || rc=1
+  done
+  for net in "${differ[@]}"; do
+    docker network rm "${net}" >/dev/null || rc=1
+  done
+  sbox_compose up --no-start --force-recreate || rc=1
+  ((${#to_start[@]} == 0)) || sbox_compose up -d --no-deps "${to_start[@]}" || rc=1
+  for line in "${others[@]}"; do
+    if ! docker network connect "${line%% *}" "${line#* }"; then
+      warn "could not attach ${line#* } again; run: docker network connect ${line%% *} ${line#* }"
+      rc=1
+    fi
+  done
+  sbox_docker_networks_prune
+  for line in "${settings[@]}"; do
+    net=${line%% *}
+    if ! what=$(_sbox_docker_network_differs "${line}"); then
+      wrong+=("${net} (missing)")
+    elif [[ -n "${what}" ]]; then
+      wrong+=("${net} (${what})")
+    fi
+  done
+  # Before any die: a second run finds the networks right and would skip this.
   gw_new=$(sbox_docker_gateway) || gw_new=""
-  if [[ "${gw_old}" != "${gw_new}" ]] && sbox_marker_installed qbittorrent; then
-    log "The network's IPv4 gateway moved (${gw_old:-?} -> ${gw_new:-?}); qBittorrent's bypass for nginx follows."
+  if [[ -n "${gw_new}" && "${gw_old}" != "${gw_new}" ]] && sbox_marker_installed qbittorrent; then
+    log "The network's IPv4 gateway moved (${gw_old:-?} -> ${gw_new}); qBittorrent's bypass for nginx follows."
     sbox_app_sso qbittorrent
   fi
-  sbox_note "Docker networks: IPv6 ${onoff}; every container was restarted once${stopped_enabled[*]:+ (left stopped: ${stopped_enabled[*]})}."
+  ((${#wrong[@]} == 0)) || die "these Docker networks are not as the compose file says: ${wrong[*]} (see above)."
+  ((rc == 0)) || die "docker compose could not switch the Docker networks cleanly (see above); check: docker compose ps -a"
+  sbox_note "Docker networks: ${change}; every container was restarted once${stopped_enabled[*]:+ (left stopped: ${stopped_enabled[*]})}."
 }
 
 # Every app container on exactly the networks the compose file names for it

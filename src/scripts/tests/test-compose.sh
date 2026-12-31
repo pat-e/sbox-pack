@@ -69,11 +69,31 @@ grep -q '^  beta:$' <<<"${out}" || fail "render: beta is missing"
 if grep -q '^# alpha: a test service' <<<"${out}"; then fail "render: a fragment's header comment leaked to the top level"; fi
 ok "render concatenates the fragments"
 
+# Every network gets the Linux bridge name br-<network>, with and without IPv6;
+# "default" is declared even when no fragment names it.
+printf '%s\n' 'SBOX_DOCKER_IPV6=no' >"${work}/v4.conf"
+printf '%s\n' 'SBOX_DOCKER_IPV6=yes' >"${work}/v6.conf"
+# networks_of <rendered file text>: its networks: section.
+networks_of() { sed -n '/^networks:$/,$p' <<<"$1"; }
+[[ "$(networks_of "$(SBOX_CONF="${work}/v4.conf" compose render)")" == 'networks:
+  default:
+    driver_opts:
+      com.docker.network.bridge.name: br-default' ]] || fail "render: IPv4 networks"
+v6_out=$(SBOX_CONF="${work}/v6.conf" compose render) || fail "render with IPv6 failed"
+[[ "$(networks_of "${v6_out}")" == 'networks:
+  default:
+    enable_ipv6: true
+    driver_opts:
+      com.docker.network.bridge.name: br-default' ]] || fail "render: IPv6 networks"
+ok "render names every bridge br-<network>"
+
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   printf '%s\n' "${out}" >"${work}/docker-compose.yml"
   printf '%s\n' 'TZ=Etc/UTC' 'COMPOSE_PROFILES=alpha' >"${work}/.env"
   err=$(cd "${work}" && docker compose -f docker-compose.yml config --quiet 2>&1) || fail "docker compose config rejects the rendered file: ${err}"
-  ok "docker compose config accepts it"
+  printf '%s\n' "${v6_out}" >"${work}/docker-compose.yml"
+  err=$(cd "${work}" && docker compose -f docker-compose.yml config --quiet 2>&1) || fail "docker compose config rejects the IPv6 file: ${err}"
+  ok "docker compose config accepts it (IPv4 and IPv6)"
 else
   printf 'skip: docker compose is not available; not validated with compose\n'
 fi
@@ -103,7 +123,13 @@ printf '%s\n' 'services:' '  gamma:' '    profiles: ["gamma"]' 'volumes:' '  dat
 refuse "a second top-level key" 'nothing but services'
 printf '%s\n' 'services:' '  gamma:' '    profiles: ["gamma"]' '  epsilon:' '    profiles: ["gamma"]' | frag gamma
 refuse "two services" 'must be named gamma'
-ok "render refuses bad fragment shapes"
+# br-<name> must fit in Linux's 15 characters.
+printf '%s\n' 'services:' '  gamma:' '    profiles: ["gamma"]' '    networks:' '      - abcdefghijklm' | frag gamma
+refuse "a network name of 13 characters" 'too long'
+printf '%s\n' 'services:' '  gamma:' '    profiles: ["gamma"]' '    networks:' '      - abcdefghijkl' | frag gamma
+compose render | grep -qx '      com.docker.network.bridge.name: br-abcdefghijkl' || fail "render refused a network name of 12 characters"
+rm -f "${tree}/docker/compose.d/gamma.yml"
+ok "render refuses bad fragment shapes and network names over 12 characters"
 
 # --- lint -----------------------------------------------------------------
 lint() { bash "${ROOT}/scripts/tests/lint-compose.sh" "$@"; }
@@ -168,6 +194,19 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   [[ "$(cd "${rd}" && docker compose config --services | wc -l)" == "${#real[@]}" ]] || fail "not every service is enabled by its profile"
   ok "docker/compose.d: ${#real[@]} services render and pass docker compose config with all profiles"
 fi
+for conf in v4 v6; do
+  out6=$(SBOX_CONF="${work}/${conf}.conf" SBOX_ROOT="${ROOT}" bash "${ROOT}/scripts/sbox-compose" render) || fail "render of docker/compose.d (${conf}) failed"
+  mapfile -t nets < <(sed -n '/^networks:$/,$s/^  \([a-z][a-z0-9-]*\):$/\1/p' <<<"${out6}")
+  ((${#nets[@]})) || fail "real render (${conf}) declares no network"
+  for net in "${nets[@]}"; do
+    grep -qx "      com.docker.network.bridge.name: br-${net}" <<<"${out6}" || fail "real render (${conf}): network ${net} has no bridge name"
+  done
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    printf '%s\n' "${out6}" >"${rd}/docker-compose.yml"
+    cfg=$(cd "${rd}" && docker compose config --quiet 2>&1) || fail "docker compose config rejects docker/compose.d (${conf}): ${cfg}"
+  fi
+done
+ok "docker/compose.d: networks ${nets[*]} have br-<name> bridges (IPv4 and IPv6)"
 
 # --- sbox_docker_app_install / remove against stubs -----------------------
 bin="${work}/bin"
@@ -562,9 +601,12 @@ grep -q 'recreate it on the new image without starting it' "${work}/out" || fail
 UPDATE_ENV="SBOX_UPDATE_NO_BACKUP=1"
 ok "targeted updates keep stopped apps stopped and leave the rest alone; --dry-run calls no Compose command"
 
-# The IPv6 switch re-creates the networks. alpha runs, beta was stopped,
-# qbittorrent was stopped and re-created since (created), gamma has no
-# container. The first Compose call switches the network and its gateway.
+# A network whose IPv6 setting or bridge name differs is removed and created
+# again. alpha runs, beta was stopped, qbittorrent was stopped and re-created
+# since (created), gamma has no container; "mine" is a container of the user's,
+# "orphan" one of a service that is not enabled. The first `up` after the
+# removal creates the network and moves its gateway.
+# sync_case <qbittorrent state> <IPv6 wanted> <EnableIPv6 and bridge before>
 sync_case() {
   : >"${work}/log"
   rm -f "${work}/switched"
@@ -572,44 +614,154 @@ sync_case() {
   : >"${work}/markers/qbittorrent"
   : >"${dk}/qbittorrent/qBittorrent/qBittorrent.conf"
   helper "
-    qbt_state=$1
+    qbt_state=$1 want6=$2 before='$3'
     switched='${work}/switched'
     $(cat <<'TEST'
-    sbox_docker_ipv6() { return 0; }
+    sbox_docker_ipv6() { [[ ${want6} == true ]]; }
     sbox_docker_networks() { echo sbox_default; }
     sbox_docker_networks_prune() { :; }
     sbox_app_field() { echo "$1"; }
-    sbox_compose_query() { printf '%s\n' alpha beta gamma qbittorrent; }
-    sbox_compose() { echo "$*" >>"$STUB_LOG"; : >"${switched}"; }
+    sbox_compose_query() {
+      if [[ "$*" == 'config --services' ]]; then
+        printf '%s\n' alpha beta gamma qbittorrent
+        return 0
+      fi
+      printf '{"networks":{"default":{"name":"sbox_default","enable_ipv6":%s,"driver_opts":{"com.docker.network.bridge.name":"br-default"}}},' "${want6}"
+      printf '"services":{"alpha":{"image":"a"},"beta":{"image":"b"},"gamma":{"image":"new"},"qbittorrent":{"image":"q"}}}\n'
+    }
+    sbox_compose() { echo "$*" >>"$STUB_LOG"; [[ $1 != up ]] || : >"${switched}"; }
     _sbox_applogin() { echo "applogin $1 $3" >>"$STUB_LOG"; }
     docker() {
       case "$*" in
-        'ps '*) printf '%s\n' 'alpha running' 'beta exited' "qbittorrent ${qbt_state}" 'orphan exited' ;;
-        *EnableIPv6*) if [[ -e "${switched}" ]]; then echo true; else echo false; fi ;;
+        'ps -a --filter network='*) printf '%s\n' 'alpha|sbox|alpha|False' 'mine|||' 'beta|sbox|beta|False' 'orphan|sbox|delta|False' ;;
+        'ps '*) printf '%s\n' 'alpha running' 'beta exited' "qbittorrent ${qbt_state}" ;;
+        'image inspect new') return 1 ;;
+        'image inspect '*) ;;
+        'network disconnect '* | 'network rm '* | 'network connect '*) echo "$*" >>"$STUB_LOG" ;;
+        *EnableIPv6*) if [[ -e "${switched}" ]]; then echo "${want6} br-default"; else echo "${before}"; fi ;;
         *IPAM*) if [[ -e "${switched}" ]]; then echo '172.30.0.1 '; else echo '172.20.0.1 '; fi ;;
         *) echo "unexpected: docker $*" >>"$STUB_LOG" ;;
       esac
     }
     sbox_docker_network_sync
 TEST
-)" || fail "network sync ($1): $(cat "${work}/out")"
+)" || fail "network sync ($*): $(cat "${work}/out")"
   calls=$(<"${work}/log")
 }
+# The parts every switch shares; $1 = services started, $2 = the rest.
+switch_calls() {
+  printf '%s\n' 'pull gamma' 'stop' 'network disconnect -f sbox_default mine' \
+    'network disconnect -f sbox_default orphan' 'network rm sbox_default' \
+    'up --no-start --force-recreate' "up -d --no-deps $1" \
+    'network connect sbox_default mine' 'network connect sbox_default orphan'
+  printf '%s' "$2"
+}
 for state in exited created; do
-  sync_case "${state}"
-  expect "network sync, qbittorrent ${state}" 'up --no-start
-up -d --no-deps alpha gamma
-up --no-start --no-deps --force-recreate beta qbittorrent
-applogin qbittorrent-bypass 172.30.0.1/32'
+  # IPv6 switched on; the bridge is named already.
+  sync_case "${state}" true 'false br-default'
+  expect "network sync (IPv6), qbittorrent ${state}" "$(switch_calls 'alpha gamma' 'applogin qbittorrent-bypass 172.30.0.1/32')"
+  grep -q 'change (IPv6 on)' "${work}/out" || fail "no IPv6 message: $(cat "${work}/out")"
 done
-sync_case running
-expect "network sync, qbittorrent running" 'up --no-start
-up -d --no-deps alpha gamma qbittorrent
-up --no-start --no-deps --force-recreate beta
-stop qbittorrent
+sync_case running false 'false <no value>'
+expect "network sync (bridge name), qbittorrent running" "$(switch_calls 'alpha gamma qbittorrent' 'stop qbittorrent
 applogin qbittorrent-bypass 172.30.0.1/32
-start qbittorrent'
-ok "network switch: stopped apps (exited, created) are re-created but never started; a stopped qBittorrent gets the new gateway without a start"
+start qbittorrent')"
+grep -q 'change (bridges named br-<network>)' "${work}/out" || fail "no bridge message: $(cat "${work}/out")"
+grep -q '(left stopped: beta)' "${work}/out" || fail "no note naming the stopped app: $(cat "${work}/out")"
+sync_case exited true 'false <no value>'
+grep -q 'change (IPv6 on, bridges named br-<network>)' "${work}/out" || fail "no combined message: $(cat "${work}/out")"
+sync_case running false 'false br-default'
+expect "network sync, nothing to change" ''
+printf '%s\n' 'PUID=1000' 'COMPOSE_PROFILES=' >"${work}/noprofiles.env"
+helper "export SBOX_COMPOSE_ENV='${work}/noprofiles.env'
+  sbox_docker_networks() { echo sbox_default; }
+  sbox_docker_networks_prune() { echo pruned >>\"\$STUB_LOG\"; }
+  sbox_compose() { echo \"\$*\" >>\"\$STUB_LOG\"; }
+  : >\"\$STUB_LOG\"
+  sbox_docker_network_sync" || fail "network sync without profiles: $(cat "${work}/out")"
+[[ $(<"${work}/log") == pruned ]] || fail "network sync without profiles: $(cat "${work}/log")"
+ok "network switch (IPv6, bridge name): stopped apps are re-created but never started, other containers are attached again, qBittorrent's bypass follows the gateway; nothing to do = no call"
+
+# The same against the real Docker daemon, in a scratch Compose project: two
+# networks Docker named br-<12 hex> (one without Compose's config hash, which
+# Compose alone would keep) become br-<name>. Nothing is downloaded; skipped
+# without a daemon or a local Debian/Alpine/BusyBox image.
+real_image=""
+if env -i PATH=/usr/bin:/bin HOME="${work}" docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  real_image=$(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E -m1 '^(alpine|debian|busybox):[^<]+$' || true)
+fi
+if [[ -z "${real_image}" ]]; then
+  printf 'skip: no Docker daemon with a local Debian/Alpine/BusyBox image; bridge names not tried for real\n'
+else
+  proj="sbxt$$" na="t$$a" nb="t$$b"
+  real_cleanup() {
+    local ids
+    mapfile -t ids < <(docker ps -aq --filter "label=com.docker.compose.project=${proj}"; docker ps -aq --filter "name=^${proj}-mine")
+    ((${#ids[@]} == 0)) || docker rm -f -v "${ids[@]}" >/dev/null 2>&1 || true
+    docker network rm "${proj}_${na}" "${proj}_${nb}" >/dev/null 2>&1 || true
+  }
+  trap 'real_cleanup; rm -rf "${work}"' EXIT
+  rtree="${work}/rtree" rdk="${work}/rdocker" rbin="${work}/rbin"
+  mkdir -p "${rtree}/scripts/lib" "${rtree}/docker/compose.d" "${rdk}" "${rbin}"
+  cp "${tree}"/scripts/lib/*.sh "${rtree}/scripts/lib/"
+  cp "${tree}/scripts/sbox-compose" "${rtree}/scripts/"
+  cp "${bin}/runuser" "${rbin}/"
+  rfrag() {
+    local app=$1
+    shift
+    {
+      printf '%s\n' 'services:' "  ${app}:" "    image: ${real_image}" "    profiles: [\"${app}\"]" \
+        '    command: ["sleep", "600"]' '    stop_grace_period: 1s' '    volumes:' '      - /anon' '    networks:'
+      printf '      - %s\n' "$@"
+    } >"${rtree}/docker/compose.d/${app}.yml"
+  }
+  rfrag xrun "${na}" "${nb}"
+  rfrag xexit "${na}"
+  rfrag xnew "${nb}"
+  printf '%s\n' 'COMPOSE_PROFILES=xrun,xexit,xnew' >"${rdk}/.env"
+  SBOX_CONF="${work}/v4.conf" SBOX_ROOT="${rtree}" bash "${rtree}/scripts/sbox-compose" render >"${work}/named.yml" || fail "render for the real test"
+  # The file as earlier releases wrote it: no driver_opts.
+  sed '/^    driver_opts:$/,+1d' "${work}/named.yml" >"${rdk}/docker-compose.yml"
+  dc() { (cd "${rdk}" && COMPOSE_PROJECT_NAME="${proj}" docker compose "$@" >"${work}/dc.out" 2>&1) || fail "docker compose $*: $(cat "${work}/dc.out")"; }
+  docker network create --label "com.docker.compose.project=${proj}" --label "com.docker.compose.network=${nb}" "${proj}_${nb}" >/dev/null
+  dc up -d
+  dc stop xexit
+  dc rm -sf xnew
+  dc up --no-start xnew
+  docker exec "${proj}-xrun-1" sh -c 'echo kept >/anon/file'
+  docker run -d --name "${proj}-mine" --network "${proj}_${na}" "${real_image}" sleep 600 >/dev/null
+  docker create --name "${proj}-mine2" --network "${proj}_${na}" "${real_image}" sleep 600 >/dev/null
+  state_of() { docker inspect -f '{{.State.Status}}' "$1"; }
+  bridge_of() { docker network inspect "$1" -f '{{index .Options "com.docker.network.bridge.name"}}'; }
+  [[ "$(bridge_of "${proj}_${na}")$(bridge_of "${proj}_${nb}")" != *br-* && "$(state_of "${proj}-xnew-1")" == created ]] || fail "real test: setup"
+  cp "${work}/named.yml" "${rdk}/docker-compose.yml"
+  real_sync() {
+    # shellcheck disable=SC2016 # the inner bash expands SBOX_ROOT
+    env -i PATH="${rbin}:/usr/bin:/bin" HOME="${work}" STUB_LOG="${work}/log" SBOX_ROOT="${rtree}" \
+      SBOX_CONF="${work}/sbox.conf" SBOX_LOG="${work}/install.log" SBOX_DOCKER_DIR="${rdk}" SBOX_MARKERS="${work}/rmarkers" \
+      SBOX_FILES_DB="${work}/files.sha256" SBOX_EDITS_DIR="${work}/backup" \
+      SBOX_COMPOSE_PROJECT="${proj}" COMPOSE_PROJECT_NAME="${proj}" \
+      bash -c 'source "${SBOX_ROOT}/scripts/lib/common.sh"; sbox_docker_network_sync' >"${work}/out" 2>&1
+  }
+  real_sync || fail "real network sync: $(cat "${work}/out")"
+  for net in "${na}" "${nb}"; do
+    [[ "$(bridge_of "${proj}_${net}")" == "br-${net}" && -e "/sys/class/net/br-${net}" ]] ||
+      fail "real network sync: ${net} has no bridge br-${net}: $(cat "${work}/out")"
+  done
+  [[ "$(state_of "${proj}-xrun-1") $(state_of "${proj}-xexit-1") $(state_of "${proj}-xnew-1")" == 'running created created' ]] ||
+    fail "real network sync: states $(docker ps -a --filter "label=com.docker.compose.project=${proj}" --format '{{.Names}} {{.State}}')"
+  [[ "$(docker exec "${proj}-xrun-1" cat /anon/file)" == kept ]] || fail "real network sync lost an anonymous volume"
+  [[ "$(state_of "${proj}-mine") $(state_of "${proj}-mine2")" == 'running created' ]] || fail "real network sync changed the state of other containers"
+  for c in mine mine2; do
+    docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "${proj}-${c}" | grep -qx "${proj}_${na}" ||
+      fail "real network sync: ${c} is not attached again: $(cat "${work}/out")"
+  done
+  docker start "${proj}-mine2" "${proj}-xexit-1" "${proj}-xnew-1" >/dev/null || fail "real network sync: a stopped container cannot start on the new network"
+  real_sync || fail "second real network sync: $(cat "${work}/out")"
+  if grep -q 'The Docker networks change' "${work}/out"; then fail "a second run switched again: $(cat "${work}/out")"; fi
+  real_cleanup
+  ok "real Docker: br-<12 hex> bridges become br-<name> (also without a config hash); stopped stay stopped, anonymous volumes and other containers kept, a re-run changes nothing"
+fi
 
 # The helpers behind the login migrations (0004, 0005, 0035, 0036, 0049), which
 # sbox update runs as well: each restores the state it found.
