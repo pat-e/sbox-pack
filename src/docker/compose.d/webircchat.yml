@@ -40,13 +40,14 @@ services:
       - DCC_PASSIVE_ENABLED=true
       # - DCC_PUBLIC_IP=${DCC_PUBLIC_IP}
       # Optional RAM / SQLite tuning (override in docker-compose.override.yml):
-      # WEBIRCCHAT_MAX_PACKS (default 1000000, min 1000, 0 = unlimited) caps
-      # how many XDCC packs stay in RAM (also configurable in Settings). They
+      # WEBIRCCHAT_MAX_PACKS (default 2000000, min 1000, 0 = unlimited) caps
+      # how many XDCC packs stay in RAM (also configurable in Settings); it
+      # needs ~1 GB when full, and memory grows only with indexed packs. They
       # are saved atomically to /config/packs.bin.gz on clean shutdown and
       # daily at 04:10 local TZ.
       # WEBIRCCHAT_DB_CACHE_MB (default 16, range 16-256) caps SQLite's
       # page cache.
-      # - WEBIRCCHAT_MAX_PACKS=1000000
+      # - WEBIRCCHAT_MAX_PACKS=2000000
       # - WEBIRCCHAT_DB_CACHE_MB=16
     volumes:
       - ./webircchat:/config
