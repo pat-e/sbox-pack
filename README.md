@@ -50,6 +50,9 @@ sbox hostname                   # inspect hostname, Docker env, and certs (set <
 
 Dashboard: `https://<host>/panel/`
 
+> [!NOTE]
+> Jumping across several releases with `sudo sbox update` runs every intermediate config migration in order and may pause briefly (sometimes 1–2 minutes) during service restarts or container updates — let it finish rather than interrupting it.
+
 ## Documentation
 
 - [Full guide](docs/guide.md) — install flow, `sbox` commands, updates, dashboard, security model
