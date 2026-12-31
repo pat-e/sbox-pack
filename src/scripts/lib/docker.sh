@@ -1515,7 +1515,7 @@ sbox_app_login() {
         storage=$(sbox_path_storage_type "$(sbox_master_home)/torrents/qbittorrent")
         link=$(sbox_link_speed_mbps)
         _sbox_applogin qbittorrent-seeding "${conf}" --mem-mib "${mem}" --storage "${storage}" --link-mbps "${link}"
-        sbox_note "qBittorrent: seeding settings set, sized for this server (${mem} MiB RAM, ${storage^^}, ${link} Mbit/s): Torrent Queueing off, its own disk cache instead of the system's, connection and upload slot limits, files preallocated. Change them in qBittorrent as you like; sbox-pack sets them only on a new install."
+        sbox_note "qBittorrent: seeding settings set, sized for this server (${mem} MiB RAM, ${storage^^}, ${link} Mbit/s): Torrent Queueing off, OS page cache with a small disk cache, connection and upload slot limits, files preallocated. Change them in qBittorrent as you like; sbox-pack sets them only on a new install."
       fi
       sbox_compose start qbittorrent
       pw=""

@@ -23,7 +23,7 @@
 #   - sbox-pack's ports inside the ephemeral range are reserved, so outgoing
 #     connections never take them: /etc/sysctl.d/62-sbox-reserved-ports.conf,
 #     set right away.
-#   - virtual memory for hard disks (swappiness 1, dirty data written from
+#   - virtual memory for hard disks (swappiness 0, dirty data written from
 #     64 MiB on, at most 256 MiB): /etc/sysctl.d/63-sbox-vm.conf, set right
 #     away.
 #   - read-ahead of rotational disks and RAID arrays at most 256 KiB:

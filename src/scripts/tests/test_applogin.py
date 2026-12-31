@@ -102,10 +102,10 @@ class QbittorrentSeedingTest(unittest.TestCase):
 
     def test_common_keys_on_every_tier(self) -> None:
         common = {"QueueingSystemEnabled": "false", "FilePoolSize": "5000", "CoalesceReadWrite": "true",
-                  "DiskIOReadMode": "DisableOSCache", "DiskIOWriteMode": "DisableOSCache",
-                  "DiskCacheTTL": "300", "SocketBacklogSize": "1000", "MultiConnectionsPerIp": "true",
+                  "DiskIOReadMode": "EnableOSCache", "DiskIOWriteMode": "EnableOSCache",
+                  "DiskCacheTTL": "60", "SocketBacklogSize": "1000", "MultiConnectionsPerIp": "true",
                   "PieceExtentAffinity": "true", "SuggestMode": "true", "Preallocation": "true"}
-        for storage in ("hdd", "ssd"):
+        for storage in ("hdd", "hdd-raid", "ssd"):
             for link in (1000, 10000):
                 profile = applogin.qbittorrent_seeding_profile(8192, storage, link)
                 session = profile["[BitTorrent]"]
@@ -115,13 +115,15 @@ class QbittorrentSeedingTest(unittest.TestCase):
 
     def test_tiers_by_link_and_storage(self) -> None:
         keys = ("DiskQueueSize", "AsyncIOThreadsCount", "SendBufferLowWatermark", "SendBufferWatermark",
-                "SendBufferWatermarkFactor", "MaxConnections", "MaxConnectionsPerTorrent", "MaxUploads",
-                "MaxUploadsPerTorrent", "ConnectionSpeed")
+                "SendBufferWatermarkFactor", "RequestQueueSize", "MaxConnections", "MaxConnectionsPerTorrent",
+                "MaxUploads", "MaxUploadsPerTorrent", "ConnectionSpeed")
         tiers = {
-            (1000, "hdd"): (16777216, 4, 512, 5120, 150, 500, 100, 60, 15, 50),
-            (1000, "ssd"): (33554432, 8, 512, 5120, 150, 1000, 200, 100, 25, 50),
-            (2500, "hdd"): (67108864, 4, 1024, 10240, 250, 1000, 200, 180, 40, 100),
-            (10000, "ssd"): (134217728, 8, 1024, 10240, 250, 2000, 300, 300, 100, 150),
+            (1000, "hdd"): (16777216, 4, 3072, 10240, 150, 2000, 500, 100, 60, 15, 50),
+            (1000, "hdd-raid"): (67108864, 8, 3072, 16384, 150, 4000, 750, 150, 100, 25, 50),
+            (1000, "ssd"): (67108864, 12, 5120, 20480, 200, 4000, 1000, 200, 100, 25, 50),
+            (2500, "hdd"): (67108864, 4, 3072, 16384, 250, 4000, 800, 150, 120, 30, 100),
+            (2500, "hdd-raid"): (67108864, 8, 3072, 16384, 250, 8000, 1000, 200, 180, 40, 100),
+            (10000, "ssd"): (134217728, 16, 5120, 32768, 300, 10000, 2000, 300, 300, 100, 150),
         }
         for (link, storage), values in tiers.items():
             session = applogin.qbittorrent_seeding_profile(8192, storage, link)["[BitTorrent]"]
@@ -131,13 +133,12 @@ class QbittorrentSeedingTest(unittest.TestCase):
                          applogin.qbittorrent_seeding_profile(8192, "hdd", 1000))
         self.assertEqual(applogin.qbittorrent_seeding_profile(), applogin.qbittorrent_seeding_profile(8192, "hdd", 1000))
 
-    def test_cache_by_ram_and_link(self) -> None:
-        for mem, slow, fast in ((31000, 1024, 4096), (28000, 1024, 4096), (27999, 1024, 2048),
-                                (14000, 1024, 2048), (13999, 1024, 1024), (7000, 1024, 1024),
-                                (6999, 512, 512), (3500, 512, 512), (3499, 256, 256),
-                                (1800, 256, 256), (1799, 128, 128)):
-            for link, want in ((1000, slow), (10000, fast)):
-                for storage in ("hdd", "ssd"):
+    def test_cache_by_ram(self) -> None:
+        for mem, want in ((31000, 512), (14000, 512), (13999, 256), (7000, 256), (3500, 256),
+                          (3499, 128), (1024, 128)):
+            self.assertEqual(applogin.qbittorrent_cache_mib(mem), want, mem)
+            for link in (1000, 10000):
+                for storage in ("hdd", "hdd-raid", "ssd"):
                     session = applogin.qbittorrent_seeding_profile(mem, storage, link)["[BitTorrent]"]
                     self.assertEqual(session["Session\\DiskCacheSize"], str(want), (mem, link, storage))
 
@@ -151,13 +152,15 @@ class QbittorrentSeedingTest(unittest.TestCase):
             self.assertEqual(applogin.main(["qbittorrent-seeding", str(conf), "--link-mbps", "10000",
                                             "--storage", "ssd", "--mem-mib", "31000"]), 0)
             out = conf.read_text(encoding="utf-8")
-            self.assertIn("Session\\DiskCacheSize=4096\n", out)
+            self.assertIn("Session\\DiskCacheSize=512\n", out)
             self.assertIn("Session\\MaxConnections=2000\n", out)
             with contextlib.redirect_stderr(io.StringIO()):
                 for bad in (["--storage", "nvme"], ["--mem-mib", "0"], ["--link-mbps", "-1"],
                             ["--mem-mib"], ["--other", "1"]):
                     self.assertEqual(applogin.main(["qbittorrent-seeding", str(conf), *bad]), 2, bad)
             self.assertEqual(conf.read_text(encoding="utf-8"), out)
+            self.assertEqual(applogin.main(["qbittorrent-seeding", str(conf), "--storage", "hdd-raid"]), 0)
+            self.assertIn("Session\\RequestQueueSize=4000\n", conf.read_text(encoding="utf-8"))
 
 
 class QbittorrentRecommendTest(unittest.TestCase):
@@ -167,30 +170,60 @@ class QbittorrentRecommendTest(unittest.TestCase):
            "\n[Network]\nPortForwardingEnabled=false\n")
     # Tuned by hand for a 10 Gbit/s link and hard disks: other values than the
     # profile's are the user's choice.
-    TUNED = ("[BitTorrent]\nSession\\CoalesceReadWrite=true\nSession\\DiskCacheSize=2048\n"
-             "Session\\DiskIOReadMode=DisableOSCache\nSession\\DiskIOWriteMode=DisableOSCache\n"
+    TUNED = ("[BitTorrent]\nSession\\CoalesceReadWrite=true\nSession\\DiskCacheSize=512\n"
+             "Session\\DiskIOReadMode=EnableOSCache\nSession\\DiskIOWriteMode=EnableOSCache\n"
              "Session\\DiskQueueSize=134217728\nSession\\MaxConnections=3000\n"
              "Session\\MaxConnectionsPerTorrent=300\nSession\\MaxUploads=250\nSession\\MaxUploadsPerTorrent=50\n")
 
     def test_fresh_and_tuned_configs_are_quiet(self) -> None:
         for mem in (1024, 8192, 31000):
-            for storage in ("hdd", "ssd"):
+            for storage in ("hdd", "hdd-raid", "ssd"):
                 for link in (1000, 10000):
                     fresh = applogin.qbittorrent_seeding("[BitTorrent]\n", mem, storage, link)
                     self.assertEqual(applogin.qbittorrent_recommend(fresh, mem, storage, link), "")
         self.assertEqual(applogin.qbittorrent_recommend(self.TUNED, 31000, "hdd", 10000), "")
 
+    def test_default_disk_io_modes_are_quiet(self) -> None:
+        # Without DiskIO*Mode qBittorrent uses EnableOSCache.
+        text = (self.TUNED.replace("DiskCacheSize=512", "DiskCacheSize=256")
+                .replace("Session\\DiskIOReadMode=EnableOSCache\n", "")
+                .replace("Session\\DiskIOWriteMode=EnableOSCache\n", ""))
+        self.assertNotIn("DiskIO", text)
+        self.assertEqual(applogin.qbittorrent_recommend(text, 8192, "hdd", 1000), "")
+
+    def test_large_uncached_and_auto_caches_are_flagged(self) -> None:
+        # What sbox-pack v0.1.79 set on a large server with a fast link, and Auto.
+        old = self.TUNED.replace("EnableOSCache", "DisableOSCache").replace("DiskCacheSize=512", "DiskCacheSize=4096")
+        for text in (old, self.TUNED.replace("DiskCacheSize=512", "DiskCacheSize=-1")):
+            out = applogin.qbittorrent_recommend(text, 31000, "hdd", 10000)
+            self.assertEqual(out.count("\n   - "), 1, out)
+            for want in ("Session\\DiskIOReadMode=EnableOSCache", "Session\\DiskIOWriteMode=EnableOSCache",
+                         "Session\\DiskCacheSize=512", "Session\\DiskCacheTTL=60", "MGLRU"):
+                self.assertIn(want, out)
+
     def test_old_defaults_on_hard_disks(self) -> None:
         out = applogin.qbittorrent_recommend(self.OLD, 31000, "hdd", 10000)
         self.assertTrue(out.startswith("qBittorrent: ~/docker/qbittorrent/qBittorrent/qBittorrent.conf\n"))
         self.assertEqual(out.count("\n   - "), 4)
-        for want in ("Session\\DiskIOReadMode=DisableOSCache", "Session\\DiskIOWriteMode=DisableOSCache",
-                     "Session\\DiskCacheSize=4096", "Session\\DiskCacheTTL=300", "Session\\CoalesceReadWrite=true",
-                     "Session\\DiskQueueSize=67108864", "Session\\MaxConnections=1000",
-                     "Session\\MaxConnectionsPerTorrent=200", "Session\\MaxUploads=180",
-                     "Session\\MaxUploadsPerTorrent=40", "Tools > Options", "docker compose stop qbittorrent",
+        for want in ("Session\\DiskIOReadMode=EnableOSCache", "Session\\DiskIOWriteMode=EnableOSCache",
+                     "Session\\DiskCacheSize=512", "Session\\DiskCacheTTL=60", "Session\\CoalesceReadWrite=true",
+                     "Session\\DiskQueueSize=67108864", "Session\\MaxConnections=800",
+                     "Session\\MaxConnectionsPerTorrent=150", "Session\\MaxUploads=120",
+                     "Session\\MaxUploadsPerTorrent=30", "Tools > Options", "docker compose stop qbittorrent",
                      "docker compose start qbittorrent", "overwrites qBittorrent.conf"):
             self.assertIn(want, out)
+
+    def test_old_defaults_on_hdd_raid(self) -> None:
+        out = applogin.qbittorrent_recommend(self.OLD, 8192, "hdd-raid", 10000)
+        self.assertEqual(out.count("\n   - "), 4)
+        for want in ("Session\\MaxConnections=1000", "Session\\MaxConnectionsPerTorrent=200",
+                     "Session\\MaxUploads=180", "Session\\MaxUploadsPerTorrent=40"):
+            self.assertIn(want, out)
+        out = applogin.qbittorrent_recommend(self.OLD, 8192, "hdd-raid", 1000)
+        self.assertIn("Session\\MaxConnections=750", out)
+        self.assertIn("Session\\MaxUploads=100", out)
+        for unwanted in ("SendBuffer", "AsyncIOThreadsCount", "RequestQueueSize"):
+            self.assertNotIn(unwanted, out)
 
     def test_old_defaults_on_ssd(self) -> None:
         out = applogin.qbittorrent_recommend(self.OLD, 8192, "ssd", 1000)
@@ -200,17 +233,21 @@ class QbittorrentRecommendTest(unittest.TestCase):
 
     def test_partial_configs(self) -> None:
         for old, new, key in (
-                ("DiskCacheSize=2048", "DiskCacheSize=-1", "DiskCacheSize"),
-                ("DiskCacheSize=2048", "DiskCacheSize=0", "DiskCacheSize"),
-                ("Session\\DiskCacheSize=2048\n", "", "DiskCacheSize"),
-                ("DiskIOReadMode=DisableOSCache", "DiskIOReadMode=EnableOSCache", "DiskIOReadMode"),
-                ("DiskIOWriteMode=DisableOSCache", "DiskIOWriteMode=WriteThrough", "DiskIOWriteMode"),
+                ("DiskCacheSize=512", "DiskCacheSize=-1", "DiskCacheSize"),
+                ("DiskCacheSize=512", "DiskCacheSize=0", "DiskCacheSize"),
+                ("DiskCacheSize=512", "DiskCacheSize=1025", "DiskCacheSize"),
+                ("Session\\DiskCacheSize=512\n", "", "DiskCacheSize"),
+                ("DiskIOReadMode=EnableOSCache", "DiskIOReadMode=DisableOSCache", "DiskIOReadMode"),
+                ("DiskIOWriteMode=EnableOSCache", "DiskIOWriteMode=DisableOSCache", "DiskIOWriteMode"),
                 ("Session\\CoalesceReadWrite=true\n", "", "CoalesceReadWrite"),
                 ("DiskQueueSize=134217728", "DiskQueueSize=1048576", "DiskQueueSize"),
                 ("Session\\DiskQueueSize=134217728\n", "", "DiskQueueSize")):
             out = applogin.qbittorrent_recommend(self.TUNED.replace(old, new), 8192, "hdd", 1000)
             self.assertEqual(out.count("\n   - "), 1, new)
             self.assertIn(f"Session\\{key}=", out)
+        for size in ("1", "1024"):
+            self.assertEqual(applogin.qbittorrent_recommend(
+                self.TUNED.replace("DiskCacheSize=512", f"DiskCacheSize={size}")), "", size)
         # Only the unlimited ones are named.
         out = applogin.qbittorrent_recommend(self.TUNED.replace("MaxUploads=250", "MaxUploads=-1"), 8192, "hdd", 1000)
         self.assertIn("Session\\MaxUploads=60", out)

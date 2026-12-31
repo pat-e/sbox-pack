@@ -278,7 +278,7 @@ grep -qx 'net.core.default_qdisc = fq' /etc/sysctl.d/61-sbox-net-buffers.conf &&
   ! grep -q '^net.ipv4.tcp_mem' /etc/sysctl.d/61-sbox-net-buffers.conf || fail "the socket buffer sysctl file"
 grep -q 'TCP congestion control' /tmp/err || fail "no message about TCP congestion control"
 grep -qx 'net.ipv4.ip_local_reserved_ports = 40000-40100,42181,50000-50020,51000' /etc/sysctl.d/62-sbox-reserved-ports.conf || fail "the reserved ports sysctl file"
-grep -qx 'vm.swappiness = 1' /etc/sysctl.d/63-sbox-vm.conf && grep -qx 'vm.dirty_bytes = 268435456' /etc/sysctl.d/63-sbox-vm.conf || fail "the VM sysctl file"
+grep -qx 'vm.swappiness = 0' /etc/sysctl.d/63-sbox-vm.conf && grep -qx 'vm.dirty_bytes = 268435456' /etc/sysctl.d/63-sbox-vm.conf || fail "the VM sysctl file"
 cmp -s /opt/sbox-pack/udev/69-sbox-readahead.rules /etc/udev/rules.d/69-sbox-readahead.rules || fail "the read-ahead udev rule"
 [ ! -e /home/seed/recommendations.txt ] || fail "a fresh install has ~/recommendations.txt: $(cat /home/seed/recommendations.txt)"
 ok "base: alerts, smartd.conf, health units, BBR, socket buffer, reserved ports and VM sysctl files, read-ahead rule; SSH drop-in staged and valid for Debian's sshd, winning over 50-cloud-init.conf"
@@ -1206,6 +1206,14 @@ sed '/netdev_max_backlog/d' /opt/sbox-pack/sysctl/61-sbox-net-buffers.conf >/etc
 bash /opt/sbox-pack/scripts/migrations/0052-net-backlog.sh >/tmp/m52.out 2>&1 || { cat /tmp/m52.out; fail "migration 0052"; }
 cmp -s /opt/sbox-pack/sysctl/61-sbox-net-buffers.conf /etc/sysctl.d/61-sbox-net-buffers.conf || fail "migration 0052 did not install the socket buffer file"
 bash /opt/sbox-pack/scripts/migrations/0052-net-backlog.sh >/dev/null 2>&1 || fail "migration 0052 is not idempotent"
+# Migration 0053: an existing server's file with swappiness 1 is replaced, with
+# the undo steps for ~/rollback_steps.txt.
+sed 's/^vm.swappiness = 0$/vm.swappiness = 1/' /opt/sbox-pack/sysctl/63-sbox-vm.conf >/etc/sysctl.d/63-sbox-vm.conf
+rm -f /tmp/rb53
+SBOX_ROLLBACK_EXTRA=/tmp/rb53 bash /opt/sbox-pack/scripts/migrations/0053-vm-swappiness-zero.sh >/tmp/m53.out 2>&1 || { cat /tmp/m53.out; fail "migration 0053"; }
+cmp -s /opt/sbox-pack/sysctl/63-sbox-vm.conf /etc/sysctl.d/63-sbox-vm.conf || fail "migration 0053 did not install the VM sysctl file"
+grep -q 'vm.swappiness=1' /tmp/rb53 && grep -q 'migrations/0053-vm-swappiness-zero.sh' /tmp/rb53 || fail "migration 0053's undo steps: $(cat /tmp/rb53 2>&1)"
+bash /opt/sbox-pack/scripts/migrations/0053-vm-swappiness-zero.sh >/dev/null 2>&1 || fail "migration 0053 is not idempotent"
 # Migration 0020: an existing server gets the current cross-site map (add-ons
 # allowed). The copy from before is simulated by dropping those lines.
 grep -v 'extension://' /etc/nginx/conf.d/sbox-rutorrent.conf >/tmp/rut-old.conf && cp /tmp/rut-old.conf /etc/nginx/conf.d/sbox-rutorrent.conf

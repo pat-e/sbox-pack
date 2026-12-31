@@ -2040,14 +2040,15 @@ sbox_default_iface() {
 # (qBittorrent's first-run settings and ~/recommendations.txt).
 # ---------------------------------------------------------------------------
 
-# hdd or ssd: what stores PATH (or its nearest existing parent). hdd when any
-# backing device is rotational, and also when that cannot be told (overlay,
-# network or virtual filesystem, unreadable): the careful answer.
-# SBOX_STORAGE_TYPE=hdd|ssd overrides.
+# hdd, hdd-raid or ssd: what stores PATH (or its nearest existing parent).
+# hdd-raid when two or more rotational disks are under it (MD RAID over several
+# hard disks), hdd when any backing device is rotational, and also when that
+# cannot be told (overlay, network or virtual filesystem, unreadable): the
+# careful answer. SBOX_STORAGE_TYPE=hdd|hdd-raid|ssd overrides.
 sbox_path_storage_type() {
-  local path=$1 dev rota="" sys
+  local path=$1 dev rows="" sys
   case "${SBOX_STORAGE_TYPE:-}" in
-    hdd | ssd)
+    hdd | hdd-raid | ssd)
       printf '%s\n' "${SBOX_STORAGE_TYPE}"
       return 0
       ;;
@@ -2059,21 +2060,19 @@ sbox_path_storage_type() {
   dev=$(df --output=source -- "${path}" 2>/dev/null | tail -n 1) || dev=""
   if [[ "${dev}" == /dev/* ]]; then
     # -s lists the device and everything under it (RAID members, LVM, dm).
-    rota=$(lsblk -sno ROTA "${dev}" 2>/dev/null | tr -d '[:blank:]') || rota=""
-    if [[ -z "${rota}" ]]; then
+    # Rows are "ROTA TYPE"; only TYPE disk rows count as spindles.
+    rows=$(lsblk -sno ROTA,TYPE "${dev}" 2>/dev/null) || rows=""
+    if [[ -z "${rows}" ]]; then
       # A partition has no queue/ of its own; its disk's directory is above.
       sys="/sys/class/block/$(basename -- "$(readlink -f -- "${dev}")")"
       [[ -r "${sys}/queue/rotational" ]] || sys="${sys}/.."
-      { read -r rota <"${sys}/queue/rotational"; } 2>/dev/null || rota=""
+      # Only the rotational flag, no TYPE: never reported as hdd-raid.
+      { read -r rows <"${sys}/queue/rotational"; } 2>/dev/null || rows=""
     fi
   fi
-  if grep -qx 1 <<<"${rota}"; then
-    printf 'hdd\n'
-  elif grep -qx 0 <<<"${rota}"; then
-    printf 'ssd\n'
-  else
-    printf 'hdd\n'
-  fi
+  awk '$1 == "1" { hdd = 1; if ($2 == "disk") disks++ }
+       $1 == "0" { ssd = 1 }
+       END { print (disks >= 2 ? "hdd-raid" : hdd ? "hdd" : ssd ? "ssd" : "hdd") }' <<<"${rows}"
 }
 
 # Link speed in Mbit/s of the default route's interface; 1000 when there is

@@ -15,11 +15,11 @@ Subcommands (the containers that read these files are stopped meanwhile):
                                       PATH/incomplete) unless the user set
                                       other paths; --check: exit 0 when a
                                       change is due, 3 when not
-  qbittorrent-seeding CONF [--mem-mib N] [--storage hdd|ssd] [--link-mbps N]
+  qbittorrent-seeding CONF [--mem-mib N] [--storage hdd|hdd-raid|ssd] [--link-mbps N]
                                       seeding settings for a new qBittorrent,
                                       sized for N MiB of RAM, the disk type and
                                       the link speed (defaults 8192, hdd, 1000)
-  qbittorrent-recommend CONF [--mem-mib N] [--storage hdd|ssd] [--link-mbps N]
+  qbittorrent-recommend CONF [--mem-mib N] [--storage hdd|hdd-raid|ssd] [--link-mbps N]
                                       read only: print what is worth changing
                                       in an existing qBittorrent.conf for
                                       ~/recommendations.txt (nothing when fine)
@@ -266,18 +266,20 @@ def qbittorrent_save_path(text: str, path: str) -> tuple[str, bool]:
 # file pool, file preallocation, no UPnP/NAT-PMP. uTP stays enabled (the UDP
 # peer port is open) and automatic torrent management off.
 #
-# DisableOSCache with an explicit DiskCacheSize is for libtorrent 1.2 only
-# (the :libtorrentv1 image sbox-pack ships): it has its own disk cache, and the
-# kernel's page cache on top would hold every piece twice. libtorrent 2 has no
-# cache of its own, so there the OS cache would have to stay enabled.
+# The OS page cache stays on, next to a small disk cache of libtorrent 1.2
+# (the :libtorrentv1 image sbox-pack ships). That cache is anonymous heap
+# memory, and Debian 13's kernel (6.12, Multi-Gen LRU) swaps its cold parts to
+# disk when it is large (DisableOSCache with gigabytes of it). The page cache
+# uses the free RAM instead, is never swapped, and 63-sbox-vm.conf keeps the
+# data waiting to be written small.
 QBT_SEEDING_COMMON = {
     "[BitTorrent]": {
         "Session\\QueueingSystemEnabled": "false",
         "Session\\FilePoolSize": "5000",
         "Session\\CoalesceReadWrite": "true",
-        "Session\\DiskIOReadMode": "DisableOSCache",
-        "Session\\DiskIOWriteMode": "DisableOSCache",
-        "Session\\DiskCacheTTL": "300",
+        "Session\\DiskIOReadMode": "EnableOSCache",
+        "Session\\DiskIOWriteMode": "EnableOSCache",
+        "Session\\DiskCacheTTL": "60",
         "Session\\SocketBacklogSize": "1000",
         "Session\\MultiConnectionsPerIp": "true",
         "Session\\PieceExtentAffinity": "true",
@@ -287,34 +289,33 @@ QBT_SEEDING_COMMON = {
     "[Network]": {"PortForwardingEnabled": "false"},
 }
 
-# The keys that depend on (fast link, SSD), in the order of QBT_TIER_KEYS. A
-# hard disk gets few connections and upload slots, so busy swarms do not make
-# it seek all the time.
+# The keys that depend on (fast link, storage), in the order of QBT_TIER_KEYS.
+# A hard disk gets few connections and upload slots, so busy swarms do not make
+# it seek all the time; several disks in an array (hdd-raid) take more.
+# RequestQueueSize is above qBittorrent's 500, which holds back fast peers.
+# SocketSend/ReceiveBufferSize stay unset (0): the kernel's TCP autotuning
+# (61-sbox-net-buffers.conf) sizes the sockets.
 QBT_TIER_KEYS = ("DiskQueueSize", "AsyncIOThreadsCount", "SendBufferLowWatermark",
-                 "SendBufferWatermark", "SendBufferWatermarkFactor", "MaxConnections",
-                 "MaxConnectionsPerTorrent", "MaxUploads", "MaxUploadsPerTorrent", "ConnectionSpeed")
+                 "SendBufferWatermark", "SendBufferWatermarkFactor", "RequestQueueSize",
+                 "MaxConnections", "MaxConnectionsPerTorrent", "MaxUploads", "MaxUploadsPerTorrent",
+                 "ConnectionSpeed")
 QBT_TIERS = {
-    (False, False): (16777216, 4, 512, 5120, 150, 500, 100, 60, 15, 50),
-    (False, True): (33554432, 8, 512, 5120, 150, 1000, 200, 100, 25, 50),
-    (True, False): (67108864, 4, 1024, 10240, 250, 1000, 200, 180, 40, 100),
-    (True, True): (134217728, 8, 1024, 10240, 250, 2000, 300, 300, 100, 150),
+    (False, "hdd"): (16777216, 4, 3072, 10240, 150, 2000, 500, 100, 60, 15, 50),
+    (False, "hdd-raid"): (67108864, 8, 3072, 16384, 150, 4000, 750, 150, 100, 25, 50),
+    (False, "ssd"): (67108864, 12, 5120, 20480, 200, 4000, 1000, 200, 100, 25, 50),
+    (True, "hdd"): (67108864, 4, 3072, 16384, 250, 4000, 800, 150, 120, 30, 100),
+    (True, "hdd-raid"): (67108864, 8, 3072, 16384, 250, 8000, 1000, 200, 180, 40, 100),
+    (True, "ssd"): (134217728, 16, 5120, 32768, 300, 10000, 2000, 300, 300, 100, 150),
 }
 QBT_FAST_LINK_MBPS = 2500
 
 
-def qbittorrent_cache_mib(mem_mib: int, link_mbps: int) -> int:
+def qbittorrent_cache_mib(mem_mib: int) -> int:
     """libtorrent's disk cache in MiB, by RAM (MemTotal is a little under the
-    nominal size); only a fast link gets more than 1 GiB."""
-    fast = link_mbps >= QBT_FAST_LINK_MBPS
-    if mem_mib >= 28000:
-        return 4096 if fast else 1024
+    nominal size). Small on purpose: see QBT_SEEDING_COMMON."""
     if mem_mib >= 14000:
-        return 2048 if fast else 1024
-    if mem_mib >= 7000:
-        return 1024
-    if mem_mib >= 3500:
         return 512
-    if mem_mib >= 1800:
+    if mem_mib >= 3500:
         return 256
     return 128
 
@@ -324,8 +325,8 @@ def qbittorrent_seeding_profile(mem_mib: int = 8192, storage: str = "hdd",
     """The settings for a server with this RAM, disk type and link speed."""
     profile = {section: dict(keys) for section, keys in QBT_SEEDING_COMMON.items()}
     session = profile["[BitTorrent]"]
-    session["Session\\DiskCacheSize"] = str(qbittorrent_cache_mib(mem_mib, link_mbps))
-    tier = QBT_TIERS[(link_mbps >= QBT_FAST_LINK_MBPS, storage == "ssd")]
+    session["Session\\DiskCacheSize"] = str(qbittorrent_cache_mib(mem_mib))
+    tier = QBT_TIERS[(link_mbps >= QBT_FAST_LINK_MBPS, storage)]
     for key, value in zip(QBT_TIER_KEYS, tier, strict=True):
         session[f"Session\\{key}"] = str(value)
     return profile
@@ -388,18 +389,20 @@ def qbittorrent_recommend(text: str, mem_mib: int = 8192, storage: str = "hdd", 
 
     points: list[str] = []
     cache = _qbt_int(current.get("DiskCacheSize"))
-    if (current.get("DiskIOReadMode") != "DisableOSCache" or current.get("DiskIOWriteMode") != "DisableOSCache"
-            or cache is None or cache <= 0):
+    # A missing DiskIO*Mode is qBittorrent's default, EnableOSCache. A missing
+    # or negative (Auto) DiskCacheSize lets the cache grow with the RAM.
+    if ("DisableOSCache" in (current.get("DiskIOReadMode"), current.get("DiskIOWriteMode"))
+            or cache is None or not 0 < cache <= 1024):
         points.append(point(["DiskIOReadMode", "DiskIOWriteMode", "DiskCacheSize", "DiskCacheTTL"],
-                            "With libtorrent 1.2 (:libtorrentv1) pieces are otherwise cached twice,\n"
-                            "by qBittorrent and by the system, which pushes the server into swap."))
+                            "A large or Auto disk cache is swapped to disk by Debian 13's kernel (MGLRU);\n"
+                            "the system's cache uses free RAM without swapping (limits: 63-sbox-vm.conf)."))
     if current.get("CoalesceReadWrite", "").lower() != "true":
         points.append(point(["CoalesceReadWrite"], "Small reads and writes are joined into fewer, larger ones."))
     queue = _qbt_int(current.get("DiskQueueSize"))
     if queue is None or queue < 16 * 1024 * 1024:
         points.append(point(["DiskQueueSize"],
                             "Room for data waiting to be written; a small queue slows downloads."))
-    if storage == "hdd":
+    if storage in ("hdd", "hdd-raid"):
         unlimited = [k for k in ("MaxConnections", "MaxConnectionsPerTorrent", "MaxUploads", "MaxUploadsPerTorrent")
                      if _qbt_int(current.get(k)) == -1]
         if unlimited:
@@ -1029,13 +1032,13 @@ def _nzbget_options(rest: list[str]) -> tuple[int | None, bool] | None:
 
 
 def _qbt_hardware(rest: list[str]) -> dict[str, Any] | None:
-    """[--mem-mib N] [--storage hdd|ssd] [--link-mbps N] as keyword arguments
+    """[--mem-mib N] [--storage hdd|hdd-raid|ssd] [--link-mbps N] as keyword arguments
     of qbittorrent_seeding_profile; None for anything else."""
     options: dict[str, Any] = {}
     if len(rest) % 2:
         return None
     for flag, value in zip(rest[::2], rest[1::2]):
-        if flag == "--storage" and value in ("hdd", "ssd"):
+        if flag == "--storage" and value in ("hdd", "hdd-raid", "ssd"):
             options["storage"] = value
         elif flag in ("--mem-mib", "--link-mbps") and re.fullmatch(r"[1-9][0-9]*", value):
             options["mem_mib" if flag == "--mem-mib" else "link_mbps"] = int(value)

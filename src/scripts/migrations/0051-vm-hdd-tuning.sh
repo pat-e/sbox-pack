@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 0051-vm-hdd-tuning.sh — brings the base app's VM and hard disk settings to
-# existing servers: /etc/sysctl.d/63-sbox-vm.conf (swappiness 1, fixed dirty
+# existing servers: /etc/sysctl.d/63-sbox-vm.conf (swappiness, fixed dirty
 # limits) and /etc/udev/rules.d/69-sbox-readahead.rules (read-ahead of
 # rotational disks and arrays at most 256 KiB). Both take effect at once and
 # again at every boot. Swap already in use stays there; ~/recommendations.txt
@@ -18,7 +18,7 @@ sbox_marker_installed base || exit 0
 sbox_vm_tuning
 sbox_hdd_readahead
 
-sbox_note "base: tuned for hard disks: swappiness 1 and small, fixed write buffers (${SBOX_VM_CONF}), read-ahead of rotational disks and RAID arrays at most ${SBOX_READAHEAD_CAP_KB} KiB (${SBOX_READAHEAD_CONF})."
+sbox_note "base: tuned for hard disks: low swappiness and small, fixed write buffers (${SBOX_VM_CONF}), read-ahead of rotational disks and RAID arrays at most ${SBOX_READAHEAD_CAP_KB} KiB (${SBOX_READAHEAD_CONF})."
 {
   printf 'Restore the Debian VM and hard disk read-ahead defaults:\n\n'
   printf '  sudo rm -f %s\n' "${SBOX_VM_CONF}"

@@ -1069,7 +1069,7 @@ done
 ok "reserved ports"
 
 # Base app: the VM sysctl file and the read-ahead rule are shipped with base.
-for line in 'vm.swappiness = 1' 'vm.dirty_background_bytes = 67108864' 'vm.dirty_bytes = 268435456' \
+for line in 'vm.swappiness = 0' 'vm.dirty_background_bytes = 67108864' 'vm.dirty_bytes = 268435456' \
   '#vm.swappiness = 60' '#vm.dirty_background_ratio = 10' '#vm.dirty_ratio = 20'; do
   grep -qxF "${line}" "${ROOT}/sysctl/63-sbox-vm.conf" || fail "63-sbox-vm.conf lacks '${line}'"
 done
@@ -1080,6 +1080,7 @@ done
 if command -v udevadm >/dev/null 2>&1 && udevadm verify --help >/dev/null 2>&1; then
   udevadm verify "${ROOT}/udev/69-sbox-readahead.rules" >/dev/null 2>&1 || fail "udevadm verify rejects the read-ahead rule"
 fi
+[[ -x "${ROOT}/scripts/migrations/0053-vm-swappiness-zero.sh" ]] || fail "migration 0053 is missing or not executable"
 ok "base ships the VM sysctl file and the read-ahead rule"
 
 # sbox_hdd_readahead on a fake /sys/block: only rotational devices above 256
@@ -1127,9 +1128,11 @@ ok "read-ahead: rotational devices above 256 KiB only"
   clean_rc >"${rc}"
   out=$(render)
   [[ -z "${out}" ]] || fail "recommendations for a clean server: ${out}"
-  # 64 MiB of swap is still fine.
-  meminfo 4000000 $((1000000 - 65536))
-  [[ -z "$(render)" ]] || fail "recommendations: 64 MiB of swap reported"
+  # 256 MiB of swap is still fine, more is named.
+  meminfo 4000000 $((1000000 - 262144))
+  [[ -z "$(render)" ]] || fail "recommendations: 256 MiB of swap reported"
+  meminfo 4000000 $((1000000 - 262145))
+  [[ "$(render)" == *"Swap: 256 MiB is still in use"* ]] || fail "recommendations: more than 256 MiB of swap not reported"
 
   meminfo 4000000 1000000
   printf '%s\n' 'trackers.use_udp.set = yes' 'protocol.encryption.set = allow_incoming, try_outgoing, require_RC4' \
@@ -1166,11 +1169,11 @@ ok "read-ahead: rotational devices above 256 KiB only"
 
   # Swap in use, enough RAM to take it back: swapoff is offered.
   clean_rc >"${rc}"
-  meminfo 4000000 800000
+  meminfo 4000000 600000
   out=$(render)
-  [[ "${out}" == *"1. Swap: 195 MiB is still in use"* && "${out}" == *"sudo swapoff -a && sudo swapon -a"* ]] || fail "recommendations (swap, RAM to spare): ${out}"
+  [[ "${out}" == *"1. Swap: 390 MiB is still in use"* && "${out}" == *"vm.swappiness = 0 is configured"* && "${out}" == *"sudo swapoff -a && sudo swapon -a"* ]] || fail "recommendations (swap, RAM to spare): ${out}"
   # Tight RAM: a reboot, never swapoff.
-  meminfo 300000 800000
+  meminfo 300000 600000
   out=$(render)
   [[ "${out}" == *"Reboot when convenient"* && "${out}" != *swapoff* ]] || fail "recommendations (swap, tight RAM): ${out}"
   # Both items are numbered; without the rtorrent app or the tuning, neither.
@@ -1187,20 +1190,26 @@ ok "recommendations.txt: rTorrent settings and leftover swap, empty when nothing
   unset SBOX_STORAGE_TYPE SBOX_LINK_SPEED_MBPS
   [[ "$(SBOX_STORAGE_TYPE=ssd sbox_path_storage_type /nowhere)" == ssd ]] || fail "storage type override ssd"
   [[ "$(SBOX_STORAGE_TYPE=hdd sbox_path_storage_type /)" == hdd ]] || fail "storage type override hdd"
-  # Stub df and lsblk: DF_DEV is the filesystem's source, ROTA lsblk's answer.
+  [[ "$(SBOX_STORAGE_TYPE=hdd-raid sbox_path_storage_type /nowhere)" == hdd-raid ]] || fail "storage type override hdd-raid"
+  # Stub df and lsblk: DF_DEV is the filesystem's source, ROWS lsblk's "ROTA TYPE" rows.
   df() {
     printf '%s\n' "${@: -1}" >"${work}/df-path"
     printf 'Filesystem\n%s\n' "${DF_DEV}"
   }
-  lsblk() { [[ -z "${ROTA}" ]] || printf '%s\n' "${ROTA}"; }
+  lsblk() { [[ -z "${ROWS}" ]] || printf '%s\n' "${ROWS}"; }
   mkdir -p "${work}/hw/torrents"
   DF_DEV=/dev/sbox-test
-  for case in "0:ssd" " 0\n 0:ssd" "1:hdd" "0\n1:hdd" ":hdd"; do
-    ROTA=$(printf '%b' "${case%:*}")
+  # One disk (with its partition), RAID over two or more disks, mixed, LVM on
+  # one disk, nothing to tell.
+  for case in " 0 disk:ssd" " 0 part\n 0 disk:ssd" " 0 raid1\n 0 disk\n 0 disk:ssd" \
+    " 1 disk:hdd" " 1 part\n 1 disk:hdd" " 1 lvm\n 1 part\n 1 disk:hdd" \
+    " 1 raid0\n 1 part\n 1 disk\n 1 part\n 1 disk:hdd-raid" \
+    " 1 raid5\n 1 disk\n 1 disk\n 1 disk:hdd-raid" " 0 disk\n 1 disk:hdd" ":hdd"; do
+    ROWS=$(printf '%b' "${case%:*}")
     got=$(sbox_path_storage_type "${work}/hw/torrents")
-    [[ "${got}" == "${case##*:}" ]] || fail "storage type for ROTA='${case%:*}': ${got}"
+    [[ "${got}" == "${case##*:}" ]] || fail "storage type for lsblk rows '${case%:*}': ${got}"
   done
-  ROTA=0
+  ROWS=" 0 disk"
   [[ "$(sbox_path_storage_type "${work}/hw/torrents/not/there/yet")" == ssd ]] || fail "storage type of a missing path"
   [[ "$(cat "${work}/df-path")" == "${work}/hw/torrents" ]] || fail "storage type: df asked about $(cat "${work}/df-path")"
   DF_DEV=overlay
@@ -1248,8 +1257,9 @@ ok "socket buffer sysctl file: netdev_max_backlog with Debian's default above it
   touch "${SBOX_MARKERS}/qbittorrent"
   cp "${conf}" "${work}/qbt.before"
   out=$(render)
-  for want in "1. qBittorrent: ~/docker/qbittorrent/qBittorrent/qBittorrent.conf" 'Session\DiskCacheSize=1024' \
-    'Session\CoalesceReadWrite=true' 'Session\DiskQueueSize=67108864' 'Session\MaxUploads=180' \
+  for want in "1. qBittorrent: ~/docker/qbittorrent/qBittorrent/qBittorrent.conf" 'Session\DiskCacheSize=256' \
+    'Session\DiskIOReadMode=EnableOSCache' 'Session\DiskIOWriteMode=EnableOSCache' 'Session\DiskCacheTTL=60' \
+    'Session\CoalesceReadWrite=true' 'Session\DiskQueueSize=67108864' 'Session\MaxUploads=120' \
     "docker compose stop qbittorrent" "docker compose start qbittorrent"; do
     [[ "${out}" == *"${want}"* ]] || fail "recommendations (old qBittorrent settings) miss '${want}': ${out}"
   done

@@ -491,7 +491,7 @@ _sbox_recommend_qbittorrent() {
 }
 
 # Swap that is still in use although the VM tuning is installed: a lower
-# swappiness does not bring pages back by itself.
+# swappiness does not bring pages back by itself. Up to 256 MiB is not named.
 _sbox_recommend_swap() {
   local total free avail used
   [[ -f "${SBOX_VM_CONF}" && -r "${SBOX_PROC_MEMINFO}" ]] || return 0
@@ -500,8 +500,8 @@ _sbox_recommend_swap() {
   avail=$(awk '$1 == "MemAvailable:" { print $2 }' "${SBOX_PROC_MEMINFO}")
   [[ "${total}" =~ ^[0-9]+$ && "${free}" =~ ^[0-9]+$ && "${avail}" =~ ^[0-9]+$ ]] || return 0
   used=$((total - free))
-  ((used > 65536)) || return 0
-  printf 'Swap: %s MiB is still in use, although vm.swappiness = 1 is configured\n' "$((used / 1024))"
+  ((used > 262144)) || return 0
+  printf 'Swap: %s MiB is still in use, although vm.swappiness = 0 is configured\n' "$((used / 1024))"
   printf '   (%s). What was swapped out earlier stays there until it is needed.\n' "${SBOX_VM_CONF}"
   if ((avail > used + 262144)); then
     printf '   There is enough free RAM to take it back now, once:\n'
